@@ -106,6 +106,12 @@ async function superRole(): Promise<RoleRecord> {
   return { id: String(inserted.data.id), name: SUPER_ADMIN_ROLE, permissions: [...PERMISSIONS], system: true };
 }
 
+export async function findAppUser(email: string): Promise<UserRecord | null> {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) return null;
+  return findUser(normalized);
+}
+
 async function findUser(email: string): Promise<UserRecord | null> {
   if (!supabaseConfigured()) {
     return readFile().users.find((user) => user.email === email) ?? null;

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { listRoles, listUsers, recordAudit, saveRole, saveUser } from "@/lib/access/store";
+import { findAppUser, listRoles, listUsers, recordAudit, saveRole, saveUser } from "@/lib/access/store";
 import { InviteMailError, authStatusByEmail, inviteOrRecover } from "@/lib/access/invite";
 import { requestOrigin } from "@/lib/auth/links";
 import {
@@ -76,6 +76,8 @@ export async function POST(request: Request) {
 
     if (body.invite === true) {
       if (!email) return NextResponse.json({ error: "Email wajib diisi." }, { status: 400 });
+      const existing = await findAppUser(email);
+      if (!existing) return NextResponse.json({ error: "Pengguna tidak ditemukan." }, { status: 404 });
       const invite = await deliverInvite(email, request, session.email, INVITE_RESEND_MAIL_FAILED);
       return NextResponse.json({ ok: true, invite });
     }

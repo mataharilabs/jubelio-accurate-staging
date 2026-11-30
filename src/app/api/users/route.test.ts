@@ -33,9 +33,12 @@ const envKeys = [
   "NEXT_PUBLIC_SUPABASE_ANON_KEY",
   "NEXT_PUBLIC_APP_URL",
   "AUTH_SECRET",
+  "VERCEL_URL",
+  "VERCEL_BRANCH_URL",
+  "VERCEL_PROJECT_PRODUCTION_URL",
 ] as const;
 const savedEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
-const redirectTo = "https://preview.example/masuk";
+const redirectTo = "https://ecommerce.asiacommerce.id/masuk";
 
 function from(table: string) {
   const filters: { column: string; value: unknown }[] = [];
@@ -101,16 +104,27 @@ function from(table: string) {
   return builder;
 }
 
-function post(body: unknown) {
+function post(body: unknown, host = "ecommerce.asiacommerce.id") {
   return POST(new Request("https://internal.example/api/users", {
     method: "POST",
     headers: {
       "content-type": "application/json",
-      "x-forwarded-host": "preview.example",
+      "x-forwarded-host": host,
       "x-forwarded-proto": "https",
     },
     body: JSON.stringify(body),
   }));
+}
+
+function seedUser(email: string) {
+  db.users.push({
+    id: `id-${email}`,
+    email,
+    display_name: "",
+    role_id: "role-super",
+    active: true,
+    roles: { name: "Super Admin" },
+  });
 }
 
 describe("POST /api/users invite", () => {
@@ -122,6 +136,9 @@ describe("POST /api/users invite", () => {
     process.env.SUPABASE_SERVICE_ROLE_KEY = "service-role-test-key";
     process.env.NEXT_PUBLIC_APP_URL = "https://ecommerce.asiacommerce.id";
     process.env.AUTH_SECRET = "users-route-test-secret";
+    delete process.env.VERCEL_URL;
+    delete process.env.VERCEL_BRANCH_URL;
+    delete process.env.VERCEL_PROJECT_PRODUCTION_URL;
     db.roles = [{ id: "role-super", name: "Super Admin", permissions: ["users.manage"], is_system: true }];
     db.users = [{
       id: "user-admin",
@@ -162,14 +179,34 @@ describe("POST /api/users invite", () => {
   it("rejects create, invite, and resend without users.manage", async () => {
     db.roles[0].permissions = ["dashboard.view"];
     const created = await post({ email: "new.user@example.com", roleId: "role-super", active: true });
-    const resent = await post({ email: "new.user@example.com", invite: true });
+    const resent = await post({ email: "admin@example.com", invite: true });
+    const listed = await GET();
     expect(created.status).toBe(403);
     expect(resent.status).toBe(403);
+    expect(listed.status).toBe(403);
     expect(await created.json()).toEqual({ error: "Tidak punya izin untuk tindakan ini." });
     expect(await resent.json()).toEqual({ error: "Tidak punya izin untuk tindakan ini." });
+    expect(await listed.json()).toEqual({ error: "Tidak punya izin untuk tindakan ini." });
     expect(inviteUserByEmail).not.toHaveBeenCalled();
     expect(resetPasswordForEmail).not.toHaveBeenCalled();
     expect(db.users).toHaveLength(1);
+  });
+
+  it("keeps an untrusted forwarded host out of the invite redirect", async () => {
+    const evil = await post({ email: "evil-host@example.com", roleId: "role-super", active: true }, "evil.com");
+    expect(evil.status).toBe(200);
+    expect(inviteUserByEmail).toHaveBeenCalledWith("evil-host@example.com", { redirectTo });
+    const userinfo = await post({ email: "userinfo-host@example.com", roleId: "role-super", active: true }, "ecommerce.asiacommerce.id@evil.com");
+    expect(userinfo.status).toBe(200);
+    expect(inviteUserByEmail).toHaveBeenLastCalledWith("userinfo-host@example.com", { redirectTo });
+
+    process.env.VERCEL_URL = "jubelio-preview.vercel.app";
+    const preview = await post({ email: "preview-user@example.com", roleId: "role-super", active: true }, "jubelio-preview.vercel.app");
+    expect(preview.status).toBe(200);
+    expect(inviteUserByEmail).toHaveBeenLastCalledWith("preview-user@example.com", { redirectTo: "https://jubelio-preview.vercel.app/masuk" });
+    const otherVercel = await post({ email: "other-vercel@example.com", roleId: "role-super", active: true }, "not-this-deployment.vercel.app");
+    expect(otherVercel.status).toBe(200);
+    expect(inviteUserByEmail).toHaveBeenLastCalledWith("other-vercel@example.com", { redirectTo });
   });
 
   it("upserts the app user and invites with redirectTo /masuk", async () => {
@@ -205,12 +242,20 @@ describe("POST /api/users invite", () => {
   });
 
   it("resends an invite when there is no Auth user and recovery when there is", async () => {
+    const missing = await post({ email: "fresh@example.com", invite: true });
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({ error: "Pengguna tidak ditemukan." });
+    expect(inviteUserByEmail).not.toHaveBeenCalled();
+
+    seedUser("fresh@example.com");
+    seedUser("gio@example.com");
+    const before = db.users.length;
     const invited = await post({ email: "fresh@example.com", invite: true });
     expect(invited.status).toBe(200);
     expect(await invited.json()).toEqual({ ok: true, invite: "sent" });
     expect(inviteUserByEmail).toHaveBeenCalledWith("fresh@example.com", { redirectTo });
     expect(resetPasswordForEmail).not.toHaveBeenCalled();
-    expect(db.users.some((row) => row.email === "fresh@example.com")).toBe(false);
+    expect(db.users).toHaveLength(before);
     expect(db.audits.map((row) => row.action)).toEqual(["user.invite"]);
 
     inviteUserByEmail.mockResolvedValue({
@@ -268,6 +313,7 @@ describe("POST /api/users invite", () => {
     expect(thrown.status).toBe(502);
     expect(await thrown.json()).toEqual({ error: "Pengguna disimpan, tetapi undangan belum terkirim. Coba kirim ulang." });
 
+    seedUser("fresh@example.com");
     const resent = await post({ email: "fresh@example.com", invite: true });
     expect(resent.status).toBe(502);
     expect(await resent.json()).toEqual({ error: "Undangan belum terkirim. Coba kirim ulang." });
