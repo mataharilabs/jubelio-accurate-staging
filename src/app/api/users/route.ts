@@ -51,16 +51,15 @@ export async function GET() {
     await requirePermission("users.manage");
     const [users, roles] = await Promise.all([listUsers(), listRoles()]);
     if (!supabaseConfigured()) return NextResponse.json({ users, roles });
-    const statuses = await authStatusByEmail();
+    const lookup = await authStatusByEmail().catch(() => null);
     return NextResponse.json({
       roles,
       users: users.map((user) => {
-        const match = statuses.get(user.email.trim().toLowerCase());
-        return {
-          ...user,
-          authStatus: match?.status ?? "none",
-          lastSignInAt: match?.lastSignInAt ?? null,
-        };
+        if (!lookup) return user;
+        const match = lookup.statuses.get(user.email.trim().toLowerCase());
+        if (match) return { ...user, authStatus: match.status, lastSignInAt: match.lastSignInAt };
+        if (!lookup.complete) return user;
+        return { ...user, authStatus: "none" as const, lastSignInAt: null };
       }),
     });
   } catch (error) {

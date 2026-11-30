@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   authStatusFor,
   authStatusLabel,
+  canResendInvite,
   inviteToast,
   isExistingAuthUser,
   normalizeEmail,
@@ -25,6 +26,11 @@ describe("auth status", () => {
 
     expect(authStatusFor({})).toBe("account");
     expect(authStatusLabel("account")).toBe("Punya akun");
+    expect(canResendInvite(undefined)).toBe(false);
+    expect(canResendInvite("signed_in")).toBe(false);
+    expect(canResendInvite("none")).toBe(true);
+    expect(canResendInvite("invited")).toBe(true);
+    expect(canResendInvite("account")).toBe(true);
   });
 });
 

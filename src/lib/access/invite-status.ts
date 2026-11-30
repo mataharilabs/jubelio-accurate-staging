@@ -37,6 +37,11 @@ export function authStatusFor(user: AuthPresence | null | undefined): AuthStatus
   return "account";
 }
 
+/** Resend only when Auth status is known and the person has not signed in yet. */
+export function canResendInvite(status: AuthStatus | undefined): boolean {
+  return status === "none" || status === "invited" || status === "account";
+}
+
 export function authStatusLabel(status: AuthStatus): string {
   switch (status) {
     case "signed_in":

@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { ActionButton, reported, reportedOk, TableShell } from "@/components/ui/feedback";
 import { Pager, useClientPage } from "@/components/ui/pager";
 import { api } from "@/lib/api-client";
-import { authStatusLabel, inviteToast, normalizeEmail, type AuthStatus, type InviteResult } from "@/lib/access/invite-status";
+import { authStatusLabel, canResendInvite, inviteToast, normalizeEmail, type AuthStatus, type InviteResult } from "@/lib/access/invite-status";
 import { PERMISSIONS } from "@/lib/auth/permissions";
 
 type Role = { id: string; name: string; permissions: string[]; system: boolean };
@@ -90,7 +90,7 @@ export function UsersView() {
               <td data-label="Akun">{user.authStatus ? <span className={`pill ${akunClass(user.authStatus)}`}>{authStatusLabel(user.authStatus)}</span> : <span className="mut">—</span>}</td>
               <td>
                 <div className="actions">
-                  {user.authStatus !== "signed_in" ? <ActionButton className="btn sm" onClick={() => resendInvite(user)}>Kirim ulang undangan</ActionButton> : null}
+                  {canResendInvite(user.authStatus) ? <ActionButton className="btn sm" onClick={() => resendInvite(user)}>Kirim ulang undangan</ActionButton> : null}
                   <ActionButton className="btn sm" onClick={() => setActive(user)}>{user.active ? "Nonaktifkan" : "Aktifkan"}</ActionButton>
                 </div>
               </td>

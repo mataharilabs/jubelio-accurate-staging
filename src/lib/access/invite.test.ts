@@ -113,12 +113,13 @@ describe("auth status lookup", () => {
         },
         error: null,
       });
-    const statuses = await authStatusByEmail();
-    expect(statuses.size).toBe(1002);
-    expect(statuses.get("user0@example.com")).toEqual({ status: "signed_in", lastSignInAt: "2026-11-01T00:00:00.000Z" });
-    expect(statuses.get("invited@example.com")).toEqual({ status: "invited", lastSignInAt: null });
-    expect(statuses.get("confirmed@example.com")).toEqual({ status: "account", lastSignInAt: null });
-    expect(JSON.stringify([...statuses.values()])).not.toContain("super-secret-token");
+    const lookup = await authStatusByEmail();
+    expect(lookup.complete).toBe(true);
+    expect(lookup.statuses.size).toBe(1002);
+    expect(lookup.statuses.get("user0@example.com")).toEqual({ status: "signed_in", lastSignInAt: "2026-11-01T00:00:00.000Z" });
+    expect(lookup.statuses.get("invited@example.com")).toEqual({ status: "invited", lastSignInAt: null });
+    expect(lookup.statuses.get("confirmed@example.com")).toEqual({ status: "account", lastSignInAt: null });
+    expect(JSON.stringify([...lookup.statuses.values()])).not.toContain("super-secret-token");
     expect(listUsers).toHaveBeenNthCalledWith(1, { page: 1, perPage: 1000 });
     expect(listUsers).toHaveBeenNthCalledWith(2, { page: 2, perPage: 1000 });
   });
@@ -133,9 +134,29 @@ describe("auth status lookup", () => {
         data: { users: [{ email: "b@example.com", invited_at: "2026-01-02T00:00:00.000Z" }], aud: "authenticated", nextPage: null, lastPage: 2, total: 2 },
         error: null,
       });
-    const statuses = await authStatusByEmail();
-    expect(statuses.get("a@example.com")?.status).toBe("signed_in");
-    expect(statuses.get("b@example.com")?.status).toBe("invited");
+    const lookup = await authStatusByEmail();
+    expect(lookup.complete).toBe(true);
+    expect(lookup.statuses.get("a@example.com")?.status).toBe("signed_in");
+    expect(lookup.statuses.get("b@example.com")?.status).toBe("invited");
     expect(listUsers).toHaveBeenCalledTimes(2);
+  });
+
+  it("marks a lookup incomplete when another page cannot be read", async () => {
+    listUsers.mockResolvedValue({
+      data: { users: [{ email: "a@example.com", last_sign_in_at: "2026-01-01T00:00:00.000Z" }], aud: "authenticated", nextPage: 2, lastPage: 2, total: 2 },
+      error: { message: "unavailable", status: 500 },
+    });
+    await expect(authStatusByEmail()).resolves.toMatchObject({ complete: false });
+
+    listUsers.mockResolvedValue({
+      data: { users: [{ email: "a@example.com", last_sign_in_at: "2026-01-01T00:00:00.000Z" }], aud: "authenticated", nextPage: 1, lastPage: 2, total: 2 },
+      error: null,
+    });
+    const stuck = await authStatusByEmail();
+    expect(stuck.complete).toBe(false);
+    expect(stuck.statuses.get("a@example.com")?.status).toBe("signed_in");
+
+    listUsers.mockRejectedValue(new Error("network"));
+    await expect(authStatusByEmail()).resolves.toMatchObject({ complete: false });
   });
 });

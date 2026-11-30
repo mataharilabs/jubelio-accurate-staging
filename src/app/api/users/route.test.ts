@@ -319,6 +319,16 @@ describe("POST /api/users invite", () => {
     expect(await resent.json()).toEqual({ error: "Undangan belum terkirim. Coba kirim ulang." });
   });
 
+  it("keeps users and roles when Auth status cannot be loaded", async () => {
+    listAuthUsers.mockResolvedValue({ data: { users: [] }, error: { message: "unavailable", status: 500 } });
+    const response = await GET();
+    expect(response.status).toBe(200);
+    const body = await response.json() as { users: { email: string; authStatus?: string }[]; roles: unknown[] };
+    expect(body.roles.length).toBeGreaterThan(0);
+    expect(body.users.map((user) => user.email)).toContain("admin@example.com");
+    expect(body.users.every((user) => user.authStatus == null)).toBe(true);
+  });
+
   it("maps Auth users onto Sudah login, Undangan terkirim, Belum punya akun, and Punya akun", async () => {
     for (const email of ["missing@example.com", "invited@example.com", "signed@example.com", "confirmed@example.com"]) {
       db.users.push({
