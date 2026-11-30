@@ -4,11 +4,19 @@ import { useEffect, useState } from "react";
 import { ActionButton, reported, reportedOk, TableShell } from "@/components/ui/feedback";
 import { Pager, useClientPage } from "@/components/ui/pager";
 import { api } from "@/lib/api-client";
+import { authStatusLabel, canResendInvite, inviteToast, normalizeEmail, type AuthStatus, type InviteResult } from "@/lib/access/invite-status";
 import { PERMISSIONS } from "@/lib/auth/permissions";
 
 type Role = { id: string; name: string; permissions: string[]; system: boolean };
-type User = { id: string; email: string; displayName: string; roleId: string; active: boolean };
+type User = { id: string; email: string; displayName: string; roleId: string; active: boolean; authStatus?: AuthStatus };
 type Audit = { id: string; at: string; actorEmail: string; action: string; entity: string; entityId: string | null };
+
+function akunClass(status: AuthStatus): string {
+  if (status === "signed_in") return "p-ok";
+  if (status === "invited") return "p-info";
+  if (status === "account") return "p-warn";
+  return "p-gray";
+}
 
 export function UsersView() {
   const [roles, setRoles] = useState<Role[]>([]);
@@ -31,32 +39,66 @@ export function UsersView() {
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const userPage = useClientPage(users, "users", 25);
 
+  function addUser() {
+    const address = normalizeEmail(email);
+    return api<{ invite?: InviteResult }>("/api/users", { method: "POST", body: JSON.stringify({ email: address, roleId, active: true }) }).then((result) => {
+      setEmail("");
+      setError(null);
+      reportedOk(result.invite ? inviteToast(result.invite, address, "save") : "Pengguna disimpan.");
+      load();
+    }).catch((err: Error) => {
+      setError(reported(err, "Gagal menyimpan pengguna."));
+      load();
+    });
+  }
+
+  function resendInvite(user: User) {
+    return api<{ invite: InviteResult }>("/api/users", { method: "POST", body: JSON.stringify({ email: user.email, invite: true }) }).then((result) => {
+      setError(null);
+      reportedOk(inviteToast(result.invite, user.email, "resend"));
+      load();
+    }).catch((err: Error) => setError(reported(err, "Gagal mengirim undangan.")));
+  }
+
+  function setActive(user: User) {
+    return api("/api/users", { method: "POST", body: JSON.stringify({ id: user.id, email: user.email, roleId: user.roleId, active: !user.active }) }).then(() => {
+      setError(null);
+      reportedOk(user.active ? "Pengguna dinonaktifkan." : "Pengguna diaktifkan.");
+      load();
+    }).catch((err: Error) => setError(reported(err, "Gagal mengubah pengguna.")));
+  }
+
   return (
     <div className="grid g2">
       {error ? <div className="warnbox">{error}</div> : null}
       <div className="card">
         <h3>Pengguna</h3>
-        <p className="small mut">Satu peran per pengguna. Tidak membuat akun login dan tidak mengirim undangan. Isi email yang sudah bisa masuk.</p>
+        <p className="small mut">Satu peran per pengguna. Menambah pengguna membuat akun login dan mengirim undangan supaya mereka mengatur sandi sendiri.</p>
         <div className="filters">
           <input placeholder="email" value={email} onChange={(event) => setEmail(event.target.value)} />
           <select value={roleId} onChange={(event) => setRoleId(event.target.value)}>{roles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}</select>
-          <ActionButton className="btn pri" onClick={() => api("/api/users", { method: "POST", body: JSON.stringify({ email, roleId, active: true }) }).then(() => { setEmail(""); reportedOk("Pengguna disimpan."); load(); }).catch((err: Error) => setError(reported(err, "Gagal menyimpan pengguna.")))}>Simpan</ActionButton>
+          <ActionButton className="btn pri" onClick={addUser}>Tambah</ActionButton>
         </div>
         <TableShell loading={loading}>
-        <table className="cards mt"><thead><tr><th>Nama</th><th>Email</th><th>Peran</th><th>Status</th><th></th></tr></thead><tbody>
+        <table className="cards mt"><thead><tr><th>Nama</th><th>Email</th><th>Peran</th><th>Status</th><th>Akun</th><th></th></tr></thead><tbody>
           {userPage.shown.map((user) => (
             <tr key={user.id}>
               <td data-label="Nama">{user.displayName || "—"}</td>
               <td data-label="Email">{user.email}</td>
               <td data-label="Peran"><span className="pill p-pur">{roles.find((role) => role.id === user.roleId)?.name}</span></td>
               <td data-label="Status">{user.active ? <span className="pill p-ok">Aktif</span> : <span className="pill p-gray">Nonaktif</span>}</td>
-              <td><ActionButton className="btn sm" onClick={() => api("/api/users", { method: "POST", body: JSON.stringify({ id: user.id, email: user.email, roleId: user.roleId, active: !user.active }) }).then(() => { reportedOk(user.active ? "Pengguna dinonaktifkan." : "Pengguna diaktifkan."); load(); }).catch((err: Error) => setError(reported(err, "Gagal mengubah pengguna.")))}>{user.active ? "Nonaktifkan" : "Aktifkan"}</ActionButton></td>
+              <td data-label="Akun">{user.authStatus ? <span className={`pill ${akunClass(user.authStatus)}`}>{authStatusLabel(user.authStatus)}</span> : <span className="mut">—</span>}</td>
+              <td>
+                <div className="actions">
+                  {canResendInvite(user.authStatus) ? <ActionButton className="btn sm" onClick={() => resendInvite(user)}>Kirim ulang undangan</ActionButton> : null}
+                  <ActionButton className="btn sm" onClick={() => setActive(user)}>{user.active ? "Nonaktifkan" : "Aktifkan"}</ActionButton>
+                </div>
+              </td>
             </tr>
           ))}
         </tbody></table>
         <Pager page={userPage.page} pageSize={userPage.pageSize} total={userPage.total} shown={userPage.shown.length} onPage={userPage.setPage} onPageSize={userPage.setPageSize} />
         </TableShell>
-        <p className="small mut mt">Tidak membuat akun login dan tidak mengirim undangan. Email harus sudah bisa masuk.</p>
       </div>
       <div className="card">
         <h3>Peran</h3>

@@ -50,12 +50,77 @@ export function setPasswordPath(search: string, hash = ""): string | null {
   return `/atur-sandi${search}${hash}`;
 }
 
-/** Public origin of this request, then NEXT_PUBLIC_APP_URL. */
+type ParsedHost = { hostname: string; port: string | null };
+
+/** Hostname plus an optional numeric port. Rejects userinfo, paths, and whitespace. */
+function parseHost(raw: string | null | undefined): ParsedHost | null {
+  const host = raw?.split(",")[0]?.trim() ?? "";
+  if (!host || /[\s@/?#\\]/.test(host)) return null;
+  let hostname = host;
+  let port: string | null = null;
+  if (host.startsWith("[")) {
+    const end = host.indexOf("]");
+    if (end <= 1) return null;
+    hostname = host.slice(1, end);
+    const rest = host.slice(end + 1);
+    if (rest) {
+      if (!rest.startsWith(":")) return null;
+      port = rest.slice(1);
+    }
+  } else {
+    const colon = host.lastIndexOf(":");
+    if (colon >= 0) {
+      hostname = host.slice(0, colon);
+      port = host.slice(colon + 1);
+    }
+  }
+  if (!hostname || /[\s@/?#\\:]/.test(hostname)) return null;
+  if (port != null && !/^\d+$/.test(port)) return null;
+  return { hostname: hostname.toLowerCase(), port };
+}
+
+function hostnameOf(value: string | undefined): string | null {
+  const trimmed = value?.trim() ?? "";
+  if (!trimmed) return null;
+  try {
+    const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const url = new URL(withScheme);
+    if (url.username || url.password) return null;
+    return url.hostname.toLowerCase() || null;
+  } catch {
+    return null;
+  }
+}
+
+function allowedHosts(): Set<string> {
+  const hosts = new Set<string>(["localhost", "127.0.0.1"]);
+  for (const value of [appUrl(), process.env.VERCEL_URL, process.env.VERCEL_BRANCH_URL, process.env.VERCEL_PROJECT_PRODUCTION_URL]) {
+    const hostname = hostnameOf(value);
+    if (hostname) hosts.add(hostname);
+  }
+  return hosts;
+}
+
+/**
+ * Origin for invite and recovery redirects.
+ * A request host is used only when it is a clean hostname on the allow-list:
+ * NEXT_PUBLIC_APP_URL, localhost, or this deployment's VERCEL_URL / VERCEL_BRANCH_URL / VERCEL_PROJECT_PRODUCTION_URL.
+ * Anything else, including a generic *.vercel.app host, falls back to NEXT_PUBLIC_APP_URL.
+ */
 export function requestOrigin(request: Request): string {
-  const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
-  const host = forwardedHost || request.headers.get("host")?.split(",")[0]?.trim();
-  if (!host) return appUrl();
-  const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
-  const proto = forwardedProto || (host.startsWith("localhost") || host.startsWith("127.0.0.1") ? "http" : "https");
-  return `${proto}://${host}`;
+  const fallback = appUrl();
+  const forwarded = request.headers.get("x-forwarded-host");
+  const candidate = forwarded != null && forwarded.trim() !== "" ? forwarded : request.headers.get("host");
+  const parsed = parseHost(candidate);
+  if (!parsed || !allowedHosts().has(parsed.hostname)) return fallback;
+  const local = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
+  const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  const proto = local && (forwardedProto === "http" || forwardedProto === "https")
+    ? forwardedProto
+    : local
+      ? "http"
+      : "https";
+  const defaultPort = proto === "https" ? "443" : "80";
+  const port = parsed.port && parsed.port !== defaultPort ? `:${parsed.port}` : "";
+  return `${proto}://${parsed.hostname}${port}`;
 }
