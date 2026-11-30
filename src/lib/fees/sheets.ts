@@ -35,17 +35,50 @@ export function headerIndex(row: unknown[]): Map<string, number> {
   return map;
 }
 
+/** Exact header, or the same name plus a parenthetical note. The exact column wins. */
+export function columnIndex(columns: Map<string, number>, name: string): number | undefined {
+  const key = normHeader(name);
+  if (!key) return undefined;
+  const exact = columns.get(key);
+  if (exact != null) return exact;
+  const spaced = `${key} (`;
+  const tight = `${key}(`;
+  for (const [header, index] of columns) {
+    if (header.startsWith(spaced) || header.startsWith(tight)) return index;
+  }
+  return undefined;
+}
+
+export function columnIndexAny(columns: Map<string, number>, names: readonly string[]): number | undefined {
+  for (const name of names) {
+    const index = columnIndex(columns, name);
+    if (index != null) return index;
+  }
+  return undefined;
+}
+
 export function findHeader(rows: unknown[][], required: string[]): { index: number; columns: Map<string, number> } | null {
-  const want = required.map((item) => normHeader(item));
   for (let index = 0; index < Math.min(rows.length, 30); index += 1) {
     const columns = headerIndex(rows[index] ?? []);
-    if (want.every((item) => columns.has(item))) return { index, columns };
+    if (required.every((name) => columnIndex(columns, name) != null)) return { index, columns };
   }
   return null;
 }
 
+/** Required names still absent from the closest header among the first 30 rows. */
+export function missingHeaders(rows: unknown[][], required: string[]): string[] {
+  let best = required.slice();
+  for (let index = 0; index < Math.min(rows.length, 30); index += 1) {
+    const columns = headerIndex(rows[index] ?? []);
+    const missing = required.filter((name) => columnIndex(columns, name) == null);
+    if (missing.length < best.length) best = missing;
+    if (missing.length === 0) return [];
+  }
+  return best;
+}
+
 export function cell(row: unknown[], columns: Map<string, number>, name: string): unknown {
-  const index = columns.get(normHeader(name));
+  const index = columnIndex(columns, name);
   if (index == null) return "";
   return row[index] ?? "";
 }

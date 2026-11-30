@@ -6,6 +6,8 @@ import { allocateOrderFees, splitAmount } from "@/lib/fees/allocate";
 import { chunkFeeRows, keepMatched } from "@/lib/fees/chunk";
 import { extendedHpp } from "@/lib/fees/money";
 import { parseFeeWorkbook, summarizeFees } from "@/lib/fees/parse";
+import { parseShopee } from "@/lib/fees/parse-shopee";
+import { PAYMENT_EXPORT_HEADERS, paymentsExportBuffer, paymentsWorkbook, type PaymentExportRow } from "@/lib/fees/payment-sheet";
 import { cell, findHeader, sheetMatrix } from "@/lib/fees/sheets";
 import { SETTLEMENT_MARKER, type FeeDraft } from "@/lib/fees/types";
 
@@ -43,6 +45,153 @@ describe("marketplace fee parsers", () => {
     const split = parsed.rows.filter((row) => row.noPesanan === "26092516A3B4MU" && row.feeName === "Biaya Administrasi");
     expect(split.map((row) => row.amountRp).sort((a, b) => a - b)).toEqual([1161, 1161]);
     expect(parsed.rows.some((row) => row.feeName === "Voucher disponsor oleh Penjual")).toBe(false);
+  });
+
+  it("reads a PPN-suffixed Biaya Administrasi header and the newer Shopee fee columns", () => {
+    const columns = [
+      "lihat berdasarkan",
+      "No.  Pesanan",
+      "Nama Produk",
+      "Harga Produk",
+      "Dasar Pengenaan Pajak",
+      "Dasar Pengenaan Pajak (Tidak Termasuk PPN)",
+      "Biaya  Administrasi (termasuk PPN 11%)",
+      "biaya pembayaran",
+      "BIAYA TRANSAKSI",
+      "Biaya Gratis Ongkir XTRA",
+      "Biaya Gratis Ongkir XTRA (Kategori D)",
+      "Biaya Gratis Ongkir XTRA (Kategori E)",
+      "Biaya Gratis Ongkir XTRA (Kategori G)",
+      "Biaya Gratis Ongkir XTRA (Kategori H)",
+      "Biaya Gratis Ongkir XTRA (Kategori Baru)",
+      "Biaya Gratis Ongkir XTRA Kategori Z",
+      "PPh 22",
+      "Gratis Ongkir dari Shopee",
+      "Biaya Gratis Ongkir",
+    ];
+    const line = (values: Record<string, unknown>) => columns.map((name) => values[name] ?? "");
+    const fees = {
+      "Harga Produk": 20000,
+      "Dasar Pengenaan Pajak": 1000,
+      "Dasar Pengenaan Pajak (Tidak Termasuk PPN)": 99999,
+      "Biaya  Administrasi (termasuk PPN 11%)": -1000,
+      "biaya pembayaran": -200,
+      "BIAYA TRANSAKSI": -50,
+      "Biaya Gratis Ongkir XTRA": -9,
+      "Biaya Gratis Ongkir XTRA (Kategori D)": -30,
+      "Biaya Gratis Ongkir XTRA (Kategori E)": -40,
+      "Biaya Gratis Ongkir XTRA (Kategori G)": -5,
+      "Biaya Gratis Ongkir XTRA (Kategori H)": -6,
+      "Biaya Gratis Ongkir XTRA (Kategori Baru)": -7,
+      "Biaya Gratis Ongkir XTRA Kategori Z": -3,
+      "PPh 22": -10,
+      "Gratis Ongkir dari Shopee": -15,
+      "Biaya Gratis Ongkir": -999,
+    };
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+      ["Laporan Penghasilan"],
+      columns,
+      line({ "lihat berdasarkan": "Order", "No.  Pesanan": "TEST-ORDER-1", "Nama Produk": "-", ...fees }),
+      line({ "lihat berdasarkan": "Sku", "No.  Pesanan": "TEST-ORDER-1", "Nama Produk": "Produk contoh", ...fees }),
+      line({ "lihat berdasarkan": "Order", "No.  Pesanan": "TEST-ORDER-2", "Biaya  Administrasi (termasuk PPN 11%)": -4, "Harga Produk": 100 }),
+    ]), "Penghasilan");
+    const parsed = parseFeeWorkbook(workbook);
+    expect(parsed.marketplace).toBe("shopee");
+    expect(parsed.orders.map((order) => order.noPesanan).sort()).toEqual(["TEST-ORDER-1", "TEST-ORDER-2"]);
+    expect(sum(parsed.rows, "Komisi")).toBe(1004);
+    expect(sum(parsed.rows, "Biaya pembayaran")).toBe(200);
+    expect(sum(parsed.rows, "Biaya layanan/program")).toBe(150);
+    expect(sum(parsed.rows, "Pajak")).toBe(10);
+    expect(sum(parsed.rows, "Ongkir ditanggung penjual")).toBe(15);
+    expect(summarizeFees(parsed.rows).total).toBe(1379);
+    const admin = parsed.rows.find((row) => row.noPesanan === "TEST-ORDER-1" && row.feeName === "Biaya Administrasi");
+    expect(admin).toMatchObject({ amountRp: 1000, pct: 5, base: "Harga Produk", feeGroup: "Komisi", reducesProfit: true, productName: "Produk contoh" });
+    expect(parsed.rows.find((row) => row.feeName === "Biaya Pembayaran")).toMatchObject({ amountRp: 200, feeGroup: "Biaya pembayaran", reducesProfit: true });
+    expect(parsed.rows.find((row) => row.feeName === "Biaya Transaksi")).toMatchObject({ amountRp: 50, feeGroup: "Biaya layanan/program", reducesProfit: true });
+    expect(parsed.rows.find((row) => row.feeName === "PPh 22")).toMatchObject({ amountRp: 10, pct: 1, base: "Dasar Pengenaan Pajak", feeGroup: "Pajak", reducesProfit: false });
+    for (const [name, amount] of [
+      ["Biaya Gratis Ongkir XTRA", 9],
+      ["Biaya Gratis Ongkir XTRA (Kategori D)", 30],
+      ["Biaya Gratis Ongkir XTRA (Kategori E)", 40],
+      ["Biaya Gratis Ongkir XTRA (Kategori G)", 5],
+      ["Biaya Gratis Ongkir XTRA (Kategori H)", 6],
+      ["Biaya Gratis Ongkir XTRA (Kategori Baru)", 7],
+      ["Biaya Gratis Ongkir XTRA Kategori Z", 3],
+    ] as const) {
+      expect(parsed.rows.find((row) => row.feeName === name)).toMatchObject({ amountRp: amount, feeGroup: "Biaya layanan/program", reducesProfit: true });
+    }
+    expect(parsed.rows.some((row) => row.feeName === "Biaya Gratis Ongkir")).toBe(false);
+    expect(parsed.rows.filter((row) => row.noPesanan === "TEST-ORDER-1" && row.feeName === "Biaya Administrasi")).toHaveLength(1);
+  });
+
+  it("keeps the short Biaya Administrasi name when a parenthetical column is also present", () => {
+    const sheet = XLSX.utils.aoa_to_sheet([
+      ["Lihat berdasarkan", "No. Pesanan", "Biaya Administrasi", "Biaya Administrasi (termasuk PPN 11%)", "Biaya Pembayaran", "Biaya Transaksi", "Biaya Gratis Ongkir XTRA (Kategori D)"],
+      ["sku", "ORD-SHORT", -8, -999, -2, -1, -4],
+    ]);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, sheet, "Penghasilan");
+    const parsed = parseFeeWorkbook(workbook);
+    expect(parsed.rows.find((row) => row.feeName === "Biaya Administrasi")).toMatchObject({ amountRp: 8, feeGroup: "Komisi" });
+    expect(sum(parsed.rows, "Komisi")).toBe(8);
+    expect(sum(parsed.rows, "Biaya pembayaran")).toBe(2);
+    expect(sum(parsed.rows, "Biaya layanan/program")).toBe(5);
+  });
+
+  it("sums the October 2026 column totals from one synthetic order", () => {
+    const header = [
+      "Lihat berdasarkan",
+      "No. Pesanan",
+      "Biaya Administrasi (termasuk PPN 11%)",
+      "Biaya Layanan Promo XTRA",
+      "Biaya Proses Pesanan",
+      "Biaya Komisi AMS",
+      "PPh 22",
+      "Gratis Ongkir dari Shopee",
+      "Biaya Pembayaran",
+      "Biaya Transaksi",
+      "Biaya Gratis Ongkir XTRA (Kategori D)",
+      "Biaya Gratis Ongkir XTRA (Kategori E)",
+      "Biaya Gratis Ongkir XTRA (Kategori G)",
+      "Biaya Gratis Ongkir XTRA (Kategori H)",
+    ];
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+      header,
+      ["sku", "TEST-OCT", -23921588, -13715857, -2342735, -1296629, -1244873, -72500, -5486367, -508410, -2385273, -10650454, -91300, -409690],
+    ]), "Penghasilan");
+    const parsed = parseFeeWorkbook(workbook);
+    expect(parsed.orders).toHaveLength(1);
+    expect(sum(parsed.rows, "Komisi")).toBe(23921588);
+    expect(sum(parsed.rows, "Biaya layanan/program")).toBe(27760984);
+    expect(sum(parsed.rows, "Biaya proses pesanan")).toBe(2342735);
+    expect(sum(parsed.rows, "Komisi afiliasi")).toBe(1296629);
+    expect(sum(parsed.rows, "Pajak")).toBe(1244873);
+    expect(parsed.rows.filter((row) => row.feeGroup === "Pajak").every((row) => !row.reducesProfit)).toBe(true);
+    expect(sum(parsed.rows, "Ongkir ditanggung penjual")).toBe(72500);
+    expect(sum(parsed.rows, "Biaya pembayaran")).toBe(5486367);
+    expect(parsed.rows.find((row) => row.feeName === "Biaya Pembayaran")?.reducesProfit).toBe(true);
+    expect(summarizeFees(parsed.rows).total).toBe(62125676);
+  });
+
+  it("names the missing Penghasilan columns and rejects a file that is not Laporan Penghasilan", () => {
+    const missingAdmin = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(missingAdmin, XLSX.utils.aoa_to_sheet([
+      ["Laporan Penghasilan"],
+      ["lihat berdasarkan", "No.  Pesanan", "Nama Produk"],
+    ]), "Penghasilan");
+    expect(() => parseFeeWorkbook(missingAdmin)).toThrow("Sheet Penghasilan tidak punya kolom: Biaya Administrasi.");
+
+    const missingTwo = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(missingTwo, XLSX.utils.aoa_to_sheet([
+      ["Lihat berdasarkan"],
+    ]), "Penghasilan");
+    expect(() => parseFeeWorkbook(missingTwo)).toThrow("Sheet Penghasilan tidak punya kolom: No. Pesanan, Biaya Administrasi.");
+
+    const other = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(other, XLSX.utils.aoa_to_sheet([["a"]]), "Sheet1");
+    expect(() => parseShopee(other)).toThrow("File ini tidak terlihat seperti Shopee Laporan Penghasilan.");
   });
 
   it("parses Lazada fee lines as VAT-inclusive costs and skips item price", () => {
@@ -145,6 +294,47 @@ describe("marketplace fee parsers", () => {
     expect(mixed.rows).toHaveLength(1);
     expect(mixed.payments?.[0]).toMatchObject({ noPesanan: "WEB-1001", amountRp: 9000, paidAt: "2026-11-03" });
     expect(mixed.orders.map((order) => order.noPesanan)).toContain("WEB-1001");
+  });
+
+  it("writes pembayaran export headers when empty and accepts header aliases", () => {
+    const empty = XLSX.read(paymentsExportBuffer([]), { type: "buffer" });
+    expect(sheetMatrix(empty, "Pembayaran")[0]).toEqual([...PAYMENT_EXPORT_HEADERS]);
+    expect(parseFeeWorkbook(empty).payments).toEqual([]);
+
+    const recorded: PaymentExportRow = {
+      noPesanan: "WEB-1001",
+      channel: "Website",
+      storeName: "Toko",
+      net: 250000,
+      amountRp: 250000,
+      diff: 0,
+      paidAt: "2026-11-01",
+      method: "Transfer",
+      note: "Pelunasan",
+      createdBy: "kasir",
+    };
+    const exported = parseFeeWorkbook(paymentsWorkbook([recorded]));
+    expect(exported.payments).toEqual([
+      { noPesanan: "WEB-1001", paidAt: "2026-11-01", amountRp: 250000, method: "Transfer", note: "Pelunasan" },
+    ]);
+
+    const legacy = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(legacy, XLSX.utils.aoa_to_sheet([
+      ["No pesanan", "Channel", "Toko", "Revenue bersih", "Nominal", "Selisih", "Tanggal", "Metode", "Catatan", "Oleh"],
+      ["WEB-7", "Website", "Toko", 1500, 1500, 0, "02/11/2026", "Transfer", "Catatan lama", "kasir"],
+    ]), "Pembayaran");
+    expect(parseFeeWorkbook(legacy).payments?.[0]).toMatchObject({
+      noPesanan: "WEB-7", paidAt: "2026-11-02", amountRp: 1500, method: "Transfer", note: "Catatan lama",
+    });
+
+    const alias = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(alias, XLSX.utils.aoa_to_sheet([
+      ["Nomor Pesanan", "Tanggal Bayar", "Jumlah", "Metode Pembayaran", "Keterangan"],
+      ["WEB-8", "2026-11-04", 800, "Tunai", "Alias"],
+    ]), "Pembayaran");
+    expect(parseFeeWorkbook(alias).payments?.[0]).toEqual({
+      noPesanan: "WEB-8", paidAt: "2026-11-04", amountRp: 800, method: "Tunai", note: "Alias",
+    });
   });
 });
 
