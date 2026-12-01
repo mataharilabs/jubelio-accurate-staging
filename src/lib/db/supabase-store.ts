@@ -430,6 +430,9 @@ export class SupabaseStore implements DataStore {
         profit: Number(row.profit ?? 0),
         miss: Boolean(row.miss),
       })),
+      topOrders: mapOrderRanks(raw.topOrders),
+      worstOrders: mapOrderRanks(raw.worstOrders),
+      unpaidOrders: raw.unpaidOrders == null ? undefined : raw.unpaidOrders.map(mapDashboardOrder),
       matrix: (raw.matrix ?? []).map((row) => ({
         store: String(row.store ?? ""),
         channel: String(row.channel ?? ""),
@@ -1339,6 +1342,31 @@ export class SupabaseStore implements DataStore {
       throw error;
     }
   }
+}
+
+function mapDashboardOrder(row: DashboardReport["unpaidOrders"] extends (infer T)[] | undefined ? T : never): NonNullable<DashboardReport["unpaidOrders"]>[number] {
+  return {
+    noPesanan: String(row.noPesanan ?? ""),
+    day: String(row.day ?? ""),
+    channel: String(row.channel ?? ""),
+    storeName: String(row.storeName ?? ""),
+    gross: Number(row.gross ?? 0),
+    net: Number(row.net ?? 0),
+    profit: Number(row.profit ?? 0),
+    hpp: Number(row.hpp ?? 0),
+    fee: Number(row.fee ?? 0),
+    qty: Number(row.qty ?? 0),
+    miss: Boolean(row.miss),
+  };
+}
+
+function mapOrderRanks(raw: DashboardReport["topOrders"]): DashboardReport["topOrders"] {
+  if (raw == null) return undefined;
+  return {
+    gross: (raw.gross ?? []).map(mapDashboardOrder),
+    net: (raw.net ?? []).map(mapDashboardOrder),
+    profit: (raw.profit ?? []).map(mapDashboardOrder),
+  };
 }
 
 function numberGroup<T extends { gross: number; net: number; qty: number; orders: number; hpp?: number; fee?: number; profit?: number; mpNet?: number; mpCovered?: number; returnQty?: number; returnNet?: number; returnOrders?: number }>(row: T): T {

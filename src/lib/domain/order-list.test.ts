@@ -228,6 +228,7 @@ describe("pesanan URL contract", () => {
     expect(params.get("loss")).toBe("1");
     expect(params.get("sort")).toBe("profit");
     expect(params.get("excludeReturns")).toBe("1");
+    expect(params.get("excludeCancelled")).toBe("1");
     expect(params.get("page")).toBeNull();
     const unpaid = dashboardOrderHref({
       from: "2026-10-01",
@@ -241,6 +242,21 @@ describe("pesanan URL contract", () => {
     expect(unpaidParams.get("cities")).toBe("Surabaya");
     expect(unpaidParams.get("brands")).toBe("Bee");
     expect(unpaidParams.get("skus")).toBe("50001900");
+    expect(unpaidParams.get("excludeCancelled")).toBe("1");
+    const withReturns = dashboardOrderHref({
+      from: "2026-10-01",
+      to: "2026-10-31",
+      includeReturns: true,
+      extra: { store: "Bee & Flower" },
+    });
+    const returnParams = new URLSearchParams(withReturns.slice(withReturns.indexOf("?") + 1));
+    expect(returnParams.get("excludeCancelled")).toBe("1");
+    expect(returnParams.get("excludeReturns")).toBeNull();
+    const gross = pageOrderLines([
+      line("A", 10, 0, 0, { noPesanan: "HAS", lineId: "has", subTotal: 10 }),
+      line("B", 5, 0, 0, { noPesanan: "NONE", lineId: "none", subTotal: null }),
+    ], new Map(), query({ sort: "gross" }));
+    expect(gross.rows.map((row) => row.noPesanan)).toEqual(["HAS", "NONE"]);
   });
 
   it("restores the column chooser from the URL, then local storage", () => {

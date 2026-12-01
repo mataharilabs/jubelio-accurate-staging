@@ -42,8 +42,14 @@ export type OrderColumnId = (typeof ORDER_COLUMNS)[number]["id"];
 export const ORDER_COLUMNS_KEY = "cols:orders";
 
 const SORT_FIELDS = new Set<string>(ORDER_COLUMNS.map((column) => column.id));
+/** Penjualan Kotor on a line. Not a chooser column; dashboard links sort by it. */
+const EXTRA_SORT_FIELDS = new Set<string>(["gross"]);
 
-export type OrderSortField = OrderColumnId;
+export type OrderSortField = OrderColumnId | "gross";
+
+function isSortField(field: string): field is OrderSortField {
+  return SORT_FIELDS.has(field) || EXTRA_SORT_FIELDS.has(field);
+}
 
 const GMV_FEE_NAMES = new Set(["biaya iklan gmv max", "voucher gmv max"]);
 
@@ -129,8 +135,8 @@ export function parseSort(raw: string | null | undefined): { field: OrderSortFie
   if (text === "profit") return { field: "profit", desc: false };
   const desc = text.startsWith("-");
   const field = (desc ? text.slice(1) : text).split(",")[0];
-  if (!SORT_FIELDS.has(field)) return { field: "day", desc: true };
-  return { field: field as OrderSortField, desc };
+  if (!isSortField(field)) return { field: "day", desc: true };
+  return { field, desc };
 }
 
 export function formatSort(field: OrderSortField, desc: boolean): string {
@@ -318,6 +324,8 @@ export function dashboardOrderHref(input: {
     excludeCancelled?: boolean;
     payment?: PaymentStatus;
     special?: OrderSpecial;
+    /** Opens one order inside the same filtered list. */
+    q?: string;
   };
 }): string {
   const extra = input.extra ?? {};
@@ -333,10 +341,12 @@ export function dashboardOrderHref(input: {
   filters.brands = (extra.brand ? [extra.brand] : input.brands ?? []).join(",");
   filters.skus = extra.skus ?? (input.skus ?? []).join(",");
   filters.excludeReturns = input.includeReturns === false;
-  filters.excludeCancelled = Boolean(extra.excludeCancelled);
+  // Dashboard figures never include cancelled orders. Opt out only with an explicit false.
+  filters.excludeCancelled = extra.excludeCancelled !== false;
   filters.special = extra.special ?? (extra.loss ? "loss" : "");
   filters.payment = extra.payment ?? (extra.unpaid ? "unpaid" : "");
   filters.sort = extra.sort ?? "";
+  filters.q = extra.q ?? "";
   const params = pesananSearchParams(filters, true);
   const query = params.toString();
   return query ? `/pesanan?${query}` : "/pesanan";
@@ -463,6 +473,7 @@ function sortValue(row: OrderPageRow, field: OrderSortField): number | string | 
     case "dataStatus": return row.dataStatus ?? "";
     case "status": return row.status;
     case "revenue": return row.revenue ?? 0;
+    case "gross": return row.subTotal;
     case "hpp": return row.hppAmount ?? 0;
     case "feeProduk": return row.feeProduk ?? 0;
     case "orderFee": return row.orderFee ?? 0;

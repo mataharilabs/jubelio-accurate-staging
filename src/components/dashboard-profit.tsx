@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { Fragment, useState } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { Pager, useClientPage } from "@/components/ui/pager";
 import { TableShell } from "@/components/ui/feedback";
 import type { MarketingLineRow } from "@/lib/db/types";
+import { signedClass } from "@/lib/domain/order-list";
 import { contributionBeforeHpp, feeCoverageRatio, storeProfit } from "@/lib/marketing/allocate";
 import { formatDay, numId, rp } from "@/lib/format";
 
@@ -80,6 +81,10 @@ function money(value: number) {
   return <span className={value < 0 ? "dn" : undefined}>{rp(value)}</span>;
 }
 
+function signedMoney(value: number) {
+  return <span className={signedClass(value)}>{rp(value)}</span>;
+}
+
 function change(current: number, previous: number | undefined): { text: string; good: boolean } | null {
   if (previous == null || !previous) return null;
   const delta = ((current - previous) / Math.abs(previous)) * 100;
@@ -110,7 +115,7 @@ export function CompletenessBanner({
     else if (coverage != null && coverage < 0.999) lines.push(`Biaya platform baru ${pct(coverage, 0)} tercakup dari revenue marketplace. Profit dengan cakupan di bawah 100% ditandai sementara.`);
   }
   if (marketingThrough && periodTo && marketingThrough < periodTo) {
-    lines.push(`Marketing s/d ${formatDay(marketingThrough)}, belum sampai akhir periode. Profit masih kurang potongan iklan.`);
+    lines.push(`Marketing s/d ${formatDay(marketingThrough)}, belum sampai akhir periode. Angka marketing bisa kurang. Profit tidak memotong iklan.`);
   }
   if (returnsOrders) {
     lines.push(includeReturns
@@ -229,9 +234,9 @@ export function WaterfallTable({
                     <td className="n">{rp(row.fee)}{shareOf("Fee", row.fee, row.net)}</td>
                     {withMarketing ? <td className="n">{rp(row.marketing)}{shareOf("Mkt", row.marketing, row.net)}</td> : null}
                     <td className="n">{money(row.contribution)}</td>
-                    <td className="n">{money(row.profit)}</td>
+                    <td className="n">{signedMoney(row.profit)}</td>
                     <td className="n">{pct(row.margin)}</td>
-                    <td className="n">{row.perOrder == null ? "—" : money(row.perOrder)}</td>
+                    <td className="n">{row.perOrder == null ? "—" : signedMoney(row.perOrder)}</td>
                     {showReturns ? <td className="n">{numId(row.returnQty ?? 0)}<div className="mut">{rp(row.returnNet ?? 0)}</div></td> : null}
                     {showCompare ? <td className="n">{delta ? <span className={delta.good ? "up" : "dn"}>{delta.text}</span> : "—"}{marginPts == null ? null : <div className="mut">margin {marginPts >= 0 ? "+" : ""}{marginPts.toFixed(1).replace(".", ",")} pt</div>}</td> : null}
                   </tr>
@@ -255,9 +260,9 @@ export function WaterfallTable({
                     <td className="n">{rp(child.fee)}{shareOf("Fee", child.fee, child.net)}</td>
                     {withMarketing ? <td className="n">{rp(child.marketing)}{shareOf("Mkt", child.marketing, child.net)}</td> : null}
                     <td className="n">{money(child.contribution)}</td>
-                    <td className="n">{money(child.profit)}</td>
+                    <td className="n">{signedMoney(child.profit)}</td>
                     <td className="n">{pct(child.margin)}</td>
-                    <td className="n">{child.perOrder == null ? "—" : money(child.perOrder)}</td>
+                    <td className="n">{child.perOrder == null ? "—" : signedMoney(child.perOrder)}</td>
                     {showReturns ? <td /> : null}
                     {showCompare ? <td /> : null}
                   </tr>
@@ -306,7 +311,7 @@ export function LossRank({ title, hint, rows, loading, href }: {
                   <td data-label="Channel"><Link href={href(row)}>{row.channel || "Semua channel"}</Link></td>
                   <td data-label="Pesanan" className="n">{numId(row.orders)}</td>
                   <td data-label="Revenue" className="n">{rp(row.net)}</td>
-                  <td data-label="Profit bersih" className="n">{money(row.profit)}</td>
+                  <td data-label="Profit bersih" className="n">{signedMoney(row.profit)}</td>
                   <td data-label="Margin" className="n">{pct(row.margin)}</td>
                 </tr>
               ))}
@@ -352,7 +357,7 @@ export function ProductLossList({ title, hint, rows, loading, href, empty }: {
                     <td data-label="Revenue" className="n">{rp(row.net)}</td>
                     <td data-label="HPP" className="n">{rp(row.hpp)}</td>
                     <td data-label="Biaya platform" className="n">{rp(row.fee)}</td>
-                    <td data-label="Profit" className="n">{money(row.profit)}</td>
+                    <td data-label="Profit" className="n">{signedMoney(row.profit)}</td>
                     <td data-label="Margin" className="n">{pct(row.margin)}</td>
                   </tr>
                   {open === row.key ? (row.children ?? []).map((child) => {
@@ -364,7 +369,7 @@ export function ProductLossList({ title, hint, rows, loading, href, empty }: {
                         <td className="n">{rp(item.net)}</td>
                         <td className="n">{rp(item.hpp)}</td>
                         <td className="n">{rp(item.fee)}</td>
-                        <td className="n">{money(item.profit)}</td>
+                        <td className="n">{signedMoney(item.profit)}</td>
                         <td className="n">{pct(item.margin)}</td>
                       </tr>
                     );
@@ -421,4 +426,74 @@ export function MarketingBreakdown({ rows, loading }: { rows: MarketingLineRow[]
 
 export function asReady(row: ProfitRow): Ready {
   return ready(row, false);
+}
+
+export type RankItem = {
+  key: string;
+  href?: string;
+  title: string;
+  meta?: string;
+  value: number;
+  profit?: number;
+  /** Paint the main number green or red. Use when that number is profit. */
+  valueIsProfit?: boolean;
+  warn?: string;
+};
+
+/** Top list with an internal scroller. The first screen fits about ten rows; the rest stay in the card. */
+export function ScrollRank({
+  title,
+  hint,
+  moreHref,
+  moreLabel = "Lihat semua",
+  toolbar,
+  loading,
+  empty,
+  rows,
+}: {
+  title: string;
+  hint?: string;
+  moreHref: string;
+  moreLabel?: string;
+  toolbar?: ReactNode;
+  loading: boolean;
+  empty: string;
+  rows: RankItem[];
+}) {
+  const max = Math.max(1, ...rows.map((row) => Math.abs(row.value)));
+  return (
+    <div className="tablecard mt">
+      <div className="th3">
+        <b>{title}</b>
+        {hint ? <small className="mut">{hint}</small> : null}
+        {toolbar}
+        <Link className="more-link" href={moreHref}>{moreLabel}</Link>
+      </div>
+      <TableShell loading={loading}>
+        <div className="top-scroll">
+          {rows.map((row, index) => {
+            const width = Math.max(3, (Math.abs(row.value) / max) * 100);
+            const barClass = row.valueIsProfit && row.value < 0 ? "bad" : row.valueIsProfit && row.value > 0 ? "ok" : "";
+            const name = row.href ? <Link href={row.href}>{row.title}</Link> : row.title;
+            return (
+              <div className="top-row" key={row.key}>
+                <div className={`rank-no${index < 3 ? " top" : ""}`}>{index + 1}</div>
+                <div className="top-name">
+                  <div>{name}</div>
+                  {row.meta ? <div className="mut small">{row.meta}</div> : null}
+                  {row.warn ? <div className="pill p-warn">{row.warn}</div> : null}
+                </div>
+                <div className="bar-in" aria-hidden="true"><i className={barClass} style={{ width: `${width}%` }} /></div>
+                <div className="top-val">
+                  <b className={row.valueIsProfit ? signedClass(row.value) : undefined}>{rp(row.value)}</b>
+                  {row.profit != null && !row.valueIsProfit ? <div className={signedClass(row.profit)}>Profit {rp(row.profit)}</div> : null}
+                </div>
+              </div>
+            );
+          })}
+          {!rows.length ? <div className="empty">{empty}</div> : null}
+        </div>
+      </TableShell>
+    </div>
+  );
 }

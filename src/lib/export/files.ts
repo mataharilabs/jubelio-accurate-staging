@@ -3,7 +3,7 @@ import * as XLSX from "xlsx";
 import type { DashboardReport, OrderPageRow, SyncBatch, SyncBatchItem, SyncReviewRow } from "@/lib/db/types";
 import { dayLabel } from "@/lib/domain/aggregate";
 import { paymentStatusLabel } from "@/lib/domain/order-list";
-import { storeProfit } from "@/lib/marketing/allocate";
+import { productProfit } from "@/lib/domain/dashboard-toko";
 
 const COLS = [
   "Tanggal Pesanan",
@@ -82,12 +82,12 @@ export function dashboardSheet(report: DashboardReport, compare?: { label: strin
     { Metrik: "AOV", Nilai: kpi.aov },
     { Metrik: "Biaya platform", Nilai: kpi.fee },
     { Metrik: "Marketing spending", Nilai: marketing },
-    { Metrik: mode === "toko" ? "Profit toko" : "Profit produk", Nilai: storeProfit(kpi.net, kpi.hpp, kpi.fee, marketing) },
+    { Metrik: mode === "toko" ? "Profit" : "Profit produk", Nilai: productProfit(kpi.net, kpi.hpp, kpi.fee) },
   ]), "KPI");
   const stores = report.stores.map((row) => ({
     ...row,
     marketing: mode === "toko" ? row.marketing ?? 0 : 0,
-    profit: mode === "toko" ? storeProfit(row.net ?? 0, row.hpp ?? 0, row.fee ?? 0, row.marketing ?? 0) : (row.profit ?? storeProfit(row.net ?? 0, row.hpp ?? 0, row.fee ?? 0, 0)),
+    profit: row.profit ?? productProfit(row.net ?? 0, row.hpp ?? 0, row.fee ?? 0),
   }));
   XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(report.channels), "Channel");
   XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(stores), "Toko");

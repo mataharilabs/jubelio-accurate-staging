@@ -1,40 +1,49 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { BarChart, CHART_PAL, Donut } from "@/components/charts";
-import { CompletenessBanner, LossRank, MarketingBreakdown, ProductLossList, WaterfallTable, asReady, type LossRankRow, type ProfitRow } from "@/components/dashboard-profit";
+import { BarChart } from "@/components/charts";
+import { CompletenessBanner, ProductLossList, ScrollRank, WaterfallTable, asReady, type ProfitRow, type RankItem } from "@/components/dashboard-profit";
 import { downloadExport } from "@/components/download";
 import { ActionButton, reported, reportedOk, Spinner, TableShell } from "@/components/ui/feedback";
 import { Pager, useClientPage } from "@/components/ui/pager";
 import { api } from "@/lib/api-client";
-import type { DashboardQuery, DashboardReport, FilterOptions, GroupRow, MatrixRow } from "@/lib/db/types";
+import type { DashboardOrderRow, DashboardQuery, DashboardReport, FilterOptions, GroupRow } from "@/lib/db/types";
 import { dayShort } from "@/lib/domain/aggregate";
-import { feeCoverageRatio, storeProfit } from "@/lib/marketing/allocate";
-import { dashboardOrderHref } from "@/lib/domain/order-list";
+import {
+  DASHBOARD_LIST_PRELOAD,
+  DASHBOARD_METRICS,
+  DASHBOARD_UNPAID_LIMIT,
+  DEFAULT_DASHBOARD_METRIC,
+  METRIC_LABEL,
+  TOKO_SECTIONS,
+  marketingHref,
+  metricSortParam,
+  metricValue,
+  productProfit,
+  rankByMetric,
+  type DashboardMetric,
+} from "@/lib/domain/dashboard-toko";
+import { dashboardOrderHref, signedClass } from "@/lib/domain/order-list";
 import { currentMonthRange, lastNDays, previousEqualWindow, previousMonthRange } from "@/lib/domain/phase3";
+import { feeCoverageRatio } from "@/lib/marketing/allocate";
 import { numId, rp, rpCompact } from "@/lib/format";
 
 type Mode = "toko" | "produk";
-type Metric = "net" | "gross" | "profit";
+type Metric = DashboardMetric;
 type Preset = "month" | "prev" | "oct2026" | "d7" | "d30" | "custom";
 
-const METRIC_LABEL: Record<Metric, string> = {
-  net: "Revenue Bersih",
-  gross: "Penjualan Kotor",
-  profit: "Profit bersih",
-};
-
-function trendValue(row: { gross?: number; net?: number; profit?: number; marketing?: number; hpp?: number; fee?: number } | undefined, metric: Metric, storeMode: boolean): number {
-  if (storeMode && metric === "profit") return storeProfit(row?.net ?? 0, row?.hpp ?? 0, row?.fee ?? 0, row?.marketing ?? 0);
-  return metricOf(row, metric);
+function trendValue(row: { gross?: number; net?: number; profit?: number; hpp?: number; fee?: number } | undefined, metric: Metric): number {
+  return metricValue(row, metric);
 }
 
-function metricOf(row: { gross?: number; net?: number; profit?: number } | undefined, metric: Metric): number {
-  if (!row) return 0;
-  if (metric === "gross") return row.gross ?? 0;
-  if (metric === "profit") return row.profit ?? 0;
-  return row.net ?? 0;
+function rowNotes(row: { miss?: boolean; mpNet?: number; mpCovered?: number }, kind: string): string | undefined {
+  const notes: string[] = [];
+  if (row.miss) notes.push("HPP belum lengkap");
+  if ((kind === "store" || kind === "channel") && row.mpNet != null) {
+    const coverage = feeCoverageRatio(row.mpNet, row.mpCovered ?? 0);
+    if (coverage != null && coverage < 0.999) notes.push("Sementara");
+  }
+  return notes.length ? notes.join(" · ") : undefined;
 }
 
 function pct(current: number, previous: number) {
@@ -50,7 +59,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
   const [from, setFrom] = useState(initial.from);
   const [to, setTo] = useState(initial.to);
   const [compare, setCompare] = useState(true);
-  const [metric, setMetric] = useState<Metric>("profit");
+  const [metric, setMetric] = useState<Metric>(DEFAULT_DASHBOARD_METRIC);
   const [includeReturns, setIncludeReturns] = useState(false);
   const [optionsReady, setOptionsReady] = useState(false);
   const [store, setStore] = useState("");
@@ -62,6 +71,20 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
   const [geo, setGeo] = useState<"provinces" | "cities">("provinces");
   const [report, setReport] = useState<DashboardReport | null>(null);
   const [previous, setPrevious] = useState<DashboardReport | null>(null);
+  const [linked, setLinked] = useState<{
+    from: string;
+    to: string;
+    preset: Preset;
+    includeReturns: boolean;
+    statuses: string[];
+    channels: string[];
+    stores: string[];
+    provinces: string[];
+    cities: string[];
+    skus: string[];
+    brands: string[];
+    store: string;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -112,10 +135,24 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
       if (cancel) return;
       setReport(result.reports[0]?.report ?? null);
       setPrevious(compare ? result.reports[1]?.report ?? null : null);
+      setLinked({
+        from,
+        to,
+        preset,
+        includeReturns,
+        statuses: query.statuses,
+        channels: query.channels,
+        stores: query.stores,
+        provinces: query.provinces,
+        cities: query.cities,
+        skus: query.skus,
+        brands: query.brands ?? [],
+        store,
+      });
       setError(null);
     }).catch((err: Error) => { if (!cancel) setError(reported(err, "Gagal memuat dashboard.")); }).finally(() => { if (!cancel) setLoading(false); });
     return () => { cancel = true; };
-  }, [query, compare, from, to, status, optionsReady]);
+  }, [query, compare, from, to, status, optionsReady, preset, includeReturns, store]);
 
   function applyPreset(next: Preset) {
     setPreset(next);
@@ -138,7 +175,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
     setFrom(range.from);
     setTo(range.to);
     setCompare(true);
-    setMetric("profit");
+    setMetric(DEFAULT_DASHBOARD_METRIC);
     setIncludeReturns(false);
     setStore("");
     setChannel("");
@@ -150,23 +187,26 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
 
   const A = report?.kpis;
   const C = previous?.kpis;
-  const headline = A ? (mode === "toko" ? A.net - A.hpp - A.fee - A.marketing : A.profit) : 0;
-  const priorHeadline = C ? (mode === "toko" ? C.net - C.hpp - C.fee - C.marketing : C.profit) : undefined;
+  const headline = A ? productProfit(A.net, A.hpp, A.fee) : 0;
+  const priorHeadline = C ? productProfit(C.net, C.hpp, C.fee) : undefined;
+  const contribution = A ? A.net - A.fee : 0;
+  const priorContribution = C ? C.net - C.fee : undefined;
 
-  function orderHref(extra: { loss?: boolean; unpaid?: boolean; channel?: string; store?: string; province?: string; city?: string; brand?: string; skus?: string; sort?: string; excludeCancelled?: boolean; payment?: "paid" | "unpaid" | "paid_selisih"; special?: "profit" | "loss" | "zero" | "hppMissing" }) {
+  function orderHref(extra: { loss?: boolean; unpaid?: boolean; channel?: string; store?: string; province?: string; city?: string; brand?: string; skus?: string; sort?: string; payment?: "paid" | "unpaid" | "paid_selisih"; special?: "profit" | "loss" | "zero" | "hppMissing"; q?: string } = {}) {
+    const source = linked ?? { from, to, preset, includeReturns, statuses: query.statuses, channels: query.channels, stores: query.stores, provinces: query.provinces, cities: query.cities, skus: query.skus, brands: query.brands, store };
     return dashboardOrderHref({
-      from,
-      to,
-      preset,
-      statuses: query.statuses,
-      channels: query.channels,
-      stores: query.stores,
-      provinces: query.provinces,
-      cities: query.cities,
-      skus: query.skus,
-      brands: query.brands,
-      includeReturns,
-      extra,
+      from: source.from,
+      to: source.to,
+      preset: source.preset,
+      statuses: source.statuses,
+      channels: source.channels,
+      stores: source.stores,
+      provinces: source.provinces,
+      cities: source.cities,
+      skus: source.skus,
+      brands: source.brands,
+      includeReturns: source.includeReturns,
+      extra: { ...extra, excludeCancelled: true },
     });
   }
 
@@ -188,36 +228,10 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
     };
   }
 
-  function cellProfit(row: MatrixRow): ProfitRow {
-    return {
-      key: row.channel,
-      orders: row.orders,
-      qty: row.qty,
-      net: row.net,
-      gross: row.gross ?? 0,
-      hpp: row.hpp,
-      fee: row.fee,
-      marketing: row.marketing,
-      miss: row.miss,
-      mpNet: row.mpNet,
-      mpCovered: row.mpCovered,
-    };
-  }
-
-  const storeProfitRows = (report?.stores ?? []).map((row) => toProfit(row));
   const channelProfitRows = (report?.channels ?? []).map((row) => ({
     ...toProfit(row),
-    profit: mode === "toko" ? storeProfit(row.net ?? 0, row.hpp ?? 0, row.fee ?? 0, row.marketing ?? 0) : row.profit,
+    profit: row.profit ?? productProfit(row.net ?? 0, row.hpp ?? 0, row.fee ?? 0),
   }));
-  const previousStores = (previous?.stores ?? []).map((row) => toProfit(row));
-  const previousChannels = (previous?.channels ?? []).map((row) => toProfit(row));
-  const matrixByStore = new Map<string, ProfitRow[]>();
-  for (const row of report?.matrix ?? []) {
-    const list = matrixByStore.get(row.store) ?? [];
-    list.push(cellProfit(row));
-    matrixByStore.set(row.store, list);
-  }
-  const storeRows: ProfitRow[] = storeProfitRows.map((row) => ({ ...row, children: matrixByStore.get(row.key) ?? [] }));
   const channelsBySku = new Map<string, ProfitRow[]>();
   for (const row of report?.productChannels ?? []) {
     const list = channelsBySku.get(row.sku) ?? [];
@@ -238,30 +252,82 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
     };
   });
   const previousProducts = (previous?.products ?? []).map((row) => toProfit(row, row.name ? `${row.sku} · ${row.name}` : row.sku));
-  const lossRank: LossRankRow[] = [
-    ...storeProfitRows.map((row) => {
-      const profit = storeProfit(row.net, row.hpp ?? 0, row.fee ?? 0, row.marketing ?? 0);
-      const coverage = row.mpNet == null ? null : feeCoverageRatio(row.mpNet, row.mpCovered ?? 0);
-      return { id: `store:${row.key}`, store: row.key, channel: "", profit, margin: row.net ? profit / row.net : null, orders: row.orders, net: row.net, provisional: coverage != null && coverage < 0.999 };
-    }),
-    ...(report?.matrix ?? []).map((row) => {
-      const profit = storeProfit(row.net, row.hpp, row.fee, row.marketing ?? 0);
-      const coverage = feeCoverageRatio(row.mpNet, row.mpCovered);
-      return { id: `cell:${row.store}:${row.channel}`, store: row.store, channel: row.channel, profit, margin: row.net ? profit / row.net : null, orders: row.orders, net: row.net, provisional: coverage != null && coverage < 0.999 };
-    }),
-  ].filter((row) => row.profit < 0).sort((a, b) => a.profit - b.profit);
   const losingProducts = productRows.map((row) => asReady({ ...row, key: row.key })).filter((row) => row.profit < 0).sort((a, b) => a.profit - b.profit);
   const netRank = [...productRows].sort((a, b) => b.net - a.net);
   const netSum = netRank.reduce((sum, row) => sum + row.net, 0);
   const topShare = (count: number) => netSum ? netRank.slice(0, count).reduce((sum, row) => sum + row.net, 0) / netSum : 0;
   const thinProducts = productRows.map((row) => asReady(row)).filter((row) => row.profit >= 0 && row.margin != null && row.margin < 0.1 && row.net > 0).sort((a, b) => (a.margin ?? 0) - (b.margin ?? 0));
+  const metricHint = `urut ${METRIC_LABEL[metric]} · profit = revenue − HPP − biaya platform, tanpa marketing`;
+  const ordersReady = report?.topOrders != null && report?.worstOrders != null;
+  const trendColor = metric === "profit" ? "#16a34a" : metric === "gross" ? "#4f46e5" : "#0284c7";
+
+  function dimItems(
+    rows: { key: string; orders: number; qty?: number; gross?: number; net?: number; profit?: number; hpp?: number; fee?: number; miss?: boolean; sku?: string; name?: string; mpNet?: number; mpCovered?: number }[],
+    kind: "store" | "channel" | "province" | "city" | "sku" | "brand",
+  ): RankItem[] {
+    return rankByMetric(rows, metric, "best", DASHBOARD_LIST_PRELOAD).map((row) => {
+      const key = kind === "sku" ? (row.sku || row.key) : row.key;
+      const href = !key ? undefined
+        : kind === "store" ? orderHref({ store: key })
+          : kind === "channel" ? orderHref({ channel: key })
+            : kind === "province" ? orderHref({ province: key })
+              : kind === "city" ? orderHref({ city: key })
+                : kind === "sku" ? orderHref({ skus: key })
+                  : orderHref({ brand: key });
+      return {
+        key: `${kind}:${key || "kosong"}`,
+        href,
+        title: kind === "sku" ? (row.name || key || "—") : (key || "—"),
+        meta: kind === "sku" && row.name ? `${key} · ${numId(row.orders)} pesanan` : `${numId(row.orders)} pesanan · ${numId(row.qty ?? 0)} pcs`,
+        value: metricValue(row, metric),
+        profit: row.profit ?? productProfit(row.net ?? 0, row.hpp ?? 0, row.fee ?? 0),
+        valueIsProfit: metric === "profit",
+        warn: rowNotes(row, kind),
+      };
+    });
+  }
+
+  function orderItems(rows: DashboardOrderRow[] | undefined, direction: "best" | "worst"): RankItem[] {
+    const sort = metricSortParam(metric, direction);
+    return (rows ?? []).map((row) => ({
+      key: `${direction}:${row.noPesanan}`,
+      href: orderHref({ q: row.noPesanan, sort }),
+      title: row.noPesanan || "—",
+      meta: [row.storeName, row.channel, row.day].filter(Boolean).join(" · "),
+      value: metricValue(row, metric),
+      profit: row.profit,
+      valueIsProfit: metric === "profit",
+      warn: row.miss ? "HPP belum lengkap" : undefined,
+    }));
+  }
+
+  const geoRows = (geo === "provinces" ? report?.provinces : report?.cities) ?? [];
+  const marketingRows: RankItem[] = [...(report?.marketingLines ?? [])]
+    .sort((a, b) => b.spend - a.spend)
+    .slice(0, DASHBOARD_LIST_PRELOAD)
+    .map((row) => ({
+      key: `${row.store}:${row.platform}`,
+      href: marketingHref({ from: linked?.from ?? from, to: linked?.to ?? to, store: row.store }),
+      title: row.store || "—",
+      meta: [row.platform, row.channels.length ? row.channels.join(" + ") : ""].filter(Boolean).join(" · "),
+      value: row.spend,
+    }));
+  const unpaidRows: RankItem[] = (report?.unpaidOrders ?? []).slice(0, DASHBOARD_UNPAID_LIMIT).map((row) => ({
+    key: `unpaid:${row.noPesanan}`,
+    href: orderHref({ q: row.noPesanan, payment: "unpaid", unpaid: true }),
+    title: row.noPesanan || "—",
+    meta: [row.storeName, row.channel, row.day].filter(Boolean).join(" · "),
+    value: row.net,
+    profit: row.profit,
+    warn: row.miss ? "HPP belum lengkap" : undefined,
+  }));
 
   return (
     <div>
       {error ? <div className="warnbox">{error}</div> : null}
       <div className="pagehead">
         <div className="desc">
-          <b>Profit bersih</b> = Revenue − HPP − Biaya platform{mode === "toko" ? " − Marketing" : ""}. <b>Kontribusi sebelum HPP</b> = Revenue − Biaya platform{mode === "toko" ? " − Marketing" : ""}. Batal tidak dihitung. Retur tampil terpisah dan {includeReturns ? "sedang ikut di angka" : "tidak masuk angka utama"}.
+          <b>Profit</b> = Revenue − HPP − Biaya platform. Marketing tidak dipotong. <b>Kontribusi sebelum HPP</b> = Revenue − Biaya platform. Batal tidak dihitung. Retur tampil terpisah dan {includeReturns ? "sedang ikut di angka" : "tidak masuk angka utama"}.
         </div>
         <div className="actions">
           <ActionButton className="btn" onClick={() => downloadExport(mode === "toko" ? "dashboard-toko.xlsx" : "dashboard-produk.xlsx", { target: "dashboard", format: "xlsx", query, mode }).then(() => reportedOk("Ekspor selesai.")).catch((err: Error) => setError(reported(err, "Ekspor gagal.")))}>Export</ActionButton>
@@ -296,8 +362,8 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
             </div>
           </div>
         ) : null}
-        <div className="f"><label>Metrik grafik</label>
-          <div className="seg">{(["net", "gross", "profit"] as Metric[]).map((item) => <button key={item} className={metric === item ? "on" : ""} onClick={() => setMetric(item)}>{METRIC_LABEL[item]}</button>)}</div>
+        <div className="f"><label>Metrik</label>
+          <div className="seg">{DASHBOARD_METRICS.map((item) => <button key={item} className={metric === item ? "on" : ""} onClick={() => setMetric(item)}>{METRIC_LABEL[item]}</button>)}</div>
         </div>
         <div className="f"><label>Status pesanan</label>
           <select value={status} onChange={(event) => setStatus(event.target.value)}>
@@ -337,8 +403,8 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
             <Kpi label="Total HPP" value={rpCompact(A.hpp)} hint={A.missingSkus ? `${A.missingSkus} SKU belum ada HPP (dihitung 0)` : "DPP × 1,11 (inkl. PPN)"} current={A.hpp} prior={C?.hpp} compare={compare} invert />
             <Kpi label="Total Biaya Platform" value={rpCompact(A.fee)} hint="dari impor pembayaran · pajak tidak dipotong" current={A.fee} prior={C?.fee} compare={compare} invert />
             <Kpi label="Total Marketing Spending" value={rpCompact(mode === "toko" ? A.marketing : 0)} hint={mode === "toko" ? "dari Master Marketing Spending · apa adanya dari report" : "tidak dipotong dari profit produk"} current={mode === "toko" ? A.marketing : 0} prior={mode === "toko" ? C?.marketing : 0} compare={compare && mode === "toko"} invert />
-            <Kpi label="Kontribusi sebelum HPP" value={rpCompact(A.net - A.fee - (mode === "toko" ? A.marketing : 0))} hint="revenue − biaya platform − marketing" current={A.net - A.fee - (mode === "toko" ? A.marketing : 0)} prior={C ? C.net - C.fee - (mode === "toko" ? C.marketing : 0) : undefined} compare={compare} />
-            <Kpi label="Profit bersih" value={rpCompact(headline)} hint={A.net ? `margin ${((headline / A.net) * 100).toFixed(1).replace(".", ",")}%` : ""} current={headline} prior={priorHeadline} compare={compare} tone={headline < 0 ? "bad" : "ok"} />
+            <Kpi label="Kontribusi sebelum HPP" value={rpCompact(contribution)} hint="revenue − biaya platform" current={contribution} prior={priorContribution} compare={compare} />
+            <Kpi label="Profit" value={rpCompact(headline)} hint={A.net ? `margin ${((headline / A.net) * 100).toFixed(1).replace(".", ",")}% · tanpa marketing` : "revenue − HPP − biaya platform"} current={headline} prior={priorHeadline} compare={compare} tone={headline > 0 ? "ok" : headline < 0 ? "bad" : undefined} />
             <Kpi label="Retur (info)" value={A.returnsOrders == null ? "—" : numId(A.returnsOrders)} hint={A.returnsNet == null ? "menunggu migrasi 0018" : rp(A.returnsNet)} current={A.returnsOrders ?? 0} prior={C?.returnsOrders} compare={compare && A.returnsOrders != null} money={false} />
             <Kpi label="Jumlah Pesanan" value={numId(A.orders)} hint="tanpa batal, tanpa retur kecuali dinyalakan" current={A.orders} prior={C?.orders} compare={compare} money={false} />
             <Kpi label="Qty Terjual" value={`${numId(A.qty)} pcs`} hint="" current={A.qty} prior={C?.qty} compare={compare} money={false} />
@@ -348,122 +414,95 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
             <div className="warnbox mt"><b>{A.missingSkus} SKU belum punya HPP</b> di periode ini — dihitung <b>Rp0</b>, sehingga Profit terlihat lebih besar dari seharusnya.{A.missingSkuSample?.length ? ` Contoh: ${A.missingSkuSample.join(", ")}.` : ""} <a href="/produk/hpp">Lengkapi di Master Data › HPP</a></div>
           ) : null}
           <CompletenessBanner mpNet={A.mpNet} mpCovered={A.mpCovered} marketingThrough={report?.marketingThrough} periodTo={to} returnsOrders={A.returnsOrders} returnsNet={A.returnsNet} includeReturns={includeReturns} />
-          <div className="formula"><b>Profit bersih</b> = Revenue <b>{rp(A.net)}</b> − HPP <b>{rp(A.hpp)}</b> − Biaya platform <b>{rp(A.fee)}</b>{mode === "toko" ? <> − Marketing <b>{rp(A.marketing)}</b></> : null} = <b>{rp(headline)}</b>. Kontribusi sebelum HPP = <b>{rp(A.net - A.fee - (mode === "toko" ? A.marketing : 0))}</b>.</div>
+          <div className="formula"><b>Profit</b> = Revenue <b>{rp(A.net)}</b> − HPP <b>{rp(A.hpp)}</b> − Biaya platform <b>{rp(A.fee)}</b> = <b className={signedClass(headline)}>{rp(headline)}</b>. Kontribusi sebelum HPP = <b>{rp(contribution)}</b>. Marketing <b>{rp(mode === "toko" ? A.marketing : 0)}</b> tidak masuk profit.</div>
           <div className="card mt">
-            <h3>Tren Penjualan <small>{METRIC_LABEL[metric]} per hari</small></h3>
+            <h3>{mode === "toko" ? TOKO_SECTIONS[0] : "Tren Penjualan"} <small>{METRIC_LABEL[metric]} per hari</small></h3>
             <BarChart
               labels={(report?.trend ?? []).map((row) => dayShort(row.bucket))}
               series={[
-                ...(compare && previous ? [{ name: "Pembanding", values: align(previous.trend, report?.trend ?? []).map((row) => trendValue(row, metric, mode === "toko")), color: "#c9cde0" }] : []),
-                { name: METRIC_LABEL[metric], values: (report?.trend ?? []).map((row) => trendValue(row, metric, mode === "toko")), color: "#4f46e5" },
+                ...(compare && previous ? [{ name: "Pembanding", values: align(previous.trend, report?.trend ?? []).map((row) => trendValue(row, metric)), color: "#c9cde0" }] : []),
+                { name: METRIC_LABEL[metric], values: (report?.trend ?? []).map((row) => trendValue(row, metric)), color: trendColor },
               ]}
             />
           </div>
           {mode === "toko" ? (
             <>
-              <LossRank
-                title="Toko/channel penyebab rugi"
-                hint="profit bersih paling negatif di atas · sudah termasuk marketing · klik membuka pesanan (profit pesanan = revenue − HPP − biaya platform, tanpa marketing)"
-                rows={lossRank}
-                loading={loading}
-                href={(row) => orderHref({ loss: true, channel: row.channel, store: row.store, sort: "profit" })}
-              />
-              <WaterfallTable title="Penjualan per Toko" hint="urut dari profit bersih terendah · baris bisa dibuka per channel" rows={storeRows} compareRows={compare ? previousStores : undefined} loading={loading} withMarketing expandable marketingThroughByStore={report?.marketingThroughByStore} periodTo={to} />
-              <WaterfallTable title="Penjualan per Channel" rows={channelProfitRows} compareRows={compare ? previousChannels : undefined} loading={loading} withMarketing marketingThrough={report?.marketingThrough} periodTo={to} />
-              <MarketingBreakdown rows={report?.marketingLines ?? []} loading={loading} />
-              <StoreMoneyList
-                title="Pesanan rugi"
-                hint="profit pesanan di bawah nol: revenue − HPP − biaya platform, tanpa marketing · klik untuk membuka pesanan"
-                rows={report?.lossStores ?? []}
-                valueLabel="Total rugi"
-                loading={loading}
-                href={(row) => orderHref({ loss: true, channel: row.channel, store: row.storeName, sort: "profit" })}
-                value={(row) => row.loss ?? 0}
-              />
-              <StoreMoneyList
-                title="Belum ada pembayaran"
-                hint="revenue bukan nol, belum ada settlement atau pembayaran · klik untuk membuka pesanan"
-                rows={report?.unpaidStores ?? []}
-                valueLabel="Revenue bersih"
-                loading={loading}
-                href={(row) => orderHref({ unpaid: true, channel: row.channel, store: row.storeName })}
-                value={(row) => row.net ?? 0}
-              />
-              <div className="card mt"><h3>Penjualan per Channel <small>Profit bersih</small></h3><Donut items={channelProfitRows.filter((row) => (row.profit ?? 0) > 0).map((row, index) => ({ label: row.key || "—", value: row.profit ?? 0, color: CHART_PAL[index % CHART_PAL.length] }))} />{channelProfitRows.some((row) => (row.profit ?? 0) < 0) ? <div className="mut small">Channel dengan profit negatif tidak masuk donat. Lihat Toko/channel penyebab rugi.</div> : null}</div>
+              {TOKO_SECTIONS.slice(1).map((title) => {
+                if (title === "Top 10 toko") return <ScrollRank key={title} title={title} hint={metricHint} moreHref={orderHref({})} loading={loading} empty="Tidak ada toko pada periode ini." rows={dimItems(report?.stores ?? [], "store")} />;
+                if (title === "Top 10 channel") return <ScrollRank key={title} title={title} hint={metricHint} moreHref={orderHref({})} loading={loading} empty="Tidak ada channel pada periode ini." rows={dimItems(report?.channels ?? [], "channel")} />;
+                if (title === "Top 10 Provinsi/Kota") return (
+                  <ScrollRank
+                    key={title}
+                    title={title}
+                    hint={metricHint}
+                    moreHref={orderHref({})}
+                    loading={loading}
+                    empty="Tidak ada wilayah pada periode ini."
+                    rows={dimItems(geoRows, geo === "provinces" ? "province" : "city")}
+                    toolbar={(
+                      <div className="seg sm">
+                        <button className={geo === "provinces" ? "on" : ""} onClick={() => setGeo("provinces")}>Provinsi</button>
+                        <button className={geo === "cities" ? "on" : ""} onClick={() => setGeo("cities")}>Kota</button>
+                      </div>
+                    )}
+                  />
+                );
+                if (title === "Top 10 Produk") return <ScrollRank key={title} title={title} hint={metricHint} moreHref={orderHref({})} loading={loading} empty="Tidak ada produk pada periode ini." rows={dimItems(report?.products ?? [], "sku")} />;
+                if (title === "Top 10 Brand") return <ScrollRank key={title} title={title} hint={metricHint} moreHref={orderHref({})} loading={loading} empty="Tidak ada brand pada periode ini." rows={dimItems((report?.brands ?? []).filter((row) => row.key), "brand")} />;
+                if (title === "Top 10 Pesanan Terbaik") return <ScrollRank key={title} title={title} hint={ordersReady ? `${metricHint} · terbaik di atas` : "Menunggu migrasi 0020"} moreHref={orderHref({ sort: metricSortParam(metric, "best") })} loading={loading} empty={ordersReady ? "Tidak ada pesanan pada periode ini." : "Daftar pesanan belum tersedia."} rows={orderItems(report?.topOrders?.[metric], "best")} />;
+                if (title === "Top 10 Pesanan Terburuk") return <ScrollRank key={title} title={title} hint={ordersReady ? `paling rendah menurut ${METRIC_LABEL[metric]} · profit tanpa marketing` : "Menunggu migrasi 0020"} moreHref={orderHref({ sort: metricSortParam(metric, "worst") })} loading={loading} empty={ordersReady ? "Tidak ada pesanan pada periode ini." : "Daftar pesanan belum tersedia."} rows={orderItems(report?.worstOrders?.[metric], "worst")} />;
+                if (title === "Top 10 Marketing Spending") return <ScrollRank key={title} title={title} hint="pengeluaran iklan terbesar pada periode ini" moreHref={marketingHref({ from: linked?.from ?? from, to: linked?.to ?? to, store: (linked?.store ?? store) || undefined })} moreLabel="Buka marketing" loading={loading} empty="Tidak ada marketing pada periode ini." rows={marketingRows} />;
+                if (title === "Pesanan Belum Terbayarkan") return (
+                  <ScrollRank
+                    key={title}
+                    title={title}
+                    hint={report?.unpaidOrders == null ? "Menunggu migrasi 0020" : "Top 20 · belum ada settlement atau pembayaran, bukan batal, revenue bukan nol"}
+                    moreHref={orderHref({ payment: "unpaid", unpaid: true })}
+                    loading={loading}
+                    empty={report?.unpaidOrders == null ? "Daftar pesanan belum tersedia." : "Tidak ada pesanan belum terbayar pada periode ini."}
+                    rows={unpaidRows}
+                  />
+                );
+                return null;
+              })}
             </>
           ) : (
             <>
               <ProductLossList title="Produk rugi" hint="profit = revenue − HPP − biaya platform, paling negatif di atas · klik membuka pesanan SKU itu" rows={losingProducts} loading={loading} href={(row) => orderHref({ skus: row.sku || row.key, sort: "profit" })} empty="Tidak ada produk dengan profit di bawah nol." />
-              <ProductLossList title="Margin tipis (<10%)" hint="masih untung, margin di bawah 10%" rows={thinProducts} loading={loading} href={(row) => orderHref({ skus: row.sku || row.key, sort: "profit", excludeCancelled: true })} empty="Tidak ada produk dengan margin di bawah 10%." />
+              <ProductLossList title="Margin tipis (<10%)" hint="masih untung, margin di bawah 10%" rows={thinProducts} loading={loading} href={(row) => orderHref({ skus: row.sku || row.key, sort: "profit" })} empty="Tidak ada produk dengan margin di bawah 10%." />
               <TopProfit rows={report?.topProfit ?? []} loading={loading} />
               <div className="note mt">10 SKU teratas {(topShare(10) * 100).toFixed(1).replace(".", ",")}% revenue. 20 SKU teratas {(topShare(20) * 100).toFixed(1).replace(".", ",")}% revenue. {losingProducts.length} SKU rugi, total {rp(losingProducts.reduce((sum, row) => sum + row.profit, 0))}.</div>
               <WaterfallTable title="Penjualan per Produk" rows={productRows} compareRows={compare ? previousProducts : undefined} loading={loading} withMarketing={false} showUnits showReturns />
               <WaterfallTable title="Penjualan per Kategori" rows={(report?.categories ?? []).map((row) => toProfit(row))} compareRows={compare ? (previous?.categories ?? []).map((row) => toProfit(row)) : undefined} loading={loading} withMarketing={false} />
               <WaterfallTable title="Penjualan per Brand" rows={(report?.brands ?? []).map((row) => toProfit(row))} compareRows={compare ? (previous?.brands ?? []).map((row) => toProfit(row)) : undefined} loading={loading} withMarketing={false} />
+              <div className="tablecard mt">
+                <div className="th3"><b>Penjualan per Provinsi / Kota</b>
+                  <div className="seg sm" style={{ marginLeft: "auto" }}>
+                    <button className={geo === "provinces" ? "on" : ""} onClick={() => setGeo("provinces")}>Provinsi</button>
+                    <button className={geo === "cities" ? "on" : ""} onClick={() => setGeo("cities")}>Kota</button>
+                  </div>
+                </div>
+                <PerBody rows={geoRows} compareRows={geo === "provinces" ? previous?.provinces : previous?.cities} metric={metric} compare={compare} defaultSize={10} tableKey={geo} col={geo === "provinces" ? "Provinsi" : "Kota"} />
+              </div>
+              <div className="grid g2 mt">
+                <Best title="Best Seller Toko" rows={report?.stores ?? []} metric={metric} />
+                <Best title="Best Seller Channel" rows={channelProfitRows.map((row) => ({ key: row.key, gross: row.gross ?? 0, net: row.net, qty: row.qty, orders: row.orders, hpp: row.hpp, fee: row.fee, marketing: row.marketing, profit: row.profit ?? 0 }))} metric={metric} />
+              </div>
             </>
           )}
-          <div className="tablecard mt">
-            <div className="th3"><b>Penjualan per Provinsi / Kota</b>
-              <div className="seg sm" style={{ marginLeft: "auto" }}>
-                <button className={geo === "provinces" ? "on" : ""} onClick={() => setGeo("provinces")}>Provinsi</button>
-                <button className={geo === "cities" ? "on" : ""} onClick={() => setGeo("cities")}>Kota</button>
-              </div>
-            </div>
-            <PerBody rows={(geo === "provinces" ? report?.provinces : report?.cities) ?? []} compareRows={geo === "provinces" ? previous?.provinces : previous?.cities} metric={metric} compare={compare} defaultSize={10} tableKey={geo} col={geo === "provinces" ? "Provinsi" : "Kota"} />
-          </div>
-          <div className="grid g2 mt">
-            <Best title={mode === "toko" ? "Best Seller Produk" : "Best Seller Toko"} rows={mode === "toko" ? (report?.products ?? []).map((row) => ({ ...row, key: row.name || row.sku })) : (report?.stores ?? [])} metric={metric} />
-            <Best title={mode === "toko" ? "Best Seller Brand" : "Best Seller Channel"} rows={mode === "toko" ? (report?.brands ?? []) : channelProfitRows.map((row) => ({ key: row.key, gross: row.gross ?? 0, net: row.net, qty: row.qty, orders: row.orders, hpp: row.hpp, fee: row.fee, marketing: row.marketing, profit: row.profit ?? 0 }))} metric={metric} />
-          </div>
           <div className="note mt">
             <b>Catatan perhitungan</b>
             <ul>
-              <li><b>Profit bersih</b> = Revenue − HPP − Biaya platform{mode === "toko" ? " − Marketing" : ""}. <b>Kontribusi sebelum HPP</b> = Revenue − Biaya platform{mode === "toko" ? " − Marketing" : ""}. HPP yang belum ada dihitung 0 dan ditandai HPP belum lengkap.</li>
-              <li><b>Biaya platform</b> dari impor pembayaran. PPh dicatat tetapi tidak mengurangi profit. Biaya iklan GMV Max dan Voucher GMV Max dicatat tetapi tidak dipotong di sini, karena sudah masuk Marketing.</li>
-              <li><b>Marketing</b> diprorata per hari. TikTok Ads dibagi ke TikTok dan Tokopedia menurut revenue toko itu. Shopee Ads, CPAS, dan Meta Ads masuk ke Shopee. Meta tetap baris sendiri di rincian. Filter channel hanya memotong iklan channel itu.</li>
-              <li><b>Profit produk</b> tidak memotong marketing. Marketing hanya di tingkat toko dan channel. Profit satu pesanan = revenue − HPP − biaya platform.</li>
+              <li><b>Profit</b> = Revenue − HPP − Biaya platform. Marketing tidak dipotong, di toko maupun di produk. <b>Kontribusi sebelum HPP</b> = Revenue − Biaya platform. HPP yang belum ada dihitung 0 dan ditandai HPP belum lengkap.</li>
+              <li><b>Penjualan Kotor</b> = jumlah sub total. <b>Revenue</b> = jumlah line revenue setelah diskon baris. Angka hijau berarti profit positif, angka merah berarti profit negatif.</li>
+              <li><b>Biaya platform</b> dari impor pembayaran. PPh dicatat tetapi tidak mengurangi profit. Biaya iklan GMV Max dan Voucher GMV Max dicatat tetapi tidak dipotong di sini.</li>
+              <li><b>Marketing</b> tampil sendiri. TikTok Ads dibagi ke TikTok dan Tokopedia menurut revenue toko itu. Shopee Ads, CPAS, dan Meta Ads masuk ke Shopee. Filter channel hanya memotong iklan channel itu.</li>
               <li>Pesanan <b>batal</b> tidak dihitung. <b>Retur</b> tetap ada di data dan ditampilkan sebagai angka info. Angka utama mengikutkannya hanya bila Sertakan retur nyala. Pesanan Dihapus tidak dihitung. Pesanan -R (harga 0) ikut sebagai biaya promosi bila revenue-nya nol.</li>
-              <li>Profit bertanda <b>Sementara</b> bila biaya platform belum menutup 100% revenue marketplace, atau data marketing berhenti sebelum akhir periode.</li>
+              <li>Profit bertanda <b>Sementara</b> bila biaya platform belum menutup 100% revenue marketplace.</li>
             </ul>
           </div>
         </>
       ) : <div className="card" style={{ position: "relative" }}>{loading ? <div className="table-loading" role="status"><Spinner /> Memuat…</div> : "Memuat…"}</div>}
-    </div>
-  );
-}
-
-function StoreMoneyList({ title, hint, rows, valueLabel, loading, href, value }: {
-  title: string;
-  hint: string;
-  rows: { channel: string; storeName: string; orders: number; loss?: number; net?: number }[];
-  valueLabel: string;
-  loading: boolean;
-  href: (row: { channel: string; storeName: string; orders: number }) => string;
-  value: (row: { loss?: number; net?: number }) => number;
-}) {
-  const page = useClientPage(rows, `dash-${title}`, 10);
-  return (
-    <div className="tablecard mt">
-      <div className="th3"><b>{title}</b> <small className="mut">{hint}</small></div>
-      <TableShell loading={loading}>
-        <div className="tscroll">
-          <table className="small cards">
-            <thead><tr><th>Channel</th><th>Toko</th><th className="n">Pesanan</th><th className="n">{valueLabel}</th></tr></thead>
-            <tbody>
-              {page.shown.map((row) => (
-                <tr key={`${row.channel}-${row.storeName}`}>
-                  <td data-label="Channel"><Link href={href(row)}>{row.channel || "—"}</Link></td>
-                  <td data-label="Toko"><Link href={href(row)}>{row.storeName || "—"}</Link></td>
-                  <td data-label="Pesanan" className="n">{numId(row.orders)}</td>
-                  <td data-label={valueLabel} className="n">{rp(value(row))}</td>
-                </tr>
-              ))}
-              {!page.shown.length ? <tr><td colSpan={4} className="mut">Tidak ada data</td></tr> : null}
-            </tbody>
-          </table>
-        </div>
-        <Pager page={page.page} pageSize={page.pageSize} total={page.total} shown={page.shown.length} onPage={page.setPage} onPageSize={page.setPageSize} />
-      </TableShell>
     </div>
   );
 }
@@ -483,7 +522,7 @@ function TopProfit({ rows, loading }: { rows: NonNullable<DashboardReport["topPr
                   <td data-label="SKU">{row.sku}<div className="mut">{row.name}</div>{row.miss ? <div className="pill p-warn">HPP belum lengkap</div> : null}</td>
                   <td data-label="Qty" className="n">{numId(row.qty)}</td>
                   <td data-label="Revenue" className="n">{rp(row.net)}</td>
-                  <td data-label="Profit" className="n">{rp(row.profit ?? 0)}</td>
+                  <td data-label="Profit" className={`n ${signedClass(row.profit ?? 0)}`}>{rp(row.profit ?? 0)}</td>
                 </tr>
               ))}
               {!top.length ? <tr><td colSpan={4} className="mut">Tidak ada data</td></tr> : null}
@@ -513,10 +552,10 @@ function Kpi({ label, value, hint, current, prior, compare, invert, money = true
 }
 
 function PerBody({ rows, compareRows, metric, compare, col, tableKey, defaultSize = 25, showMarketing = false }: { rows: { key: string; gross?: number; net?: number; qty: number; orders: number; profit?: number; marketing?: number; miss?: boolean }[]; compareRows?: { key: string; gross?: number; net?: number; qty: number; orders: number; profit?: number; marketing?: number; miss?: boolean }[]; metric: Metric; compare: boolean; col: string; tableKey: string; defaultSize?: number; showMarketing?: boolean }) {
-  const sorted = [...rows].sort((a, b) => metricOf(b, metric) - metricOf(a, metric));
+  const sorted = [...rows].sort((a, b) => metricValue(b, metric) - metricValue(a, metric));
   const page = useClientPage(sorted, `dash-${tableKey}-${metric}`, defaultSize);
   const shown = page.shown;
-  const total = sorted.reduce((sum, row) => sum + Math.max(0, metricOf(row, metric)), 0) || 1;
+  const total = sorted.reduce((sum, row) => sum + Math.max(0, metricValue(row, metric)), 0) || 1;
   const prior = new Map((compareRows ?? []).map((row) => [row.key, row]));
   return (
     <>
@@ -524,9 +563,9 @@ function PerBody({ rows, compareRows, metric, compare, col, tableKey, defaultSiz
       <thead><tr><th>{col}</th><th className="n">Pesanan</th><th className="n">Qty</th><th className={metric === "gross" ? "n hl" : "n"}>Penjualan Kotor</th><th className={metric === "net" ? "n hl" : "n"}>Revenue Bersih</th>{showMarketing ? <th className="n">Marketing</th> : null}<th className={metric === "profit" ? "n hl" : "n"}>Profit</th><th className="n">Porsi</th>{compare ? <th className="n">vs periode</th> : null}</tr></thead>
       <tbody>
         {shown.map((row) => {
-          const share = Math.max(0, metricOf(row, metric)) / total * 100;
+          const share = Math.max(0, metricValue(row, metric)) / total * 100;
           const before = prior.get(row.key);
-          const delta = pct(metricOf(row, metric), metricOf(before, metric));
+          const delta = pct(metricValue(row, metric), metricValue(before, metric));
           return (
             <tr key={row.key || "kosong"}>
               <td>{row.key || "—"}{row.miss ? <div className="pill p-warn">HPP belum lengkap</div> : null}</td>
@@ -535,7 +574,7 @@ function PerBody({ rows, compareRows, metric, compare, col, tableKey, defaultSiz
               <td className="n">{rp(row.gross)}</td>
               <td className="n">{rp(row.net)}</td>
               {showMarketing ? <td className="n">{rp(row.marketing ?? 0)}</td> : null}
-              <td className="n">{rp(row.profit ?? 0)}</td>
+              <td className={`n ${signedClass(row.profit ?? 0)}`}>{rp(row.profit ?? 0)}</td>
               <td className="n">{share.toFixed(1).replace(".", ",")}%</td>
               {compare ? <td className="n">{delta == null ? "—" : `${delta >= 0 ? "▲" : "▼"} ${Math.abs(delta).toFixed(1).replace(".", ",")}%`}</td> : null}
             </tr>
@@ -550,15 +589,18 @@ function PerBody({ rows, compareRows, metric, compare, col, tableKey, defaultSiz
 }
 
 function Best({ title, rows, metric }: { title: string; rows: GroupRow[]; metric: Metric }) {
-  const sorted = [...rows].sort((a, b) => metricOf(b, metric) - metricOf(a, metric));
+  const sorted = [...rows].sort((a, b) => metricValue(b, metric) - metricValue(a, metric));
   const page = useClientPage(sorted, `best-${title}`, 10);
-  const max = Math.max(1, ...page.shown.map((row) => metricOf(row, metric)));
+  const max = Math.max(1, ...page.shown.map((row) => Math.abs(metricValue(row, metric))));
   return (
     <div className="card">
       <h3>{title} <small>urut {METRIC_LABEL[metric]}</small></h3>
-      <table className="rank">{page.shown.map((row, index) => (
-        <tr key={row.key}><td className="no">{page.page * page.pageSize + index + 1}</td><td><div className="small">{row.key}</div><div className="bar-in"><i style={{ width: `${Math.max(1, metricOf(row, metric) / max * 100)}%` }} /></div></td><td className="n small"><b>{rpCompact(metricOf(row, metric))}</b><div className="mut">{numId(row.qty)} pcs</div></td></tr>
-      ))}</table>
+      <table className="rank">{page.shown.map((row, index) => {
+        const value = metricValue(row, metric);
+        return (
+          <tr key={row.key}><td className="no">{page.page * page.pageSize + index + 1}</td><td><div className="small">{row.key}</div><div className="bar-in"><i className={metric === "profit" ? (value < 0 ? "bad" : "ok") : undefined} style={{ width: `${Math.max(1, Math.abs(value) / max * 100)}%` }} /></div></td><td className="n small"><b className={metric === "profit" ? signedClass(value) : undefined}>{rpCompact(value)}</b>{metric === "profit" ? null : <div className={signedClass(row.profit)}>{rpCompact(row.profit ?? 0)}</div>}<div className="mut">{numId(row.qty)} pcs</div></td></tr>
+        );
+      })}</table>
       {!page.total ? <div className="mut small">Tidak ada data</div> : null}
       <Pager page={page.page} pageSize={page.pageSize} total={page.total} shown={page.shown.length} onPage={page.setPage} onPageSize={page.setPageSize} />
     </div>
