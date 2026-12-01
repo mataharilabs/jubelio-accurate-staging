@@ -236,7 +236,13 @@ export function MarketingView() {
   }
 
   useEffect(() => {
-    load().catch(() => undefined);
+    const params = new URLSearchParams(window.location.search);
+    const from = params.get("from") ?? "";
+    const month = /^\d{4}-\d{2}/.test(from) ? from.slice(0, 7) : (params.get("month") || wibMonth());
+    const storeName = params.get("store") ?? "";
+    if (storeName) setStoreFilter(storeName);
+    setMonth(month);
+    load(month).catch(() => undefined);
   }, []);
 
   const filtered = useMemo(() => filterMarketingRows(rows, { store: storeFilter, platform: platformFilter, source: sourceFilter, q }), [rows, storeFilter, platformFilter, sourceFilter, q]);

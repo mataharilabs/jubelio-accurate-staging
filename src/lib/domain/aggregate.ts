@@ -1,4 +1,5 @@
-import type { DashboardQuery, DashboardReport, GeoRow, GroupRow, OrderVersion, ProductRow } from "@/lib/db/types";
+import type { DashboardOrderRow, DashboardQuery, DashboardReport, GeoRow, GroupRow, OrderVersion, ProductRow } from "@/lib/db/types";
+import { productProfit, rankOrderSets, rankUnpaidOrders } from "@/lib/domain/dashboard-toko";
 import { hppInclusive } from "@/lib/domain/phase3";
 
 const BLN = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
@@ -210,7 +211,39 @@ export function aggregate(rows: Flat[], query: DashboardQuery): DashboardReport 
     cities: geo((row) => row.city),
     brands: toGroup(group(rows, (row) => row.brand)),
     categories: toGroup(group(rows, (row) => row.category)),
+    ...orderBoard(rows),
   };
+}
+
+/** Order-grain board for the toko lists. Local mode has no fee or payment rows, so unpaid is net ≠ 0. */
+function orderBoard(rows: Flat[]): Pick<DashboardReport, "topOrders" | "worstOrders" | "unpaidOrders"> {
+  const map = new Map<string, DashboardOrderRow>();
+  for (const row of rows) {
+    const item = map.get(row.no) ?? {
+      noPesanan: row.no,
+      day: row.day,
+      channel: row.channel,
+      storeName: row.store,
+      gross: 0,
+      net: 0,
+      profit: 0,
+      hpp: 0,
+      fee: 0,
+      qty: 0,
+      miss: false,
+    };
+    item.gross += row.gross;
+    item.net += row.net;
+    item.hpp = (item.hpp ?? 0) + row.hpp;
+    item.qty = (item.qty ?? 0) + row.qty;
+    item.miss = Boolean(item.miss || row.miss);
+    item.profit = productProfit(item.net, item.hpp ?? 0, item.fee ?? 0);
+    if (row.day > item.day) item.day = row.day;
+    map.set(row.no, item);
+  }
+  const orders = [...map.values()];
+  const ranked = rankOrderSets(orders);
+  return { ...ranked, unpaidOrders: rankUnpaidOrders(orders) };
 }
 
 export function reportOf(versions: OrderVersion[], query: DashboardQuery, names?: ReadonlyMap<string, string>): DashboardReport {

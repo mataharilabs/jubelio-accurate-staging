@@ -291,6 +291,27 @@ export type GeoRow = { key: string; net: number; orders: number; qty: number; sh
 export type StoreLossRow = { channel: string; storeName: string; orders: number; loss: number };
 export type StoreUnpaidRow = { channel: string; storeName: string; orders: number; net: number };
 
+/** One order on the toko dashboard. Profit is revenue − HPP − platform fee, without marketing. */
+export type DashboardOrderRow = {
+  noPesanan: string;
+  day: string;
+  channel: string;
+  storeName: string;
+  gross: number;
+  net: number;
+  profit: number;
+  hpp?: number;
+  fee?: number;
+  qty?: number;
+  miss?: boolean;
+};
+
+export type DashboardOrderRanks = {
+  gross: DashboardOrderRow[];
+  net: DashboardOrderRow[];
+  profit: DashboardOrderRow[];
+};
+
 export type MarketingLineRow = {
   store: string;
   platform: string;
@@ -334,6 +355,12 @@ export type DashboardReport = {
   lossStores?: StoreLossRow[];
   unpaidStores?: StoreUnpaidRow[];
   topProfit?: { sku: string; name: string; qty: number; net: number; profit: number; miss?: boolean }[];
+  /** Best orders for each metric. Missing until migration 0020 is applied. */
+  topOrders?: DashboardOrderRanks;
+  /** Worst orders for each metric (smallest, and for profit the most negative). */
+  worstOrders?: DashboardOrderRanks;
+  /** Unpaid orders, largest revenue first. Not ranked by the sales metric. */
+  unpaidOrders?: DashboardOrderRow[];
   matrix?: MatrixRow[];
   allocBase?: AllocBaseRow[];
   productChannels?: ProductChannelRow[];

@@ -1,0 +1,136 @@
+import { describe, expect, it } from "vitest";
+import { dashboardOrderHref, parseSort } from "@/lib/domain/order-list";
+import {
+  DASHBOARD_METRICS,
+  DEFAULT_DASHBOARD_METRIC,
+  METRIC_LABEL,
+  TOKO_SECTIONS,
+  marketingHref,
+  metricSortParam,
+  metricValue,
+  productProfit,
+  rankByMetric,
+  rankOrderSets,
+  rankUnpaidOrders,
+  type DashboardOrderRow,
+} from "@/lib/domain/dashboard-toko";
+
+function order(patch: Partial<DashboardOrderRow> & Pick<DashboardOrderRow, "noPesanan">): DashboardOrderRow {
+  return {
+    day: "2026-10-20",
+    channel: "BliBli",
+    storeName: "Bee & Flower",
+    gross: 0,
+    net: 0,
+    profit: 0,
+    ...patch,
+  };
+}
+
+describe("dashboard toko contract", () => {
+  it("defaults to Revenue and offers Penjualan Kotor, Revenue, then Profit", () => {
+    expect(DEFAULT_DASHBOARD_METRIC).toBe("net");
+    expect(DASHBOARD_METRICS).toEqual(["gross", "net", "profit"]);
+    expect(DASHBOARD_METRICS.map((metric) => METRIC_LABEL[metric])).toEqual(["Penjualan Kotor", "Revenue", "Profit"]);
+  });
+
+  it("keeps the ten toko sections in the requested order", () => {
+    expect(TOKO_SECTIONS).toEqual([
+      "Tren penjualan",
+      "Top 10 toko",
+      "Top 10 channel",
+      "Top 10 Provinsi/Kota",
+      "Top 10 Produk",
+      "Top 10 Brand",
+      "Top 10 Pesanan Terbaik",
+      "Top 10 Pesanan Terburuk",
+      "Top 10 Marketing Spending",
+      "Pesanan Belum Terbayarkan",
+    ]);
+  });
+
+  it("ranks by the selected metric and does not fold marketing into profit", () => {
+    expect(productProfit(1000, 400, 50)).toBe(550);
+    expect(metricValue({ net: 1000, hpp: 400, fee: 50, profit: 550 }, "profit")).toBe(550);
+    const rows = [
+      { key: "a", gross: 10, net: 80, profit: -5 },
+      { key: "b", gross: 90, net: 20, profit: 40 },
+      { key: "c", gross: 30, net: 70, profit: 1 },
+    ];
+    expect(rankByMetric(rows, "gross").map((row) => row.key)).toEqual(["b", "c", "a"]);
+    expect(rankByMetric(rows, "net").map((row) => row.key)).toEqual(["a", "c", "b"]);
+    expect(rankByMetric(rows, "profit", "worst").map((row) => row.key)).toEqual(["a", "c", "b"]);
+  });
+
+  it("ranks orders per metric and keeps unpaid orders on revenue", () => {
+    const rows = [
+      order({ noPesanan: "low", gross: 10, net: 5, profit: 20 }),
+      order({ noPesanan: "high", gross: 90, net: 80, profit: -4 }),
+      order({ noPesanan: "mid", gross: 40, net: 0, profit: 3 }),
+    ];
+    const ranked = rankOrderSets(rows);
+    expect(ranked.topOrders.profit.map((row) => row.noPesanan)).toEqual(["low", "mid", "high"]);
+    expect(ranked.worstOrders.profit.map((row) => row.noPesanan)).toEqual(["high", "mid", "low"]);
+    expect(ranked.topOrders.gross.map((row) => row.noPesanan)).toEqual(["high", "mid", "low"]);
+    expect(ranked.topOrders.net.map((row) => row.noPesanan)).toEqual(["high", "low", "mid"]);
+    expect(rankUnpaidOrders(rows).map((row) => row.noPesanan)).toEqual(["high", "low"]);
+  });
+
+  it("builds Master Pesanan links for a metric, a dimension, and one order", () => {
+    expect(metricSortParam("profit", "best")).toBe("-profit");
+    expect(metricSortParam("profit", "worst")).toBe("profit");
+    expect(metricSortParam("net", "best")).toBe("-revenue");
+    expect(metricSortParam("net", "worst")).toBe("revenue");
+    expect(metricSortParam("gross", "best")).toBe("-gross");
+    expect(parseSort("-gross")).toEqual({ field: "gross", desc: true });
+    expect(parseSort("gross")).toEqual({ field: "gross", desc: false });
+
+    const best = dashboardOrderHref({
+      from: "2026-10-01",
+      to: "2026-10-31",
+      preset: "oct2026",
+      statuses: ["COMPLETED"],
+      channels: ["BliBli"],
+      stores: ["Bee & Flower"],
+      includeReturns: false,
+      extra: { sort: metricSortParam("net", "best"), province: "Jawa Timur", brand: "Bee" },
+    });
+    const params = new URLSearchParams(best.slice(best.indexOf("?") + 1));
+    expect(params.get("from")).toBe("2026-10-01");
+    expect(params.get("to")).toBe("2026-10-31");
+    expect(params.get("preset")).toBe("oct2026");
+    expect(params.get("statuses")).toBe("COMPLETED");
+    expect(params.get("channels")).toBe("BliBli");
+    expect(params.get("stores")).toBe("Bee & Flower");
+    expect(params.get("provinces")).toBe("Jawa Timur");
+    expect(params.get("brands")).toBe("Bee");
+    expect(params.get("sort")).toBe("-revenue");
+    expect(params.get("excludeReturns")).toBe("1");
+
+    const one = dashboardOrderHref({
+      from: "2026-10-01",
+      to: "2026-10-31",
+      includeReturns: false,
+      extra: { q: "12198925018-12275343513", sort: metricSortParam("profit", "worst") },
+    });
+    const oneParams = new URLSearchParams(one.slice(one.indexOf("?") + 1));
+    expect(oneParams.get("q")).toBe("12198925018-12275343513");
+    expect(oneParams.get("sort")).toBe("profit");
+
+    const unpaid = dashboardOrderHref({
+      from: "2026-10-01",
+      to: "2026-10-31",
+      extra: { unpaid: true },
+    });
+    const unpaidParams = new URLSearchParams(unpaid.slice(unpaid.indexOf("?") + 1));
+    expect(unpaidParams.get("payment")).toBe("unpaid");
+    expect(unpaidParams.get("unpaid")).toBe("1");
+  });
+
+  it("sends marketing to its own page with the same period and store", () => {
+    expect(marketingHref({ from: "2026-10-01", to: "2026-10-31", store: "Bee & Flower" })).toBe(
+      "/marketing?from=2026-10-01&to=2026-10-31&store=Bee+%26+Flower",
+    );
+    expect(marketingHref({})).toBe("/marketing");
+  });
+});
