@@ -25,6 +25,17 @@ export function accurateTransDate(periodMonth: string): string {
   return `${day}/${month}/${year}`;
 }
 
+/** Newest recorded HPP. Manual wins over Accurate in the same month. Later months win over earlier ones. */
+export function latestRecordedCost(rows: CostPoint[]): CostPoint | null {
+  const usable = rows.filter((row) => Number.isFinite(row.unitCost));
+  if (!usable.length) return null;
+  return [...usable].sort((a, b) => {
+    if (a.periodMonth !== b.periodMonth) return a.periodMonth < b.periodMonth ? 1 : -1;
+    if (a.source !== b.source) return a.source === "manual" ? -1 : 1;
+    return a.fetchedAt < b.fetchedAt ? 1 : -1;
+  })[0];
+}
+
 /** Manual wins over Accurate for the same month. An earlier month is used only when this month has no row. */
 export function costForMonth(rows: CostPoint[], periodMonth: string): CostChoice {
   const month = monthStart(periodMonth);

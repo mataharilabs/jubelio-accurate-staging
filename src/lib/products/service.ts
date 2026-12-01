@@ -5,7 +5,20 @@ import { AppError } from "@/lib/errors";
 import { supabaseConfigured, supabaseServiceKey, supabaseUrl } from "@/lib/env";
 import { chooseProductName, classifyNameUpdate, mayReplaceName, type ItemIdentity, type ProductSeed } from "@/lib/jubelio/item-name";
 import { eachPage } from "@/lib/db/supabase-paging";
-import { costForMonth, monthStart, type CostPoint, type CostSource } from "@/lib/products/cost";
+import { hppInclusive } from "@/lib/domain/phase3";
+import { mapProductDetail, type ProductDetail } from "@/lib/products/detail";
+import { mapFeeRateRow, type ProductFeeAggregate } from "@/lib/products/fee-rates";
+import {
+  formatProductSort,
+  mapProductPage,
+  normalizeProductPeriod,
+  pageProductRows,
+  parseProductSort,
+  toListRow,
+  type ProductFilters,
+  type ProductPage,
+} from "@/lib/products/master-list";
+import { costForMonth, latestRecordedCost, monthStart, type CostPoint, type CostSource } from "@/lib/products/cost";
 import { matchesProductQuery, type ProductFilter } from "@/lib/products/query";
 import { bundleProtectedSkus, supersededSkus } from "@/lib/products/superseded";
 
@@ -734,6 +747,118 @@ export async function saveHppRun(run: HppRun): Promise<void> {
     lease_until: run.leaseUntil,
   });
   if (error) fail(error, "menyimpan sync HPP");
+}
+
+const PRODUCT_MIGRATION = "Jalankan supabase/migrations/0024_product_master.sql di SQL Editor.";
+
+function contractOf(data: unknown): string {
+  if (!data || typeof data !== "object") return "";
+  const value = (data as { contract?: unknown }).contract;
+  return typeof value === "string" ? value : "";
+}
+
+function migrationMissing(error: { message?: string; code?: string } | null, name: string): boolean {
+  const text = error?.message ?? "";
+  return error?.code === "PGRST202" || new RegExp(`${name}|does not exist|schema cache`, "i").test(text);
+}
+
+export async function pageProducts(filters: ProductFilters): Promise<ProductPage> {
+  const month = monthStart(filters.month || wibMonth());
+  const normalized: ProductFilters = { ...filters, month: month.slice(0, 7), limit: filters.limit };
+  if (!supabaseConfigured()) {
+    const [rows, ordered] = await Promise.all([
+      listProducts({ month, active: "all" }),
+      loadOrderedSkus(),
+    ]);
+    return pageProductRows(rows.map((row) => toListRow(row, ordered)), normalized, ordered);
+  }
+  const sort = parseProductSort(normalized.sort);
+  const { data, error } = await client().rpc("products_page", { p: {
+    q: normalized.q,
+    brand: normalized.brand,
+    category: normalized.category,
+    dataStatus: normalized.dataStatus,
+    ordered: normalized.ordered,
+    gap: normalized.gap,
+    month,
+    sort: formatProductSort(sort.field, sort.desc),
+    page: normalized.page,
+    pageSize: normalized.limit,
+  } });
+  if (error) {
+    if (migrationMissing(error, "products_page")) throw new AppError(PRODUCT_MIGRATION);
+    fail(error, "membaca produk");
+  }
+  if (contractOf(data) !== "0024") throw new AppError(PRODUCT_MIGRATION);
+  const page = mapProductPage(data);
+  if (!page) throw new AppError(PRODUCT_MIGRATION);
+  return page;
+}
+
+function fileProductDetail(sku: string, period: { from: string; to: string }): ProductDetail {
+  const db = readFile();
+  const product = db.products.find((row) => row.sku === sku);
+  if (!product) throw new AppError("Produk tidak ditemukan.", 404);
+  const latest = latestRecordedCost(db.costs.filter((row) => row.sku === sku));
+  return {
+    found: true,
+    feesAvailable: false,
+    sku: product.sku,
+    name: product.name,
+    categoryId: product.categoryId,
+    categoryName: product.categoryName,
+    brandId: product.brandId,
+    brandName: product.brandName,
+    active: product.active,
+    accurateFound: product.accurateFound,
+    firstSoldAt: product.firstSoldAt,
+    from: period.from,
+    to: period.to,
+    lastHpp: latest ? {
+      unitCost: latest.unitCost,
+      source: latest.source,
+      periodMonth: latest.periodMonth,
+      fetchedAt: latest.fetchedAt || null,
+      inclusive: hppInclusive(latest.unitCost),
+    } : null,
+    channels: [],
+    stores: [],
+    channelMargins: [],
+    storeMargins: [],
+    totalAverage: null,
+    totalMargin: null,
+  };
+}
+
+export async function productDetail(sku: string, range: { from?: string; to?: string } = {}): Promise<ProductDetail> {
+  const skuTrim = sku.trim();
+  if (!skuTrim) throw new AppError("SKU wajib diisi.");
+  const period = normalizeProductPeriod(range.from ?? "", range.to ?? "");
+  if (!supabaseConfigured()) return fileProductDetail(skuTrim, period);
+  const { data, error } = await client().rpc("product_detail", { p: { sku: skuTrim, from: period.from, to: period.to } });
+  if (error) {
+    if (migrationMissing(error, "product_detail")) throw new AppError(PRODUCT_MIGRATION);
+    fail(error, "membaca detail produk");
+  }
+  if (contractOf(data) !== "0024") throw new AppError(PRODUCT_MIGRATION);
+  const detail = mapProductDetail(data);
+  if (!detail) throw new AppError("Produk tidak ditemukan.", 404);
+  return detail;
+}
+
+/** Loads `product_fee_rates` for the profit calculator. Percent and margin stay in the typed helpers. */
+export async function fetchProductFeeRates(sku: string, from: string, to: string): Promise<ProductFeeAggregate[]> {
+  const skuTrim = sku.trim();
+  if (!skuTrim) throw new AppError("SKU wajib diisi.");
+  if (!supabaseConfigured()) throw new AppError("Rata-rata biaya platform memakai Postgres. Jalankan migrasi 0024 di Supabase.");
+  const period = normalizeProductPeriod(from, to);
+  const { data, error } = await client().rpc("product_fee_rates", { p_sku: skuTrim, p_from: period.from, p_to: period.to });
+  if (error) {
+    if (migrationMissing(error, "product_fee_rates")) throw new AppError(PRODUCT_MIGRATION);
+    fail(error, "menghitung biaya platform");
+  }
+  const rows = Array.isArray(data) ? data : [];
+  return rows.map(mapFeeRateRow).filter((row): row is ProductFeeAggregate => row != null);
 }
 
 export async function recordAccurateCost(sku: string, unitCost: number, runId: string, found: boolean, itemId: string | null, periodMonth: string): Promise<void> {
