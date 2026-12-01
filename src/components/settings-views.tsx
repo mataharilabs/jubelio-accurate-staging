@@ -570,7 +570,7 @@ export function BobotView() {
       const result = await api<{ bundles: BundleDefinition[]; reviews: { rawKey: string }[]; autoCount?: number }>("/api/weights");
       setBundles(result.bundles);
       setReviews(result.reviews);
-      const waiting = result.reviews.length + result.bundles.filter((row) => isBundlePending(row)).length;
+      const waiting = result.reviews.length + result.bundles.filter((row) => isBundlePending(row) && !row.needsReview).length;
       setFilter((current) => current === "belum" && waiting === 0 ? "semua" : current);
     } finally {
       setLoading(false);
@@ -615,7 +615,8 @@ export function BobotView() {
   const filteredBundles = bundles.filter((row) => {
     if (filter === "semua") return true;
     if (filter === "cek") return row.needsReview;
-    return (filter === "belum") === isBundlePending(row);
+    if (filter === "belum") return isBundlePending(row) && !row.needsReview;
+    return !isBundlePending(row);
   });
   const bundlePage = useClientPage(filteredBundles, "bundles", 25);
   const total = draft ? Math.round(draft.rows.reduce((sum, row) => sum + (Number(row.weight) || 0), 0) * 10000) / 10000 : 0;

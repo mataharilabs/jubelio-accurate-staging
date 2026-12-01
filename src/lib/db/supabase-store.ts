@@ -2,7 +2,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { CleanLine } from "@/lib/cleanup/rapikan";
 import { sanitizeSettings } from "@/lib/db/defaults";
 import { bucketLabel } from "@/lib/domain/aggregate";
-import { prepareAutoBundles } from "@/lib/domain/bundle-weight";
+import { coveredByLegacyWeight, prepareAutoBundles } from "@/lib/domain/bundle-weight";
 import { attachMarketing } from "@/lib/marketing/dashboard";
 import { applyLineEdit, diffVersions, orderRevenue } from "@/lib/domain/orders";
 import { buildReturnVersions, canSoftDeleteOrder, syncFailureForVersion, type SyncAttempt } from "@/lib/domain/phase3";
@@ -1249,7 +1249,9 @@ export class SupabaseStore implements DataStore {
     }));
   }
   async ensureAutoBundles(bundles: { bundleSku: string; basis: "price" | "equal"; components: { sku: string; qty: number; weightPct: number }[] }[]) {
-    const ready = prepareAutoBundles(bundles);
+    const prepared = prepareAutoBundles(bundles);
+    const keys = (await this.listWeights()).map((row) => row.bundleKey);
+    const ready = prepared.filter((bundle) => !coveredByLegacyWeight(bundle.bundleSku, bundle.components.map((row) => row.sku), keys));
     if (!ready.length) return [];
     const { data, error } = await this.sb.rpc("ensure_auto_bundle_components", {
       p: {

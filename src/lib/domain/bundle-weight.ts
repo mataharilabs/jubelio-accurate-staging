@@ -18,18 +18,53 @@ export function round4(value: number): number {
  * Equal mode (and qty mode when a qty is missing) splits evenly.
  * The last component absorbs the rounding difference so the total is 100.
  */
+/**
+ * Independent rounding can push the running total past 100, which makes the
+ * last share negative. Walk cumulative rounded shares instead, and cap each
+ * target at 100 so every share stays nonnegative and the parts still total 100.
+ */
+function splitCumulative(basis: number[], total: number): number[] {
+  let cumulative = 0;
+  let used = 0;
+  return basis.map((value, index) => {
+    if (index === basis.length - 1) return round4(Math.max(0, 100 - used));
+    cumulative += value;
+    const target = Math.min(100, round4((100 * cumulative) / total));
+    const pct = round4(Math.max(0, target - used));
+    used = round4(used + pct);
+    return pct;
+  });
+}
+
 export function splitWeights(rows: { qty: number }[], mode: "qty" | "equal" = "qty"): number[] {
   if (!rows.length) return [];
   const byQty = mode === "qty" && rows.every((row) => row.qty > 0);
   const basis = rows.map((row) => (byQty ? row.qty : 1));
   const total = basis.reduce((sum, value) => sum + value, 0);
+  if (!(total > 0)) return basis.map(() => 0);
   let used = 0;
-  return basis.map((value, index) => {
+  const weights = basis.map((value, index) => {
     if (index === basis.length - 1) return round4(100 - used);
     const pct = round4((100 * value) / total);
     used = round4(used + pct);
     return pct;
   });
+  if (weights[weights.length - 1] >= 0) return weights;
+  return splitCumulative(basis, total);
+}
+
+/** True when a legacy bundle_weights key already defines this paket, so auto rows must not replace it. */
+export function coveredByLegacyWeight(bundleSku: string, componentSkus: readonly string[], keys: readonly string[]): boolean {
+  const sku = bundleSku.trim();
+  if (!sku) return false;
+  const components = componentSkus.map((item) => item.trim()).filter(Boolean);
+  for (const raw of keys) {
+    const key = raw.trim();
+    if (!key) continue;
+    if (key === sku) return true;
+    if (components.some((component) => parentFromBundleKey(key, component) === sku)) return true;
+  }
+  return false;
 }
 
 export function weightTotalError(rows: { sku?: string; qty?: number; weightPct: number }[]): string | null {

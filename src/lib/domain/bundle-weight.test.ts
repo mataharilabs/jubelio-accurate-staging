@@ -9,6 +9,7 @@ import {
   groupBundles,
   parentFromBundleKey,
   prepareAutoBundles,
+  coveredByLegacyWeight,
   splitLegacyBundleKey,
   splitWeights,
   weightTotalError,
@@ -44,6 +45,14 @@ describe("bundle percentage allocation", () => {
     const even = splitWeights([{ qty: 1 }, { qty: 1 }, { qty: 1 }], "equal");
     expect(even.reduce((sum, value) => sum + value, 0)).toBe(100);
     expect(even[2]).toBeCloseTo(33.3334, 4);
+    const tight = splitWeights([
+      { qty: 3333336 },
+      { qty: 3333336 },
+      { qty: 3333327 },
+      { qty: 1 },
+    ], "qty");
+    expect(tight.every((value) => value >= 0)).toBe(true);
+    expect(tight.reduce((sum, value) => sum + value, 0)).toBeCloseTo(100, 4);
     expect(weightTotalError([
       { sku: "A", qty: 1, weightPct: 40 },
       { sku: "B", qty: 1, weightPct: 50 },
@@ -149,6 +158,9 @@ describe("bundle percentage allocation", () => {
     expect(draft?.basis).toBe("equal");
     expect(draft?.components.map((row) => row.weightPct)).toEqual([50, 50]);
     expect(prepareAutoBundles([draft!, kept!, draft!], new Set(["LAMA"]))).toEqual([draft]);
+    expect(coveredByLegacyWeight("PAKET", ["A", "B"], ["PAKET-A", "PAKET-B"])).toBe(true);
+    expect(coveredByLegacyWeight("PAKET", ["A", "B"], ["PAKET"])).toBe(true);
+    expect(coveredByLegacyWeight("PAKET", ["A", "B"], ["LAIN-A"])).toBe(false);
   });
 
   it("marks an unconfirmed auto paket as Perlu dicek without treating a saved paket that way", () => {
