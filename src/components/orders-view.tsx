@@ -176,10 +176,8 @@ export function OrdersView() {
   }
 
   useEffect(() => {
-    api<{ options?: FilterOptions }>("/api/dashboard", {
-      method: "POST",
-      body: JSON.stringify({ query: { granularity: "day" }, includeOptions: true }),
-    }).then((result) => setOptions(result.options ?? null)).catch(() => undefined);
+    api<{ options?: FilterOptions }>("/api/orders/options")
+      .then((result) => setOptions(result.options ?? null)).catch(() => undefined);
     api<{ role?: string; permissions?: string[] }>("/api/auth/me").then((me) => {
       setCanEdit(canMaintainMaster(me.role ?? "", me.permissions ?? [], "orders.edit"));
     }).catch(() => setCanEdit(false));
