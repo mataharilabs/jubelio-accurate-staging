@@ -5,6 +5,7 @@ import { supabaseConfigured, supabaseServiceKey, supabaseUrl } from "@/lib/env";
 import { AppError } from "@/lib/errors";
 import type { BundleRecord } from "@/lib/jubelio/adapter";
 import { canClaim, LEASE_MS, type ScheduleJob } from "@/lib/jubelio/schedule";
+import { eachPage } from "@/lib/db/supabase-paging";
 
 export type PullJob = {
   id: string;
@@ -246,6 +247,15 @@ export async function promoteNext(): Promise<PullJob | null> {
   return markRunning(queued.id);
 }
 
+function bundleFromRow(row: { item_id?: unknown; item_code?: unknown; item_name?: unknown; components?: unknown }): BundleRecord {
+  return {
+    item_id: Number(row.item_id),
+    item_code: row.item_code ? String(row.item_code) : null,
+    item_name: row.item_name ? String(row.item_name) : null,
+    bundles: Array.isArray(row.components) ? row.components : [],
+  };
+}
+
 export async function bundleMap(ids: number[]): Promise<Map<number, BundleRecord>> {
   const map = new Map<number, BundleRecord>();
   if (!ids.length) return map;
@@ -257,12 +267,20 @@ export async function bundleMap(ids: number[]): Promise<Map<number, BundleRecord
     }
     return map;
   }
-  const { data, error } = await client().from("jubelio_bundles").select("*").in("item_id", ids);
+  const { data, error } = await client().from("jubelio_bundles").select("item_id, item_code, item_name, components").in("item_id", ids);
   if (error) fail(error, "membaca cache bundle");
-  for (const row of data ?? []) {
-    map.set(Number(row.item_id), { item_id: Number(row.item_id), bundles: Array.isArray(row.components) ? row.components : [] });
-  }
+  for (const row of data ?? []) map.set(Number(row.item_id), bundleFromRow(row));
   return map;
+}
+
+export async function listBundleCatalog(): Promise<BundleRecord[]> {
+  if (!supabaseConfigured()) return Object.values(readJobs().bundles);
+  const rows = await eachPage(async (from, to) => {
+    const { data, error } = await client().from("jubelio_bundles").select("item_id, item_code, item_name, components").order("item_id").range(from, to);
+    if (error) fail(error, "membaca cache bundle");
+    return data ?? [];
+  });
+  return rows.map((row) => bundleFromRow(row));
 }
 
 export async function saveBundles(records: BundleRecord[]) {
@@ -273,10 +291,18 @@ export async function saveBundles(records: BundleRecord[]) {
     writeJobs(data);
     return;
   }
-  const { error } = await client().from("jubelio_bundles").upsert(records.map((record) => ({
-    item_id: record.item_id,
-    components: record.bundles,
-    updated_at: new Date().toISOString(),
-  })));
+  const now = new Date().toISOString();
+  const { error } = await client().from("jubelio_bundles").upsert(records.map((record) => {
+    const payload: { item_id: number; components: BundleRecord["bundles"]; updated_at: string; item_code?: string; item_name?: string } = {
+      item_id: record.item_id,
+      components: record.bundles,
+      updated_at: now,
+    };
+    const code = record.item_code?.trim();
+    const name = record.item_name?.trim();
+    if (code) payload.item_code = code;
+    if (name) payload.item_name = name;
+    return payload;
+  }));
   if (error) fail(error, "menyimpan cache bundle");
 }

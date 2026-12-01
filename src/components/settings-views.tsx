@@ -554,18 +554,20 @@ function blankComponent(): DraftRow {
   return { sku: "", qty: "1", weight: "100" };
 }
 
+type BobotFilter = "belum" | "sudah" | "semua" | "cek";
+
 export function BobotView() {
   const [bundles, setBundles] = useState<BundleDefinition[]>([]);
   const [reviews, setReviews] = useState<{ rawKey: string }[]>([]);
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState<"belum" | "sudah" | "semua">("belum");
-  const [draft, setDraft] = useState<{ bundleSku: string; originalSku: string; creating: boolean; rows: DraftRow[] } | null>(null);
+  const [filter, setFilter] = useState<BobotFilter>("belum");
+  const [draft, setDraft] = useState<{ bundleSku: string; originalSku: string; creating: boolean; needsReview: boolean; basis: BundleDefinition["weightBasis"]; rows: DraftRow[] } | null>(null);
 
   async function load() {
     setLoading(true);
     try {
-      const result = await api<{ bundles: BundleDefinition[]; reviews: { rawKey: string }[] }>("/api/weights");
+      const result = await api<{ bundles: BundleDefinition[]; reviews: { rawKey: string }[]; autoCount?: number }>("/api/weights");
       setBundles(result.bundles);
       setReviews(result.reviews);
       const waiting = result.reviews.length + result.bundles.filter((row) => isBundlePending(row)).length;
@@ -608,21 +610,37 @@ export function BobotView() {
       .catch((err: Error) => setMessage(reported(err, "Gagal menyimpan paket.")));
   }
 
-  const pending = reviews.length + bundles.filter((row) => isBundlePending(row)).length;
-  const filteredBundles = bundles.filter((row) => filter === "semua" || (filter === "belum") === isBundlePending(row));
+  const pending = reviews.length + bundles.filter((row) => isBundlePending(row) && !row.needsReview).length;
+  const autoCount = bundles.filter((row) => row.needsReview).length;
+  const filteredBundles = bundles.filter((row) => {
+    if (filter === "semua") return true;
+    if (filter === "cek") return row.needsReview;
+    return (filter === "belum") === isBundlePending(row);
+  });
   const bundlePage = useClientPage(filteredBundles, "bundles", 25);
   const total = draft ? Math.round(draft.rows.reduce((sum, row) => sum + (Number(row.weight) || 0), 0) * 10000) / 10000 : 0;
   return (
     <div>
       <div className="pagehead">
-        <div className="desc">Setiap paket punya daftar SKU komponen, qty, dan bobot persen. Total bobot harus 100%. Revenue dan diskon dibagi menurut persen itu. HPP komponen tetap HPP satuan × qty.</div>
-        <div className="actions"><button className="btn pri" onClick={() => { setMessage(null); setDraft({ bundleSku: "", originalSku: "", creating: true, rows: [blankComponent()] }); }}>Tambah</button></div>
+        <div className="desc">Setiap paket punya daftar SKU komponen, qty, dan bobot persen. Total bobot harus 100%. Revenue dan diskon dibagi menurut persen itu. HPP komponen tetap HPP satuan × qty. Paket baru dari Jubelio dibuat otomatis: bobot mengikuti harga katalog × qty bila setiap komponen punya harga, dan dibagi rata bila ada harga yang kosong. Baris yang sudah ada tidak ditimpa.</div>
+        <div className="actions">
+          <ActionButton className="btn" onClick={() => api<{ created: number }>("/api/weights", { method: "POST", body: JSON.stringify({ ensureAuto: true }) }).then((result) => {
+            const count = result.created ?? 0;
+            setMessage(reportedOk(count
+              ? `${count} paket baru dibuat. Bobot masih perlu dicek. Pesanan lama tidak diubah.`
+              : "Tidak ada paket baru. Bobot yang sudah ada tidak diubah."));
+            return load();
+          }).catch((error: Error) => setMessage(reported(error, "Gagal membuat bobot.")))}>Buat bobot untuk bundle baru</ActionButton>
+          <button className="btn pri" onClick={() => { setMessage(null); setDraft({ bundleSku: "", originalSku: "", creating: true, needsReview: false, basis: null, rows: [blankComponent()] }); }}>Tambah</button>
+        </div>
       </div>
+      {autoCount ? <div className="pendbar"><b>{autoCount}</b> paket baru dibuat otomatis dan perlu dicek. Pesanan yang sudah tersimpan tidak dihitung ulang. Untuk membagi ulang pesanan kemarin, gunakan tombol <a href="/pesanan">Sync H-1 di Pesanan</a>.</div> : null}
       {pending ? <div className="pendbar"><b>{pending}</b> bobot belum terupdate.</div> : null}
       <div className="filterbar">
         <div className="f"><label>Status</label>
-          <select value={filter} onChange={(event) => { setFilter(event.target.value as "belum" | "sudah" | "semua"); bundlePage.setPage(0); }}>
+          <select value={filter} onChange={(event) => { setFilter(event.target.value as BobotFilter); bundlePage.setPage(0); }}>
             <option value="belum">Belum terupdate</option>
+            <option value="cek">Perlu dicek</option>
             <option value="sudah">Sudah terupdate</option>
             <option value="semua">Semua</option>
           </select>
@@ -652,9 +670,9 @@ export function BobotView() {
               <td data-label="Paket">{row.bundleSku}</td>
               <td data-label="Komponen">{row.components.map((item) => `${item.sku} × ${item.qty} · ${item.weightPct}%`).join(", ") || "—"}</td>
               <td data-label="Total">{sum}%</td>
-              <td data-label="Tanggal updated">{isBundlePending(row) ? <span className="pill p-warn">Belum terupdate</span> : row.updatedAt ? new Date(row.updatedAt).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) : "—"}</td>
+              <td data-label="Tanggal updated">{row.needsReview ? <><span className="pill p-warn">Perlu dicek</span><div className="small mut">{row.weightBasis === "price" ? "Otomatis · harga × qty" : "Otomatis · dibagi rata"}</div></> : isBundlePending(row) ? <span className="pill p-warn">Belum terupdate</span> : row.updatedAt ? new Date(row.updatedAt).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) : "—"}</td>
               <td>
-                <button className="btn sm" onClick={() => setDraft({ bundleSku: row.bundleSku, originalSku: row.bundleSku, creating: false, rows: row.components.map((item) => ({ sku: item.sku, qty: String(item.qty), weight: String(item.weightPct) })) })}>Edit</button>
+                <button className="btn sm" onClick={() => setDraft({ bundleSku: row.bundleSku, originalSku: row.bundleSku, creating: false, needsReview: row.needsReview, basis: row.weightBasis, rows: row.components.map((item) => ({ sku: item.sku, qty: String(item.qty), weight: String(item.weightPct) })) })}>Edit</button>
                 <ActionButton className="btn sm" onClick={() => api("/api/weights", { method: "POST", body: JSON.stringify({ deleteBundle: row.bundleSku }) }).then(() => { setMessage(reportedOk("Paket dihapus.")); return load(); }).catch((error: Error) => setMessage(reported(error, "Gagal menghapus paket.")))}>Hapus</ActionButton>
               </td>
             </tr>
@@ -668,6 +686,7 @@ export function BobotView() {
           <h2>{draft.creating ? "Tambah paket" : "Ubah paket"}</h2>
           <div className="f"><label>SKU paket</label><input value={draft.bundleSku} onChange={(event) => setDraft({ ...draft, bundleSku: event.target.value })} /></div>
           <div className="note mt">Bobot dibagi rata atau mengikuti qty. Komponen terakhir menampung selisih pembulatan supaya total 100%.</div>
+          {draft.needsReview ? <div className="note mt">Nilai ini dibuat otomatis{draft.basis === "price" ? " dari harga katalog × qty" : " dengan pembagian rata"}. Simpan setelah dicek. Pesanan lama tidak berubah sampai ditarik ulang.</div> : null}
           {draft.rows.map((row, index) => (
             <div className="filters mt" key={index}>
               <input placeholder="SKU komponen" value={row.sku} onChange={(event) => setDraft({ ...draft, rows: draft.rows.map((item, itemIndex) => itemIndex === index ? { ...item, sku: event.target.value } : item) })} />

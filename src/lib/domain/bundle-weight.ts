@@ -1,4 +1,4 @@
-import type { BundleComponent, BundleDefinition } from "@/lib/db/types";
+import type { BundleComponent, BundleDefinition, BundleWeightBasis } from "@/lib/db/types";
 
 export type WeightPart = { sku: string; qty: number; weightPct: number };
 
@@ -132,6 +132,86 @@ export function bundlesFromLegacyWeights(
   });
 }
 
+export type CatalogComponentInput = { sku?: string | null; qty?: number | null; price?: number | null };
+
+export type AutoBundleDraft = {
+  bundleSku: string;
+  basis: BundleWeightBasis;
+  components: WeightPart[];
+};
+
+export type PricedComponent = { sku: string; qty: number; price: number | null };
+
+/**
+ * Default bobot for a paket that has no rows yet.
+ *
+ * When every component has a positive catalog price, the split follows extended
+ * price (price × qty). That tracks revenue better than quantity alone: a cheap
+ * refill with a high qty would otherwise take most of the paket.
+ * If any price is missing, zero, or not finite, every component gets an equal
+ * share. Qty is still stored; it is not the weight basis in that case.
+ * The last component absorbs rounding so the parts total 100.
+ */
+export function defaultComponentWeights(rows: readonly { qty: number; price?: number | null }[]): { weights: number[]; basis: BundleWeightBasis } {
+  if (!rows.length) return { weights: [], basis: "equal" };
+  const priced = rows.every((row) => typeof row.price === "number" && Number.isFinite(row.price) && row.price > 0 && row.qty > 0);
+  if (!priced) return { weights: splitWeights(rows.map(() => ({ qty: 1 })), "equal"), basis: "equal" };
+  return {
+    weights: splitWeights(rows.map((row) => ({ qty: (row.price as number) * row.qty })), "qty"),
+    basis: "price",
+  };
+}
+
+/** Drop blank SKUs. Duplicate SKUs keep the first positive price and sum their qty. */
+export function mergeCatalogComponents(rows: readonly CatalogComponentInput[]): PricedComponent[] {
+  const map = new Map<string, PricedComponent>();
+  for (const row of rows) {
+    const sku = row.sku?.trim() ?? "";
+    if (!sku) continue;
+    const qty = typeof row.qty === "number" && Number.isFinite(row.qty) && row.qty > 0 ? row.qty : 1;
+    const price = typeof row.price === "number" && Number.isFinite(row.price) && row.price > 0 ? row.price : null;
+    const existing = map.get(sku);
+    if (!existing) {
+      map.set(sku, { sku, qty, price });
+      continue;
+    }
+    existing.qty += qty;
+    if (existing.price == null && price != null) existing.price = price;
+  }
+  return [...map.values()];
+}
+
+/** Null when the paket has no usable component. Does not look at rows that already exist. */
+export function autoBundleDraft(bundleSku: string, rows: readonly CatalogComponentInput[]): AutoBundleDraft | null {
+  const sku = bundleSku.trim();
+  if (!sku) return null;
+  const merged = mergeCatalogComponents(rows);
+  if (!merged.length) return null;
+  const { weights, basis } = defaultComponentWeights(merged);
+  return {
+    bundleSku: sku,
+    basis,
+    components: merged.map((row, index) => ({ sku: row.sku, qty: row.qty, weightPct: weights[index] ?? 0 })),
+  };
+}
+
+/**
+ * Paket that already have any bundle_components row are left out, including
+ * auto rows waiting for review. The first draft wins when the same SKU repeats.
+ */
+export function prepareAutoBundles(drafts: readonly AutoBundleDraft[], existing: ReadonlySet<string> = new Set()): AutoBundleDraft[] {
+  const seen = new Set(existing);
+  const ready: AutoBundleDraft[] = [];
+  for (const draft of drafts) {
+    const sku = draft.bundleSku.trim();
+    if (!sku || seen.has(sku) || !draft.components.length) continue;
+    if (weightTotalError(draft.components)) continue;
+    seen.add(sku);
+    ready.push({ ...draft, bundleSku: sku });
+  }
+  return ready;
+}
+
 export function groupBundles(rows: BundleComponent[]): BundleDefinition[] {
   const map = new Map<string, BundleComponent[]>();
   for (const row of rows) {
@@ -145,10 +225,14 @@ export function groupBundles(rows: BundleComponent[]): BundleDefinition[] {
       const pending = ordered.some((row) => row.confirmedAt === null);
       const confirmed = ordered.map((row) => row.confirmedAt).filter((value): value is string => Boolean(value));
       const updated = ordered.map((row) => row.updatedAt).filter(Boolean).sort();
+      const bases = ordered.map((row) => row.weightBasis).filter((value): value is BundleWeightBasis => value === "price" || value === "equal");
+      const weightBasis = bases.length === ordered.length && bases.every((value) => value === bases[0]) ? bases[0] : null;
       return {
         bundleSku,
         confirmedAt: pending ? null : confirmed.sort().at(-1) ?? null,
         updatedAt: updated.at(-1) ?? null,
+        needsReview: ordered.some((row) => row.needsReview),
+        weightBasis,
         components: ordered.map((row) => ({ sku: row.sku, qty: row.qty, weightPct: row.weightPct })),
       };
     })

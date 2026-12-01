@@ -121,6 +121,9 @@ export type BundleWeight = {
   confirmedAt?: string | null;
 };
 
+export type BundleWeightSource = "manual" | "auto" | "import";
+export type BundleWeightBasis = "price" | "equal";
+
 export type BundleComponent = {
   id: string;
   bundleSku: string;
@@ -131,12 +134,18 @@ export type BundleComponent = {
   legacyKey: string | null;
   updatedAt: string;
   confirmedAt?: string | null;
+  /** True until an admin saves the paket. Auto-created rows start true. */
+  needsReview: boolean;
+  weightSource: BundleWeightSource;
+  weightBasis: BundleWeightBasis | null;
 };
 
 export type BundleDefinition = {
   bundleSku: string;
   confirmedAt: string | null;
   updatedAt: string | null;
+  needsReview: boolean;
+  weightBasis: BundleWeightBasis | null;
   components: { sku: string; qty: number; weightPct: number }[];
 };
 

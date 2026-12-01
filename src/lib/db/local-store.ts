@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { CleanLine } from "@/lib/cleanup/rapikan";
 import { sanitizeSettings } from "@/lib/db/defaults";
+import { prepareAutoBundles } from "@/lib/domain/bundle-weight";
 import { planCancels, planImport } from "@/lib/domain/plan";
 import { shouldPersistImport } from "@/lib/jubelio/schedule";
 import { pageOrderLines, type ListLine, type OrderMoneyFact } from "@/lib/domain/order-list";
@@ -781,7 +782,39 @@ export class LocalStore implements DataStore {
     this.persist();
   }
   async listBundleComponents() {
-    return this.db.bundleComponents ?? [];
+    return (this.db.bundleComponents ?? []).map((row) => ({
+      ...row,
+      needsReview: Boolean(row.needsReview),
+      weightSource: row.weightSource === "auto" || row.weightSource === "import" ? row.weightSource : "manual" as const,
+      weightBasis: row.weightBasis === "price" || row.weightBasis === "equal" ? row.weightBasis : null,
+    }));
+  }
+  async ensureAutoBundles(bundles: { bundleSku: string; basis: "price" | "equal"; components: { sku: string; qty: number; weightPct: number }[] }[]) {
+    const existing = new Set((this.db.bundleComponents ?? []).map((row) => row.bundleSku));
+    const ready = prepareAutoBundles(bundles, existing);
+    if (!ready.length) return [];
+    const now = new Date().toISOString();
+    const created: string[] = [];
+    for (const bundle of ready) {
+      const rows = bundle.components.map((row, index) => ({
+        id: crypto.randomUUID(),
+        bundleSku: bundle.bundleSku,
+        sku: row.sku.trim(),
+        qty: row.qty,
+        weightPct: row.weightPct,
+        position: index,
+        legacyKey: `${bundle.bundleSku}-${row.sku.trim()}`,
+        updatedAt: now,
+        confirmedAt: null,
+        needsReview: true,
+        weightSource: "auto" as const,
+        weightBasis: bundle.basis,
+      }));
+      this.db.bundleComponents = [...(this.db.bundleComponents ?? []), ...rows];
+      created.push(bundle.bundleSku);
+    }
+    this.persist();
+    return created;
   }
   async saveBundle(bundleSku: string, components: { sku: string; qty: number; weightPct: number }[]) {
     const sku = bundleSku.trim();
@@ -797,6 +830,9 @@ export class LocalStore implements DataStore {
       legacyKey: `${sku}-${row.sku.trim()}`,
       updatedAt: now,
       confirmedAt: now,
+      needsReview: false,
+      weightSource: "manual" as const,
+      weightBasis: null,
     }));
     const kept = (this.db.bundleComponents ?? []).filter((row) => row.bundleSku !== sku);
     this.db.bundleComponents = [...kept, ...next];

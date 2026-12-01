@@ -19,10 +19,14 @@ type BundleComponent = {
   item_name?: string | null;
   qty?: number | string | null;
   qty_in_base?: number | string | null;
+  sell_price?: number | string | null;
+  price?: number | string | null;
 };
 
 export type BundleRecord = {
   item_id: number;
+  item_code?: string | null;
+  item_name?: string | null;
   bundles: BundleComponent[];
 };
 

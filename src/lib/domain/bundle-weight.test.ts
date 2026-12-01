@@ -2,13 +2,18 @@ import { describe, expect, it } from "vitest";
 import { rapikan, type RapikanMaps, type RawSalesRow } from "@/lib/cleanup/rapikan";
 import {
   allocateBundleAmounts,
+  autoBundleDraft,
   bundlesFromLegacyWeights,
   componentExtendedCost,
+  defaultComponentWeights,
+  groupBundles,
   parentFromBundleKey,
+  prepareAutoBundles,
   splitLegacyBundleKey,
   splitWeights,
   weightTotalError,
 } from "@/lib/domain/bundle-weight";
+import type { BundleComponent } from "@/lib/db/types";
 
 describe("bundle percentage allocation", () => {
   it("gives the rounding remainder to the last component so the parts sum to the line amount", () => {
@@ -99,6 +104,73 @@ describe("bundle percentage allocation", () => {
     expect((bySku.get("A")!.unitDiskon ?? 0) * 2).toBeCloseTo(300, 6);
     expect((bySku.get("B")!.unitDiskon ?? 0) * 6).toBeCloseTo(700, 6);
     expect(result.missingKeys).toEqual([]);
+  });
+
+  it("weights a new paket by price × qty, and falls back to an equal split when a price is missing", () => {
+    expect(defaultComponentWeights([
+      { qty: 1, price: 100 },
+      { qty: 1, price: 300 },
+    ])).toEqual({ weights: [25, 75], basis: "price" });
+    expect(defaultComponentWeights([
+      { qty: 2, price: 10 },
+      { qty: 1, price: 30 },
+    ]).weights).toEqual([40, 60]);
+    const uneven = defaultComponentWeights([
+      { qty: 1, price: 1 },
+      { qty: 1, price: 1 },
+      { qty: 1, price: 1 },
+    ]);
+    expect(uneven.basis).toBe("price");
+    expect(uneven.weights.reduce((sum, value) => sum + value, 0)).toBeCloseTo(100, 4);
+    expect(defaultComponentWeights([
+      { qty: 4, price: 100 },
+      { qty: 1, price: null },
+    ])).toEqual({ weights: [50, 50], basis: "equal" });
+    expect(defaultComponentWeights([{ qty: 9, price: 0 }]).basis).toBe("equal");
+  });
+
+  it("builds a draft and refuses to replace a paket that already has rows", () => {
+    expect(autoBundleDraft("  PAKET ", [
+      { sku: "A", qty: 1, price: 20 },
+      { sku: "A", qty: 1, price: null },
+      { sku: "B", qty: 1, price: 60 },
+      { sku: " ", qty: 1, price: 5 },
+    ])).toEqual({
+      bundleSku: "PAKET",
+      basis: "price",
+      components: [
+        { sku: "A", qty: 2, weightPct: 40 },
+        { sku: "B", qty: 1, weightPct: 60 },
+      ],
+    });
+    expect(autoBundleDraft("KOSONG", [])).toBeNull();
+    const draft = autoBundleDraft("BARU", [{ sku: "A", qty: 1 }, { sku: "B", qty: 3 }]);
+    const kept = autoBundleDraft("LAMA", [{ sku: "X", qty: 1, price: 10 }]);
+    expect(draft?.basis).toBe("equal");
+    expect(draft?.components.map((row) => row.weightPct)).toEqual([50, 50]);
+    expect(prepareAutoBundles([draft!, kept!, draft!], new Set(["LAMA"]))).toEqual([draft]);
+  });
+
+  it("marks an unconfirmed auto paket as Perlu dicek without treating a saved paket that way", () => {
+    const row = (patch: Partial<BundleComponent>): BundleComponent => ({
+      id: "1",
+      bundleSku: "PAKET",
+      sku: "A",
+      qty: 1,
+      weightPct: 100,
+      position: 0,
+      legacyKey: null,
+      updatedAt: "2026-12-01T00:00:00.000Z",
+      confirmedAt: null,
+      needsReview: true,
+      weightSource: "auto",
+      weightBasis: "equal",
+      ...patch,
+    });
+    const [auto] = groupBundles([row({})]);
+    expect(auto).toMatchObject({ needsReview: true, weightBasis: "equal", confirmedAt: null });
+    const [saved] = groupBundles([row({ confirmedAt: "2026-12-01T01:00:00.000Z", needsReview: false, weightSource: "manual", weightBasis: null })]);
+    expect(saved).toMatchObject({ needsReview: false, weightBasis: null, confirmedAt: "2026-12-01T01:00:00.000Z" });
   });
 
   it("splits a legacy key on the longest known component SKU", () => {

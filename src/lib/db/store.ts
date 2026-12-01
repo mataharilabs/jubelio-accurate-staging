@@ -102,6 +102,8 @@ export interface DataStore {
   deleteWeight(id: string): Promise<void>;
   listBundleComponents(): Promise<BundleComponent[]>;
   saveBundle(bundleSku: string, components: { sku: string; qty: number; weightPct: number }[]): Promise<void>;
+  /** Insert paket that have no rows yet. Existing rows, including admin edits, stay as they are. */
+  ensureAutoBundles(bundles: { bundleSku: string; basis: "price" | "equal"; components: { sku: string; qty: number; weightPct: number }[] }[]): Promise<string[]>;
   deleteBundle(bundleSku: string): Promise<void>;
   clearBundleComponents(): Promise<void>;
   listOrderedSkus(): Promise<string[]>;

@@ -4,6 +4,7 @@ import { getStore } from "@/lib/db";
 import { bundlesFromLegacyWeights, groupBundles, weightTotalError } from "@/lib/domain/bundle-weight";
 import { AppError } from "@/lib/errors";
 import { fail, requirePermission } from "@/lib/http";
+import { createMissingBundleWeights } from "@/lib/jubelio/auto-weights";
 import { listProducts } from "@/lib/products/service";
 
 export async function GET() {
@@ -18,8 +19,10 @@ export async function GET() {
       }),
       store.listReviews(),
     ]);
+    const bundles = groupBundles(components);
     return NextResponse.json({
-      bundles: groupBundles(components),
+      bundles,
+      autoCount: bundles.filter((row) => row.needsReview).length,
       reviews: reviews.filter((row) => row.kind === "bobot" && row.status === "open"),
     });
   } catch (error) {
@@ -55,8 +58,13 @@ export async function POST(request: Request) {
       deleteId?: string;
       deleteBundle?: string;
       bundleSku?: string;
+      ensureAuto?: boolean;
       components?: { sku: string; qty: number; weightPct: number }[];
     };
+    if (body.ensureAuto) {
+      const created = await createMissingBundleWeights();
+      return NextResponse.json({ created: created.length, bundleSkus: created });
+    }
     if (body.deleteBundle) {
       await store.deleteBundle(body.deleteBundle);
       return NextResponse.json({ ok: true });
