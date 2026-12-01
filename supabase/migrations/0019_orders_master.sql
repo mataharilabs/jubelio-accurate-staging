@@ -24,8 +24,8 @@ as $$
     select
       coalesce(nullif(p->>'from', '')::date, nullif(p->>'day', '')::date, date '0001-01-01') as dfrom,
       coalesce(nullif(p->>'to', '')::date, nullif(p->>'day', '')::date, date '9999-12-31') as dto,
-      lower(coalesce(p->>'q', '')) as q,
-      greatest(coalesce((p->>'page')::integer, 0), 0) as page_no,
+      lower(btrim(coalesce(p->>'q', ''))) as q,
+      least(greatest(coalesce((case when p->>'page' ~ '^[0-9]{1,9}$' then p->>'page' else '0' end)::bigint, 0), 0), 100000000) as page_no,
       least(greatest(coalesce((p->>'pageSize')::integer, 25), 1), 2000) as size,
       coalesce(nullif(p->>'dataStatus', ''), 'active') as data_status,
       coalesce(p->>'sync', '') as sync_mode,
@@ -140,7 +140,7 @@ as $$
       )
       and (
         b.q = ''
-        or lower(concat_ws(' ', s.no_pesanan, s.sku, s.product_name, s.customer_name, s.store_name, s.city, s.channel)) like '%' || b.q || '%'
+        or strpos(lower(concat_ws(' ', s.no_pesanan, s.sku, s.product_name, s.customer_name, s.store_name, s.city, s.channel)), b.q) > 0
       )
       and (
         not b.exclude_returns
@@ -163,7 +163,7 @@ as $$
     select f.no_pesanan,
       coalesce(sum(f.amount_rp) filter (
         where f.reduces_profit
-          and lower(btrim(coalesce(f.fee_name_original, ''))) not in ('biaya iklan gmv max', 'voucher gmv max')
+          and regexp_replace(lower(btrim(coalesce(f.fee_name_original, ''))), '\s+', ' ', 'g') not in ('biaya iklan gmv max', 'voucher gmv max')
       ), 0) as fee,
       count(*) > 0 as has_fee,
       max(i.created_at) as imported_at
@@ -347,6 +347,7 @@ as $$
     select count(*) as total, count(distinct no_pesanan) as orders from filtered
   )
   select jsonb_build_object(
+    'contract', '0019',
     'total', coalesce((select total from counted), 0),
     'orders', coalesce((select orders from counted), 0),
     'page', (select page_no from bounds),
@@ -396,11 +397,11 @@ as $$
         'paidAt', to_char(paid_on, 'YYYY-MM-DD'),
         'paidAtSource', paid_source,
         'dataStatus', data_status,
-        'contentUpdatedAt', to_char(content_updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS'),
+        'contentUpdatedAt', to_char(content_updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'),
         'returnCase', return_case,
         'parentNoPesanan', parent_no_pesanan,
         'lossSibling', loss_sibling,
-        'syncedAt', to_char(synced_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS'),
+        'syncedAt', to_char(synced_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'),
         'synced', (last_sync_status = 'tersinkron' or coalesce(accurate_id, '') <> ''),
         'source', order_source
       ) order by sort_rank)
@@ -466,7 +467,7 @@ as $$
     select
       coalesce(sum(f.amount_rp) filter (
         where f.reduces_profit
-          and lower(btrim(coalesce(f.fee_name_original, ''))) not in ('biaya iklan gmv max', 'voucher gmv max')
+          and regexp_replace(lower(btrim(coalesce(f.fee_name_original, ''))), '\s+', ' ', 'g') not in ('biaya iklan gmv max', 'voucher gmv max')
       ), 0) as fee,
       count(*) > 0 as has_fee,
       max(i.created_at) as imported_at
@@ -521,7 +522,7 @@ as $$
       'city', h.city,
       'kurir', h.kurir,
       'dataStatus', h.data_status,
-      'contentUpdatedAt', to_char(h.content_updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS'),
+      'contentUpdatedAt', to_char(h.content_updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'),
       'returnCase', h.return_case,
       'lossSibling', coalesce(h.loss_sibling, false),
       'revenue', h.revenue,
@@ -551,7 +552,7 @@ as $$
         when (select imported_at from raw_fee) is not null then 'settlement'
         else null
       end,
-      'syncedAt', to_char(st.synced_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS'),
+      'syncedAt', to_char(st.synced_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'),
       'synced', (st.last_sync_status = 'tersinkron' or coalesce(st.accurate_id, '') <> ''),
       'accurateId', st.accurate_id,
       'accurateNumber', st.accurate_number,
@@ -581,7 +582,7 @@ as $$
           'feeName', f.fee_name_original,
           'amount', f.amount_rp,
           'reducesProfit', f.reduces_profit,
-          'countsInProfit', f.reduces_profit and lower(btrim(coalesce(f.fee_name_original, ''))) not in ('biaya iklan gmv max', 'voucher gmv max')
+          'countsInProfit', f.reduces_profit and regexp_replace(lower(btrim(coalesce(f.fee_name_original, ''))), '\s+', ' ', 'g') not in ('biaya iklan gmv max', 'voucher gmv max')
         ) order by f.fee_group, f.fee_name_original)
         from public.order_fees f
         where f.deleted_at is null

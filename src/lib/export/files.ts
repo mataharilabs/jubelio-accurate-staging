@@ -2,6 +2,7 @@ import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import * as XLSX from "xlsx";
 import type { DashboardReport, OrderPageRow, SyncBatch, SyncBatchItem, SyncReviewRow } from "@/lib/db/types";
 import { dayLabel } from "@/lib/domain/aggregate";
+import { paymentStatusLabel } from "@/lib/domain/order-list";
 import { storeProfit } from "@/lib/marketing/allocate";
 
 const COLS = [
@@ -59,7 +60,7 @@ export function ordersSheet(rows: OrderPageRow[]): Buffer {
     "Total Biaya Platform": row.orderFee ?? row.fee ?? "",
     "Profit Produk": row.profitProduk ?? row.grossProfit ?? "",
     "Profit Pesanan": row.profit ?? row.orderProfit ?? "",
-    "Status Pembayaran": row.paymentStatus ?? "",
+    "Status Pembayaran": row.paymentStatus ? paymentStatusLabel(row.paymentStatus) : "",
     "Tgl Pembayaran": row.paidAt ?? "",
   }));
   const book = XLSX.utils.book_new();

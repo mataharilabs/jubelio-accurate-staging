@@ -517,9 +517,8 @@ export class SupabaseStore implements DataStore {
       }
       explain(error, "membaca pesanan");
     }
-    const raw = (data ?? {}) as OrderPage;
-    const sample = raw.rows?.[0] as (OrderPageRow & { paymentStatus?: unknown }) | undefined;
-    if (sample && !Object.prototype.hasOwnProperty.call(sample, "paymentStatus")) {
+    const raw = (data ?? {}) as OrderPage & { contract?: string };
+    if (raw.contract !== "0019") {
       throw new AppError("Jalankan supabase/migrations/0019_orders_master.sql di SQL Editor.");
     }
     return {

@@ -86,7 +86,7 @@ export async function POST(request: Request) {
         provinces: body.provinces,
         cities: body.cities,
         brands: body.brands,
-        sort: body.sort ?? "",
+        sort: typeof body.sort === "string" ? body.sort : "",
         excludeReturns: Boolean(body.excludeReturns),
         excludeCancelled: Boolean(body.excludeCancelled),
         skus: body.skus ?? [],

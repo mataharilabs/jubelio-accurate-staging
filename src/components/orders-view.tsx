@@ -125,6 +125,9 @@ export function OrdersView() {
   filtersRef.current = filters;
   const [pageSize, setPageSize, pageReady] = usePageSize("orders", 25);
   const [columns, setColumns] = useState<OrderColumnId[]>(defaultOrderColumns());
+  const columnsRef = useRef(columns);
+  columnsRef.current = columns;
+  const columnsInUrl = useRef(false);
   const [options, setOptions] = useState<FilterOptions | null>(null);
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<OrderPage | null>(null);
@@ -143,11 +146,18 @@ export function OrdersView() {
   const [error, setError] = useState<string | null>(null);
   const started = useRef(false);
   const loadSeq = useRef(0);
+  const detailSeq = useRef(0);
+
+  function listParams(next: PesananFilters) {
+    const params = pesananSearchParams(next);
+    if (columnsInUrl.current) params.set("columns", columnsRef.current.join(","));
+    return params;
+  }
 
   async function load(next: PesananFilters) {
     const requestId = ++loadSeq.current;
     setLoading(true);
-    const params = pesananSearchParams(next);
+    const params = listParams(next);
     window.history.replaceState(null, "", `/pesanan?${params.toString()}`);
     try {
       const result = await api<OrderPage>(`/api/orders?${params.toString()}`);
@@ -184,7 +194,10 @@ export function OrdersView() {
     else setPageSize(parsed.limit);
     filtersRef.current = parsed;
     setFilters(parsed);
-    setColumns(readOrderColumns(params.get("columns"), window.localStorage.getItem(ORDER_COLUMNS_KEY)));
+    columnsInUrl.current = params.has("columns");
+    const chosen = readOrderColumns(params.get("columns"), window.localStorage.getItem(ORDER_COLUMNS_KEY));
+    columnsRef.current = chosen;
+    setColumns(chosen);
     load(parsed).catch((err: Error) => setError(reported(err, "Gagal memuat pesanan.")));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pageReady]);
@@ -213,14 +226,22 @@ export function OrdersView() {
     apply({ preset, from: range.from, to: range.to }).catch((err: Error) => setError(reported(err)));
   }
 
+  function closeView() {
+    detailSeq.current += 1;
+    setViewNo(null);
+    setDetail(null);
+    setDetailLoading(false);
+  }
+
   function openView(noPesanan: string) {
+    const requestId = ++detailSeq.current;
     setViewNo(noPesanan);
     setDetail(null);
     setDetailLoading(true);
     api<OrderDetail>(`/api/orders/detail?no=${encodeURIComponent(noPesanan)}`)
-      .then((result) => setDetail(result))
-      .catch((err: Error) => setError(reported(err, "Gagal membuka pesanan.")))
-      .finally(() => setDetailLoading(false));
+      .then((result) => { if (requestId === detailSeq.current) setDetail(result); })
+      .catch((err: Error) => { if (requestId === detailSeq.current) setError(reported(err, "Gagal membuka pesanan.")); })
+      .finally(() => { if (requestId === detailSeq.current) setDetailLoading(false); });
   }
 
   async function setOrderStatus(row: OrderPageRow, next: "active" | "deleted") {
@@ -335,7 +356,12 @@ export function OrdersView() {
       const pickedIds = current.includes(id) ? current.filter((item) => item !== id) : [...current, id];
       const ordered = ORDER_COLUMNS.map((column) => column.id).filter((item) => pickedIds.includes(item));
       if (!ordered.length) return current;
+      columnsRef.current = ordered;
       window.localStorage.setItem(ORDER_COLUMNS_KEY, JSON.stringify(ordered));
+      if (columnsInUrl.current) {
+        const params = listParams(filtersRef.current);
+        window.history.replaceState(null, "", `/pesanan?${params.toString()}`);
+      }
       return ordered;
     });
   }
@@ -529,7 +555,7 @@ export function OrdersView() {
         {data ? <div className="small mut" style={{ padding: "0 12px 10px" }}>{data.total} baris · {data.orders} pesanan</div> : null}
       </TableShell>
       {viewNo ? (
-        <div className="modal-bg on" onClick={(event) => { if (event.target === event.currentTarget) setViewNo(null); }}><div className="modal" style={{ width: 880 }}>
+        <div className="modal-bg on" onClick={(event) => { if (event.target === event.currentTarget) closeView(); }}><div className="modal" style={{ width: 880 }}>
           <h2>Detail pesanan</h2>
           {detailLoading ? <div className="note"><Spinner /> Memuat detail…</div> : null}
           {detail ? (
@@ -588,7 +614,7 @@ export function OrdersView() {
               ) : null}
             </>
           ) : null}
-          <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 14 }}><button className="btn" onClick={() => setViewNo(null)}>Tutup</button></div>
+          <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 14 }}><button className="btn" onClick={closeView}>Tutup</button></div>
         </div></div>
       ) : null}
       {adding ? (

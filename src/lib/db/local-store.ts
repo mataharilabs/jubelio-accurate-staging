@@ -210,13 +210,9 @@ export class LocalStore implements DataStore {
   private async currentLines(brandFilter: boolean): Promise<ListLine[]> {
     let brands = new Map<string, string>();
     if (brandFilter) {
-      try {
-        const { listProducts } = await import("@/lib/products/service");
-        const products = await listProducts({ active: "all" });
-        brands = new Map(products.map((product) => [product.sku, product.brandName ?? ""]));
-      } catch {
-        brands = new Map();
-      }
+      const { listProducts } = await import("@/lib/products/service");
+      const products = await listProducts({ active: "all" });
+      brands = new Map(products.map((product) => [product.sku, product.brandName ?? ""]));
     }
     return this.db.versions
       .filter((version) => version.isCurrent && version.source !== "cancel" && version.source !== "manual_delete")
@@ -271,17 +267,75 @@ export class LocalStore implements DataStore {
     return pageOrderLines(await this.currentLines(Boolean(query.brands?.length)), new Map<string, OrderMoneyFact>(), query);
   }
 
+  private projectVersion(version: OrderVersion, sync: SyncState | undefined): ListLine[] {
+    return version.lines.map((line) => {
+      const missing = line.unitCogs == null || !Number.isFinite(line.unitCogs);
+      return {
+        lineId: line.id,
+        versionId: version.id,
+        noPesanan: version.noPesanan,
+        tanggal: version.tanggal,
+        day: version.day,
+        channel: version.channel,
+        storeName: version.storeName,
+        sku: line.sku,
+        productName: line.productName,
+        qty: line.qty,
+        unitPrice: line.unitPrice,
+        subTotal: line.subTotal,
+        totalNilaiPesanan: version.totalNilaiPesanan,
+        totalDiskon: version.totalDiskon,
+        unitDiskon: line.unitDiskon,
+        revenuePerUnit: line.revenuePerUnit,
+        lineRevenue: (line.revenuePerUnit ?? 0) * line.qty,
+        customerName: version.customerName,
+        customerCode: version.customerCode,
+        province: version.province,
+        city: version.city,
+        kurir: version.kurir,
+        status: version.status,
+        brand: "",
+        hpp: line.unitCogs,
+        hppAmount: missing ? 0 : extendedHpp(line.unitCogs, line.qty),
+        hppMissing: missing,
+        lineFee: 0,
+        dataStatus: version.dataStatus ?? "active",
+        contentUpdatedAt: version.contentUpdatedAt ?? version.createdAt,
+        returnCase: version.returnCase ?? null,
+        parentNoPesanan: version.parentNoPesanan ?? null,
+        lossSibling: Boolean(version.lossSibling),
+        syncedAt: sync?.syncedAt ?? null,
+        synced: Boolean(sync && (sync.lastSyncStatus === "tersinkron" || sync.accurateId)),
+        source: version.source,
+        flags: line.flags,
+      } satisfies ListLine;
+    });
+  }
+
   async orderDetail(noPesanan: string): Promise<OrderDetail> {
     const version = this.db.versions.find((row) => row.isCurrent && row.noPesanan === noPesanan && row.source !== "cancel" && row.source !== "manual_delete");
     if (!version) throw new AppError("Pesanan tidak ditemukan.", 404);
-    const lines = pageOrderLines(
-      (await this.currentLines(false)).filter((line) => line.noPesanan === noPesanan),
-      new Map<string, OrderMoneyFact>(),
-      { day: null, q: "", dataStatus: "all", page: 0, pageSize: 2000 },
-    ).rows;
+    const sync = this.db.syncStates.find((item) => item.noPesanan === noPesanan);
+    const history = this.db.versions
+      .filter((row) => row.noPesanan === noPesanan)
+      .sort((a, b) => b.versionNo - a.versionNo)
+      .map((row) => ({
+        id: row.id,
+        versionNo: row.versionNo,
+        source: row.source,
+        createdAt: row.createdAt,
+        status: row.status,
+      }));
+    const projected = this.projectVersion(version, sync);
+    const lines = pageOrderLines(projected, new Map<string, OrderMoneyFact>(), {
+      day: null,
+      q: "",
+      dataStatus: "all",
+      page: 0,
+      pageSize: Math.max(1, projected.length),
+    }).rows;
     const revenue = lines.reduce((sum, row) => sum + (row.revenue ?? 0), 0);
     const hpp = lines.reduce((sum, row) => sum + (row.hppAmount ?? 0), 0);
-    const sync = this.db.syncStates.find((item) => item.noPesanan === noPesanan);
     const header = lines[0];
     return {
       found: true,
@@ -329,16 +383,7 @@ export class LocalStore implements DataStore {
       })),
       fees: [],
       payments: [],
-      versions: this.db.versions
-        .filter((row) => row.noPesanan === noPesanan)
-        .sort((a, b) => b.versionNo - a.versionNo)
-        .map((row) => ({
-          id: row.id,
-          versionNo: row.versionNo,
-          source: row.source,
-          createdAt: row.createdAt,
-          status: row.status,
-        })),
+      versions: history,
     };
   }
 

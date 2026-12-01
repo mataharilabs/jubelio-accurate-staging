@@ -3,6 +3,7 @@ import type { OrderQuery } from "@/lib/db/types";
 import {
   dashboardOrderHref,
   feeCountsInProfit,
+  filtersToOrderQuery,
   formatPct,
   linePercents,
   lineProfitProduk,
@@ -99,8 +100,7 @@ describe("profit produk and profit pesanan", () => {
     const page = pageOrderLines(exampleLines, money, query());
     expect(page.rows).toHaveLength(3);
     expect(page.orders).toBe(1);
-    const profits = page.rows.map((row) => row.profit);
-    expect(new Set(profits.map((value) => value?.toFixed(2))).size).toBe(1);
+    for (const row of page.rows) expect(row.profit).toBeCloseTo(13880.99, 2);
     expect(page.rows.map((row) => row.profitProduk)).toEqual([
       expect.closeTo(7843.33, 2),
       expect.closeTo(-2572.67, 2),
@@ -199,6 +199,10 @@ describe("pesanan URL contract", () => {
     expect(parsePesananSearch(new URLSearchParams("payment=paid&unpaid=1")).payment).toBe("paid");
     expect(parseSort("-pctProfit")).toEqual({ field: "pctProfit", desc: true });
     expect(parseSort("nope")).toEqual({ field: "day", desc: true });
+    expect(filtersToOrderQuery(parsePesananSearch(new URLSearchParams("sort=%20day%20"))).sort).toBe("day");
+    const deleted = line("X", 100, 0, 0, { noPesanan: "DEL", lineId: "del", dataStatus: "deleted", syncedAt: null });
+    const current = line("Y", 100, 0, 0, { noPesanan: "OK", lineId: "ok", syncedAt: "2026-10-21T00:00:00.000000", contentUpdatedAt: "2026-10-20T00:00:00.000000" });
+    expect(pageOrderLines([deleted, current], new Map(), query({ sync: "done", dataStatus: "all" })).rows.map((row) => row.noPesanan)).toEqual(["OK"]);
     expect(toggleSort("", "day")).toBe("day");
     expect(toggleSort("profit", "profit")).toBe("-profit");
     expect(toggleSort("", "channel")).toBe("channel");

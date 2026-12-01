@@ -284,7 +284,7 @@ export function filtersToOrderQuery(filters: PesananFilters): OrderQuery {
     special: filters.special,
     loss: filters.special === "loss",
     unpaid: filters.payment === "unpaid",
-    sort: filters.sort,
+    sort: formatSort(parseSort(filters.sort).field, parseSort(filters.sort).desc),
     excludeReturns: filters.excludeReturns,
     excludeCancelled: filters.excludeCancelled,
     q: filters.q,
@@ -437,10 +437,11 @@ function scopeLine(line: ListLine, query: OrderQuery): boolean {
   if (!includes(query.brands, line.brand)) return false;
   if (query.excludeReturns && line.status.trim().toUpperCase() === "RETURNED") return false;
   if (query.excludeCancelled && isCancelledStatus(line.status)) return false;
-  if (query.sync === "need" || query.sync === "done") {
-    const need = needsAccurateSync(line);
-    if (query.sync === "need" && !need) return false;
-    if (query.sync === "done" && need) return false;
+  if (query.sync === "need" && !needsAccurateSync(line)) return false;
+  if (query.sync === "done") {
+    const syncedAt = line.syncedAt;
+    const inSync = syncedAt != null && (line.contentUpdatedAt == null || line.contentUpdatedAt <= syncedAt);
+    if (!inSync) return false;
   }
   const q = query.q.trim().toLowerCase();
   if (!q) return true;
@@ -585,7 +586,7 @@ export function pageOrderLines(lines: ListLine[], money: Map<string, OrderMoneyF
   }
   const parsed = parseSort(query.sort);
   rows.sort((a, b) => compareRows(a, b, parsed.field, parsed.desc));
-  const pageSize = Math.min(2000, Math.max(1, query.pageSize || 25));
+  const pageSize = Math.max(1, query.pageSize || 25);
   const page = Math.max(0, query.page || 0);
   const slice = rows.slice(page * pageSize, page * pageSize + pageSize);
   return {
