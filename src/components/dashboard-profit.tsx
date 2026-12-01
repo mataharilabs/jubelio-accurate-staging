@@ -447,6 +447,7 @@ export function ScrollRank({
   moreHref,
   moreLabel = "Lihat semua",
   toolbar,
+  chart,
   loading,
   empty,
   rows,
@@ -456,6 +457,8 @@ export function ScrollRank({
   moreHref: string;
   moreLabel?: string;
   toolbar?: ReactNode;
+  /** Contribution donut for this card. Slices use the same links as the rows. */
+  chart?: ReactNode;
   loading: boolean;
   empty: string;
   rows: RankItem[];
@@ -469,17 +472,17 @@ export function ScrollRank({
         {toolbar}
         <Link className="more-link" href={moreHref}>{moreLabel}</Link>
       </div>
-      <TableShell loading={loading}>
+      <TableShell loading={loading} className="rank-body">
+        {chart}
         <div className="top-scroll">
           {rows.map((row, index) => {
             const width = Math.max(3, (Math.abs(row.value) / max) * 100);
             const barClass = row.valueIsProfit && row.value < 0 ? "bad" : row.valueIsProfit && row.value > 0 ? "ok" : "";
-            const name = row.href ? <Link href={row.href}>{row.title}</Link> : row.title;
-            return (
-              <div className="top-row" key={row.key}>
-                <div className={`rank-no${index < 3 ? " top" : ""}`}>{index + 1}</div>
+            const body = (
+              <>
+                <div className={`rank-no${index < 3 ? " lead" : ""}`}>{index + 1}</div>
                 <div className="top-name">
-                  <div>{name}</div>
+                  <div>{row.title}</div>
                   {row.meta ? <div className="mut small">{row.meta}</div> : null}
                   {row.warn ? <div className="pill p-warn">{row.warn}</div> : null}
                 </div>
@@ -488,8 +491,11 @@ export function ScrollRank({
                   <b className={row.valueIsProfit ? signedClass(row.value) : undefined}>{rp(row.value)}</b>
                   {row.profit != null && !row.valueIsProfit ? <div className={signedClass(row.profit)}>Profit {rp(row.profit)}</div> : null}
                 </div>
-              </div>
+              </>
             );
+            return row.href
+              ? <Link className="top-row" key={row.key} href={row.href}>{body}</Link>
+              : <div className="top-row" key={row.key}>{body}</div>;
           })}
           {!rows.length ? <div className="empty">{empty}</div> : null}
         </div>

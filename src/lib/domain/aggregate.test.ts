@@ -86,6 +86,20 @@ describe("dashboard product names", () => {
     expect(report.products[0].name).toBe("Zebra listing");
   });
 
+  it("filters a bundle by the split component SKU, not the parent paket", () => {
+    const report = reportOf([
+      version([
+        line({ id: "a", sku: "KOMPONEN-A", productName: "Komponen A", qty: 1, subTotal: 30, revenuePerUnit: 30, bundleKey: "PAKET-KOMPONEN-A" }),
+        line({ id: "b", sku: "KOMPONEN-B", productName: "Komponen B", qty: 1, subTotal: 70, revenuePerUnit: 70, bundleKey: "PAKET-KOMPONEN-B" }),
+      ]),
+    ], { ...query, skus: ["KOMPONEN-A"] });
+    expect(report.products.map((row) => row.sku)).toEqual(["KOMPONEN-A"]);
+    expect(report.kpis.gross).toBe(30);
+    expect(report.kpis.net).toBe(30);
+    expect(report.stores[0]?.net).toBe(30);
+    expect(report.channels[0]?.net).toBe(30);
+  });
+
   it("leaves returned orders out unless asked, and always drops cancelled orders", () => {
     const rows = [
       version([line({ revenuePerUnit: 100, subTotal: 100 })], "SO-OK"),

@@ -168,7 +168,10 @@ export class LocalStore implements DataStore {
     } catch {
       names = new Map();
     }
-    return attachMarketing(reportOf(this.db.versions, query, names), query);
+    const report = reportOf(this.db.versions, query, names);
+    // Produk profit is the sales line. Marketing is not allocated onto those rows.
+    if (query.scope === "produk") return report;
+    return attachMarketing(report, query);
   }
 
   async filterOptions(): Promise<FilterOptions> {
