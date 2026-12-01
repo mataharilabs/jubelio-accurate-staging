@@ -80,7 +80,7 @@ export function FeeReports() {
   useEffect(() => {
     api<{ options?: { channels?: string[]; stores?: string[] } }>("/api/dashboard", {
       method: "POST",
-      body: JSON.stringify({ query: { granularity: "day" }, includeOptions: true }),
+      body: JSON.stringify({ optionsOnly: true }),
     }).then((result) => {
       setChannels(result.options?.channels ?? []);
       setStores(result.options?.stores ?? []);
