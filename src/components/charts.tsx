@@ -1,5 +1,6 @@
 "use client";
 
+import { formatSharePct } from "@/lib/domain/dashboard-share";
 import { rp, rpCompact } from "@/lib/format";
 
 const PAL = ["#4f46e5", "#0ea5e9", "#f59e0b", "#10b981", "#ef4444", "#8b5cf6", "#ec4899", "#14b8a6", "#84cc16", "#f97316"];
@@ -152,3 +153,109 @@ export function Donut({ items }: { items: { label: string; value: number; color:
 }
 
 export const CHART_PAL = PAL;
+
+const OTHERS_COLOR = "#94a3b8";
+
+export type DonutSlice = {
+  key: string;
+  label: string;
+  value: number;
+  share: number;
+  href?: string;
+  color: string;
+  others?: boolean;
+};
+
+function ringPath(start: number, end: number, cx: number, cy: number, r: number, ri: number): { d: string; evenOdd: boolean } {
+  const span = end - start;
+  if (span >= Math.PI * 2 - 0.001) {
+    return {
+      evenOdd: true,
+      d: [
+        `M ${cx} ${cy - r}`,
+        `A ${r} ${r} 0 1 1 ${cx} ${cy + r}`,
+        `A ${r} ${r} 0 1 1 ${cx} ${cy - r}`,
+        `M ${cx} ${cy - ri}`,
+        `A ${ri} ${ri} 0 1 0 ${cx} ${cy + ri}`,
+        `A ${ri} ${ri} 0 1 0 ${cx} ${cy - ri}`,
+        "Z",
+      ].join(" "),
+    };
+  }
+  const large = span > Math.PI ? 1 : 0;
+  const point = (angle: number, radius: number) => [cx + radius * Math.cos(angle), cy + radius * Math.sin(angle)];
+  const [x0, y0] = point(start, r);
+  const [x1, y1] = point(end, r);
+  const [x2, y2] = point(end, ri);
+  const [x3, y3] = point(start, ri);
+  return {
+    evenOdd: false,
+    d: `M${x0},${y0}A${r},${r} 0 ${large} 1 ${x1},${y1}L${x2},${y2}A${ri},${ri} 0 ${large} 0 ${x3},${y3}Z`,
+  };
+}
+
+/** Contribution donut. Each slice links the same way as the matching row. Percent sits on slices large enough to read. */
+export function ShareDonut({ slices, centerLabel }: { slices: DonutSlice[]; centerLabel: string }) {
+  const total = slices.reduce((sum, slice) => sum + slice.value, 0) || 1;
+  const cx = 110;
+  const cy = 110;
+  const r = 96;
+  const ri = 58;
+  let angle = -Math.PI / 2;
+  const drawn = slices.map((slice) => {
+    const next = angle + (slice.value / total) * Math.PI * 2;
+    const path = ringPath(angle, next, cx, cy, r, ri);
+    const mid = (angle + next) / 2;
+    const labelRadius = (r + ri) / 2;
+    const showLabel = slice.share >= 0.08;
+    const text = showLabel
+      ? { x: cx + labelRadius * Math.cos(mid), y: cy + labelRadius * Math.sin(mid), fill: slice.color === OTHERS_COLOR ? "#1d2433" : "#fff" }
+      : null;
+    const node = { slice, path, text, title: `${slice.label}: ${rp(slice.value)} (${formatSharePct(slice.share)})` };
+    angle = next;
+    return node;
+  });
+  return (
+    <div className="share-donut">
+      <svg viewBox="0 0 220 220" width="200" role="img" aria-label={`Porsi ${centerLabel}`}>
+        {drawn.map((item) => {
+          const body = (
+            <>
+              <path d={item.path.d} fill={item.slice.color} fillRule={item.path.evenOdd ? "evenodd" : "nonzero"}>
+                <title>{item.title}</title>
+              </path>
+              {item.text ? (
+                <text x={item.text.x} y={item.text.y} textAnchor="middle" dominantBaseline="middle" fontSize="12" fontWeight="700" fill={item.text.fill} pointerEvents="none">
+                  {(item.slice.share * 100).toFixed(0)}%
+                </text>
+              ) : null}
+            </>
+          );
+          return item.slice.href
+            ? <a key={item.slice.key} href={item.slice.href}>{body}</a>
+            : <g key={item.slice.key}>{body}</g>;
+        })}
+        <text x="110" y="104" textAnchor="middle" fontSize="11" fill="#8a91a3">{centerLabel}</text>
+        <text x="110" y="124" textAnchor="middle" fontSize="13" fontWeight="700" fill="#1d2433">{rpCompact(total)}</text>
+      </svg>
+      <div className="share-legend">
+        {slices.map((slice) => {
+          const pct = formatSharePct(slice.share);
+          const body = (
+            <>
+              <i style={{ background: slice.color }} />
+              <span className="share-name">{slice.label}</span>
+              <b>{pct}</b>
+              <span className="mut">{rpCompact(slice.value)}</span>
+            </>
+          );
+          return slice.href
+            ? <a key={slice.key} href={slice.href}>{body}</a>
+            : <span key={slice.key}>{body}</span>;
+        })}
+      </div>
+    </div>
+  );
+}
+
+export { OTHERS_COLOR };

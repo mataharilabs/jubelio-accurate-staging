@@ -22,5 +22,6 @@ export function dashboardQuery(input: Partial<DashboardQuery> | null | undefined
     brands: asList(input?.brands),
     categories: asList(input?.categories),
     includeReturns: input?.includeReturns === true,
+    scope: input?.scope === "produk" ? "produk" : input?.scope === "toko" ? "toko" : undefined,
   };
 }

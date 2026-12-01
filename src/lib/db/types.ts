@@ -235,6 +235,11 @@ export type DashboardQuery = {
   categories?: string[];
   /** When false (default), Dashboard Toko and Dashboard Produk leave RETURNED orders out of the totals. */
   includeReturns?: boolean;
+  /**
+   * `produk` uses dashboard_produk: sums of sales lines after the bundle split.
+   * Empty skus means every line SKU. Toko stays on dashboard_report.
+   */
+  scope?: "toko" | "produk";
 };
 
 export type GroupRow = {

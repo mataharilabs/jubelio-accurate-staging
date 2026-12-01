@@ -1,14 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { BarChart } from "@/components/charts";
-import { CompletenessBanner, ProductLossList, ScrollRank, WaterfallTable, asReady, type ProfitRow, type RankItem } from "@/components/dashboard-profit";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { BarChart, CHART_PAL, OTHERS_COLOR, ShareDonut } from "@/components/charts";
+import { CompletenessBanner, ScrollRank, type RankItem } from "@/components/dashboard-profit";
 import { downloadExport } from "@/components/download";
-import { ActionButton, reported, reportedOk, Spinner, TableShell } from "@/components/ui/feedback";
-import { Pager, useClientPage } from "@/components/ui/pager";
+import { ActionButton, reported, reportedOk, Spinner } from "@/components/ui/feedback";
 import { api } from "@/lib/api-client";
-import type { DashboardOrderRow, DashboardQuery, DashboardReport, FilterOptions, GroupRow } from "@/lib/db/types";
+import type { DashboardOrderRow, DashboardQuery, DashboardReport, FilterOptions } from "@/lib/db/types";
 import { dayShort } from "@/lib/domain/aggregate";
+import { PRODUK_SECTIONS, normalizeProductSkus, shareSlices, type ShareInput } from "@/lib/domain/dashboard-share";
 import {
   DASHBOARD_LIST_PRELOAD,
   DASHBOARD_METRICS,
@@ -23,7 +23,7 @@ import {
   rankByMetric,
   type DashboardMetric,
 } from "@/lib/domain/dashboard-toko";
-import { dashboardOrderHref, signedClass } from "@/lib/domain/order-list";
+import { dashboardOrderHref } from "@/lib/domain/order-list";
 import { currentMonthRange, lastNDays, previousEqualWindow, previousMonthRange } from "@/lib/domain/phase3";
 import { feeCoverageRatio } from "@/lib/marketing/allocate";
 import { numId, rp, rpCompact } from "@/lib/format";
@@ -31,6 +31,23 @@ import { numId, rp, rpCompact } from "@/lib/format";
 type Mode = "toko" | "produk";
 type Metric = DashboardMetric;
 type Preset = "month" | "prev" | "oct2026" | "d7" | "d30" | "custom";
+type DimKind = "store" | "channel" | "province" | "city" | "sku" | "brand";
+
+type DimRow = {
+  key: string;
+  orders: number;
+  qty?: number;
+  gross?: number;
+  net?: number;
+  profit?: number;
+  hpp?: number;
+  fee?: number;
+  miss?: boolean;
+  sku?: string;
+  name?: string;
+  mpNet?: number;
+  mpCovered?: number;
+};
 
 function trendValue(row: { gross?: number; net?: number; profit?: number; hpp?: number; fee?: number } | undefined, metric: Metric): number {
   return metricValue(row, metric);
@@ -53,7 +70,8 @@ function pct(current: number, previous: number) {
 
 export function CommerceDashboard({ mode }: { mode: Mode }) {
   const [options, setOptions] = useState<FilterOptions & { brands?: string[]; categories?: string[] } | null>(null);
-  const [catalog, setCatalog] = useState<{ brands: { name: string }[]; categories: { name: string }[]; skus: { sku: string; name: string }[] }>({ brands: [], categories: [], skus: [] });
+  const [catalog, setCatalog] = useState<{ skus: { sku: string; name: string }[] }>({ skus: [] });
+  const [catalogReady, setCatalogReady] = useState(mode !== "produk");
   const [preset, setPreset] = useState<Preset>("month");
   const initial = currentMonthRange();
   const [from, setFrom] = useState(initial.from);
@@ -65,9 +83,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
   const [store, setStore] = useState("");
   const [channel, setChannel] = useState("");
   const [status, setStatus] = useState("");
-  const [sku, setSku] = useState("");
-  const [brand, setBrand] = useState("");
-  const [category, setCategory] = useState("");
+  const [skus, setSkus] = useState<string[]>([]);
   const [geo, setGeo] = useState<"provinces" | "cities">("provinces");
   const [report, setReport] = useState<DashboardReport | null>(null);
   const [previous, setPrevious] = useState<DashboardReport | null>(null);
@@ -94,13 +110,10 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
       body: JSON.stringify({ query: { ...currentMonthRange(), granularity: "day" }, includeOptions: true }),
     }).then((result) => setOptions(result.options)).catch((err: Error) => setError(err.message)).finally(() => setOptionsReady(true));
     if (mode === "produk") {
-      Promise.all([
-        api<{ id: string; name: string }[]>("/api/catalog/merek"),
-        api<{ id: string; name: string }[]>("/api/catalog/kategori"),
-        api<{ rows: { sku: string; name: string }[] }>("/api/products?dataStatus=active"),
-      ]).then(([brands, categories, products]) => {
-        setCatalog({ brands, categories, skus: products.rows ?? [] });
-      }).catch(() => undefined);
+      api<{ rows: { sku: string; name: string }[] }>("/api/products?dataStatus=active")
+        .then((products) => setCatalog({ skus: products.rows ?? [] }))
+        .catch(() => undefined)
+        .finally(() => setCatalogReady(true));
     }
   }, [mode]);
 
@@ -114,11 +127,12 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
     cities: [],
     statuses: status ? [status] : [],
     couriers: [],
-    skus: sku ? [sku] : [],
-    brands: brand ? [brand] : [],
-    categories: category ? [category] : [],
+    skus: mode === "produk" ? skus : [],
+    brands: [],
+    categories: [],
     includeReturns,
-  }), [from, to, channel, store, status, sku, brand, category, includeReturns]);
+    scope: mode,
+  }), [from, to, channel, store, status, skus, includeReturns, mode]);
 
   useEffect(() => {
     const compareWindow = previousEqualWindow(from, to);
@@ -180,9 +194,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
     setStore("");
     setChannel("");
     setStatus("");
-    setSku("");
-    setBrand("");
-    setCategory("");
+    setSkus([]);
   }
 
   const A = report?.kpis;
@@ -210,73 +222,44 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
     });
   }
 
-  function toProfit(row: GroupRow, key = row.key): ProfitRow {
-    return {
-      key,
-      orders: row.orders,
-      qty: row.qty,
-      net: row.net ?? 0,
-      gross: row.gross ?? 0,
-      hpp: row.hpp,
-      fee: row.fee,
-      marketing: row.marketing,
-      miss: row.miss,
-      mpNet: row.mpNet,
-      mpCovered: row.mpCovered,
-      returnQty: row.returnQty,
-      returnNet: row.returnNet,
-    };
-  }
-
-  const channelProfitRows = (report?.channels ?? []).map((row) => ({
-    ...toProfit(row),
-    profit: row.profit ?? productProfit(row.net ?? 0, row.hpp ?? 0, row.fee ?? 0),
-  }));
-  const channelsBySku = new Map<string, ProfitRow[]>();
-  for (const row of report?.productChannels ?? []) {
-    const list = channelsBySku.get(row.sku) ?? [];
-    list.push({ key: row.channel, orders: row.orders, qty: row.qty, net: row.net, hpp: row.hpp, fee: row.fee, miss: row.miss });
-    channelsBySku.set(row.sku, list);
-  }
-  const productRows: ProfitRow[] = (report?.products ?? []).map((row) => {
-    const net = row.net ?? 0;
-    const hpp = row.hpp ?? 0;
-    const qty = row.qty || 0;
-    return {
-      ...toProfit(row, row.sku),
-      key: row.name ? `${row.sku} · ${row.name}` : row.sku,
-      sku: row.sku,
-      promo: Math.abs(net) < 1 && hpp > 0,
-      anomaly: qty > 0 && net > 0 && hpp / qty > net / qty,
-      children: channelsBySku.get(row.sku),
-    };
-  });
-  const previousProducts = (previous?.products ?? []).map((row) => toProfit(row, row.name ? `${row.sku} · ${row.name}` : row.sku));
-  const losingProducts = productRows.map((row) => asReady({ ...row, key: row.key })).filter((row) => row.profit < 0).sort((a, b) => a.profit - b.profit);
-  const netRank = [...productRows].sort((a, b) => b.net - a.net);
-  const netSum = netRank.reduce((sum, row) => sum + row.net, 0);
-  const topShare = (count: number) => netSum ? netRank.slice(0, count).reduce((sum, row) => sum + row.net, 0) / netSum : 0;
-  const thinProducts = productRows.map((row) => asReady(row)).filter((row) => row.profit >= 0 && row.margin != null && row.margin < 0.1 && row.net > 0).sort((a, b) => (a.margin ?? 0) - (b.margin ?? 0));
   const metricHint = `urut ${METRIC_LABEL[metric]} · profit = revenue − HPP − biaya platform, tanpa marketing`;
+  const productScope = mode === "produk" && skus.length ? `${numId(skus.length)} produk terpilih` : "semua produk";
   const ordersReady = report?.topOrders != null && report?.worstOrders != null;
   const trendColor = metric === "profit" ? "#16a34a" : metric === "gross" ? "#4f46e5" : "#0284c7";
+  const productChoices = useMemo(() => {
+    const map = new Map<string, string>();
+    const remember = (sku: string, name?: string) => {
+      const id = sku.trim();
+      if (!id) return;
+      const label = (name ?? "").trim();
+      const current = map.get(id);
+      if (current == null) map.set(id, label);
+      else if (!current && label && label !== id) map.set(id, label);
+    };
+    for (const item of catalog.skus) remember(item.sku, item.name);
+    for (const row of report?.products ?? []) remember(row.sku || row.key, row.name);
+    for (const sku of options?.skus ?? []) remember(sku);
+    return [...map.entries()]
+      .map(([sku, name]) => ({ sku, name }))
+      .sort((a, b) => a.sku.localeCompare(b.sku, "id") || a.name.localeCompare(b.name, "id"));
+  }, [catalog.skus, options?.skus, report?.products]);
 
-  function dimItems(
-    rows: { key: string; orders: number; qty?: number; gross?: number; net?: number; profit?: number; hpp?: number; fee?: number; miss?: boolean; sku?: string; name?: string; mpNet?: number; mpCovered?: number }[],
-    kind: "store" | "channel" | "province" | "city" | "sku" | "brand",
-  ): RankItem[] {
+  function dimHref(kind: DimKind, key: string): string | undefined {
+    if (!key) return undefined;
+    if (kind === "store") return orderHref({ store: key });
+    if (kind === "channel") return orderHref({ channel: key });
+    if (kind === "province") return orderHref({ province: key });
+    if (kind === "city") return orderHref({ city: key });
+    if (kind === "sku") return orderHref({ skus: key });
+    return orderHref({ brand: key });
+  }
+
+  function dimItems(rows: DimRow[], kind: DimKind): RankItem[] {
     return rankByMetric(rows, metric, "best", DASHBOARD_LIST_PRELOAD).map((row) => {
       const key = kind === "sku" ? (row.sku || row.key) : row.key;
-      const href = !key ? undefined
-        : kind === "store" ? orderHref({ store: key })
-          : kind === "channel" ? orderHref({ channel: key })
-            : kind === "province" ? orderHref({ province: key })
-              : kind === "city" ? orderHref({ city: key })
-                : kind === "sku" ? orderHref({ skus: key })
-                  : orderHref({ brand: key });
       return {
         key: `${kind}:${key || "kosong"}`,
-        href,
+        href: dimHref(kind, key),
         title: kind === "sku" ? (row.name || key || "—") : (key || "—"),
         meta: kind === "sku" && row.name ? `${key} · ${numId(row.orders)} pesanan` : `${numId(row.orders)} pesanan · ${numId(row.qty ?? 0)} pcs`,
         value: metricValue(row, metric),
@@ -285,6 +268,31 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
         warn: rowNotes(row, kind),
       };
     });
+  }
+
+  function contributionChart(rows: DimRow[], kind: DimKind, othersHref: string): ReactNode {
+    const input: ShareInput[] = rows.map((row) => {
+      const key = kind === "sku" ? (row.sku || row.key) : row.key;
+      return {
+        key: key || "kosong",
+        label: kind === "sku" ? (row.name || key || "—") : (key || "—"),
+        value: metricValue(row, metric),
+        href: dimHref(kind, key),
+      };
+    });
+    const chart = shareSlices(input, { othersHref });
+    if (!chart.slices.length) return null;
+    let colorIndex = 0;
+    const slices = chart.slices.map((slice) => ({
+      ...slice,
+      color: slice.others ? OTHERS_COLOR : CHART_PAL[colorIndex++ % CHART_PAL.length],
+    }));
+    return (
+      <div className="share-chart">
+        <ShareDonut slices={slices} centerLabel={METRIC_LABEL[metric]} />
+        {chart.omittedNegative ? <div className="mut small">Irisan memakai nilai positif. {numId(chart.omittedNegative)} baris negatif tetap ada di daftar.</div> : null}
+      </div>
+    );
   }
 
   function orderItems(rows: DashboardOrderRow[] | undefined, direction: "best" | "worst"): RankItem[] {
@@ -302,6 +310,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
   }
 
   const geoRows = (geo === "provinces" ? report?.provinces : report?.cities) ?? [];
+  const geoKind: DimKind = geo === "provinces" ? "province" : "city";
   const marketingRows: RankItem[] = [...(report?.marketingLines ?? [])]
     .sort((a, b) => b.spend - a.spend)
     .slice(0, DASHBOARD_LIST_PRELOAD)
@@ -321,6 +330,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
     profit: row.profit,
     warn: row.miss ? "HPP belum lengkap" : undefined,
   }));
+  const allHref = orderHref({});
 
   return (
     <div>
@@ -328,21 +338,21 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
       <div className="pagehead">
         <div className="desc">
           <b>Profit</b> = Revenue − HPP − Biaya platform. Marketing tidak dipotong. <b>Kontribusi sebelum HPP</b> = Revenue − Biaya platform. Batal tidak dihitung. Retur tampil terpisah dan {includeReturns ? "sedang ikut di angka" : "tidak masuk angka utama"}.
+          {mode === "produk" ? " Angka produk dihitung dari baris penjualan per SKU, sesudah paket dipecah." : ""}
         </div>
         <div className="actions">
           <ActionButton className="btn" onClick={() => downloadExport(mode === "toko" ? "dashboard-toko.xlsx" : "dashboard-produk.xlsx", { target: "dashboard", format: "xlsx", query, mode }).then(() => reportedOk("Ekspor selesai.")).catch((err: Error) => setError(reported(err, "Ekspor gagal.")))}>Export</ActionButton>
         </div>
       </div>
       <div className="filterbar">
-        {mode === "toko" ? (
-          <div className="f"><label>Toko</label>
-            <select value={store} onChange={(event) => setStore(event.target.value)}><option value="">Semua toko</option>{(options?.stores ?? []).map((item) => <option key={item}>{item}</option>)}</select>
-          </div>
-        ) : (
+        {mode === "produk" ? (
           <div className="f"><label>Produk</label>
-            <select value={sku} onChange={(event) => setSku(event.target.value)}><option value="">Semua produk</option>{catalog.skus.slice(0, 400).map((item) => <option key={item.sku} value={item.sku}>{item.sku} · {item.name}</option>)}</select>
+            <ProductPicker choices={productChoices} selected={skus} loading={!catalogReady} onChange={(next) => setSkus(normalizeProductSkus(next))} />
           </div>
-        )}
+        ) : null}
+        <div className="f"><label>Toko</label>
+          <select value={store} onChange={(event) => setStore(event.target.value)}><option value="">Semua toko</option>{(options?.stores ?? []).map((item) => <option key={item}>{item}</option>)}</select>
+        </div>
         <div className="f"><label>Periode</label>
           <select value={preset} onChange={(event) => applyPreset(event.target.value as Preset)}>
             <option value="month">Bulan berjalan</option>
@@ -375,20 +385,9 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
         <div className="f"><label>&nbsp;</label>
           <button className={`tog ${includeReturns ? "on" : ""}`} onClick={() => setIncludeReturns((value) => !value)}><i /><b>Sertakan retur</b></button>
         </div>
-        {mode === "toko" ? (
-          <div className="f"><label>Channel</label>
-            <select value={channel} onChange={(event) => setChannel(event.target.value)}><option value="">Semua channel</option>{(options?.channels ?? []).map((item) => <option key={item}>{item}</option>)}</select>
-          </div>
-        ) : (
-          <>
-            <div className="f"><label>Brand</label>
-              <select value={brand} onChange={(event) => setBrand(event.target.value)}><option value="">Semua brand</option>{catalog.brands.map((item) => <option key={item.name}>{item.name}</option>)}</select>
-            </div>
-            <div className="f"><label>Kategori</label>
-              <select value={category} onChange={(event) => setCategory(event.target.value)}><option value="">Semua kategori</option>{catalog.categories.map((item) => <option key={item.name}>{item.name}</option>)}</select>
-            </div>
-          </>
-        )}
+        <div className="f"><label>Channel</label>
+          <select value={channel} onChange={(event) => setChannel(event.target.value)}><option value="">Semua channel</option>{(options?.channels ?? []).map((item) => <option key={item}>{item}</option>)}</select>
+        </div>
         <div className="f"><label>&nbsp;</label>
           <button className={`tog ${compare ? "on" : ""}`} onClick={() => setCompare((value) => !value)}><i /><b>Bandingkan periode</b></button>
         </div>
@@ -414,9 +413,9 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
             <div className="warnbox mt"><b>{A.missingSkus} SKU belum punya HPP</b> di periode ini — dihitung <b>Rp0</b>, sehingga Profit terlihat lebih besar dari seharusnya.{A.missingSkuSample?.length ? ` Contoh: ${A.missingSkuSample.join(", ")}.` : ""} <a href="/produk/hpp">Lengkapi di Master Data › HPP</a></div>
           ) : null}
           <CompletenessBanner mpNet={A.mpNet} mpCovered={A.mpCovered} marketingThrough={report?.marketingThrough} periodTo={to} returnsOrders={A.returnsOrders} returnsNet={A.returnsNet} includeReturns={includeReturns} />
-          <div className="formula"><b>Profit</b> = Revenue <b>{rp(A.net)}</b> − HPP <b>{rp(A.hpp)}</b> − Biaya platform <b>{rp(A.fee)}</b> = <b className={signedClass(headline)}>{rp(headline)}</b>. Kontribusi sebelum HPP = <b>{rp(contribution)}</b>. Marketing <b>{rp(mode === "toko" ? A.marketing : 0)}</b> tidak masuk profit.</div>
+          <div className="formula"><b>Profit</b> = Revenue <b>{rp(A.net)}</b> − HPP <b>{rp(A.hpp)}</b> − Biaya platform <b>{rp(A.fee)}</b> = <b className={headline > 0 ? "up" : headline < 0 ? "dn" : undefined}>{rp(headline)}</b>. Kontribusi sebelum HPP = <b>{rp(contribution)}</b>. Marketing <b>{rp(mode === "toko" ? A.marketing : 0)}</b> tidak masuk profit.</div>
           <div className="card mt">
-            <h3>{mode === "toko" ? TOKO_SECTIONS[0] : "Tren Penjualan"} <small>{METRIC_LABEL[metric]} per hari</small></h3>
+            <h3>{mode === "toko" ? TOKO_SECTIONS[0] : PRODUK_SECTIONS[0]} <small>{METRIC_LABEL[metric]} per hari{mode === "produk" ? ` · ${productScope}` : ""}</small></h3>
             <BarChart
               labels={(report?.trend ?? []).map((row) => dayShort(row.bucket))}
               series={[
@@ -428,17 +427,18 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
           {mode === "toko" ? (
             <>
               {TOKO_SECTIONS.slice(1).map((title) => {
-                if (title === "Top 10 toko") return <ScrollRank key={title} title={title} hint={metricHint} moreHref={orderHref({})} loading={loading} empty="Tidak ada toko pada periode ini." rows={dimItems(report?.stores ?? [], "store")} />;
-                if (title === "Top 10 channel") return <ScrollRank key={title} title={title} hint={metricHint} moreHref={orderHref({})} loading={loading} empty="Tidak ada channel pada periode ini." rows={dimItems(report?.channels ?? [], "channel")} />;
+                if (title === "Top 10 toko") return <ScrollRank key={title} title={title} hint={metricHint} moreHref={allHref} loading={loading} empty="Tidak ada toko pada periode ini." rows={dimItems(report?.stores ?? [], "store")} chart={contributionChart(report?.stores ?? [], "store", allHref)} />;
+                if (title === "Top 10 channel") return <ScrollRank key={title} title={title} hint={metricHint} moreHref={allHref} loading={loading} empty="Tidak ada channel pada periode ini." rows={dimItems(report?.channels ?? [], "channel")} chart={contributionChart(report?.channels ?? [], "channel", allHref)} />;
                 if (title === "Top 10 Provinsi/Kota") return (
                   <ScrollRank
                     key={title}
                     title={title}
                     hint={metricHint}
-                    moreHref={orderHref({})}
+                    moreHref={allHref}
                     loading={loading}
                     empty="Tidak ada wilayah pada periode ini."
-                    rows={dimItems(geoRows, geo === "provinces" ? "province" : "city")}
+                    rows={dimItems(geoRows, geoKind)}
+                    chart={contributionChart(geoRows, geoKind, allHref)}
                     toolbar={(
                       <div className="seg sm">
                         <button className={geo === "provinces" ? "on" : ""} onClick={() => setGeo("provinces")}>Provinsi</button>
@@ -447,8 +447,8 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
                     )}
                   />
                 );
-                if (title === "Top 10 Produk") return <ScrollRank key={title} title={title} hint={metricHint} moreHref={orderHref({})} loading={loading} empty="Tidak ada produk pada periode ini." rows={dimItems(report?.products ?? [], "sku")} />;
-                if (title === "Top 10 Brand") return <ScrollRank key={title} title={title} hint={metricHint} moreHref={orderHref({})} loading={loading} empty="Tidak ada brand pada periode ini." rows={dimItems((report?.brands ?? []).filter((row) => row.key), "brand")} />;
+                if (title === "Top 10 Produk") return <ScrollRank key={title} title={title} hint={metricHint} moreHref={allHref} loading={loading} empty="Tidak ada produk pada periode ini." rows={dimItems(report?.products ?? [], "sku")} />;
+                if (title === "Top 10 Brand") return <ScrollRank key={title} title={title} hint={metricHint} moreHref={allHref} loading={loading} empty="Tidak ada brand pada periode ini." rows={dimItems((report?.brands ?? []).filter((row) => row.key), "brand")} chart={contributionChart((report?.brands ?? []).filter((row) => row.key), "brand", allHref)} />;
                 if (title === "Top 10 Pesanan Terbaik") return <ScrollRank key={title} title={title} hint={ordersReady ? `${metricHint} · terbaik di atas` : "Menunggu migrasi 0020"} moreHref={orderHref({ sort: metricSortParam(metric, "best") })} loading={loading} empty={ordersReady ? "Tidak ada pesanan pada periode ini." : "Daftar pesanan belum tersedia."} rows={orderItems(report?.topOrders?.[metric], "best")} />;
                 if (title === "Top 10 Pesanan Terburuk") return <ScrollRank key={title} title={title} hint={ordersReady ? `paling rendah menurut ${METRIC_LABEL[metric]} · profit tanpa marketing` : "Menunggu migrasi 0020"} moreHref={orderHref({ sort: metricSortParam(metric, "worst") })} loading={loading} empty={ordersReady ? "Tidak ada pesanan pada periode ini." : "Daftar pesanan belum tersedia."} rows={orderItems(report?.worstOrders?.[metric], "worst")} />;
                 if (title === "Top 10 Marketing Spending") return <ScrollRank key={title} title={title} hint="pengeluaran iklan terbesar pada periode ini" moreHref={marketingHref({ from: linked?.from ?? from, to: linked?.to ?? to, store: (linked?.store ?? store) || undefined })} moreLabel="Buka marketing" loading={loading} empty="Tidak ada marketing pada periode ini." rows={marketingRows} />;
@@ -468,26 +468,24 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
             </>
           ) : (
             <>
-              <ProductLossList title="Produk rugi" hint="profit = revenue − HPP − biaya platform, paling negatif di atas · klik membuka pesanan SKU itu" rows={losingProducts} loading={loading} href={(row) => orderHref({ skus: row.sku || row.key, sort: "profit" })} empty="Tidak ada produk dengan profit di bawah nol." />
-              <ProductLossList title="Margin tipis (<10%)" hint="masih untung, margin di bawah 10%" rows={thinProducts} loading={loading} href={(row) => orderHref({ skus: row.sku || row.key, sort: "profit" })} empty="Tidak ada produk dengan margin di bawah 10%." />
-              <TopProfit rows={report?.topProfit ?? []} loading={loading} />
-              <div className="note mt">10 SKU teratas {(topShare(10) * 100).toFixed(1).replace(".", ",")}% revenue. 20 SKU teratas {(topShare(20) * 100).toFixed(1).replace(".", ",")}% revenue. {losingProducts.length} SKU rugi, total {rp(losingProducts.reduce((sum, row) => sum + row.profit, 0))}.</div>
-              <WaterfallTable title="Penjualan per Produk" rows={productRows} compareRows={compare ? previousProducts : undefined} loading={loading} withMarketing={false} showUnits showReturns />
-              <WaterfallTable title="Penjualan per Kategori" rows={(report?.categories ?? []).map((row) => toProfit(row))} compareRows={compare ? (previous?.categories ?? []).map((row) => toProfit(row)) : undefined} loading={loading} withMarketing={false} />
-              <WaterfallTable title="Penjualan per Brand" rows={(report?.brands ?? []).map((row) => toProfit(row))} compareRows={compare ? (previous?.brands ?? []).map((row) => toProfit(row)) : undefined} loading={loading} withMarketing={false} />
-              <div className="tablecard mt">
-                <div className="th3"><b>Penjualan per Provinsi / Kota</b>
-                  <div className="seg sm" style={{ marginLeft: "auto" }}>
+              <ScrollRank title={PRODUK_SECTIONS[1]} hint={`${metricHint} · ${productScope}`} moreHref={allHref} loading={loading} empty="Tidak ada produk pada periode ini." rows={dimItems(report?.products ?? [], "sku")} chart={contributionChart(report?.products ?? [], "sku", allHref)} />
+              <ScrollRank
+                title={PRODUK_SECTIONS[2]}
+                hint={`${metricHint} · ${productScope}`}
+                moreHref={allHref}
+                loading={loading}
+                empty="Tidak ada wilayah pada periode ini."
+                rows={dimItems(geoRows, geoKind)}
+                chart={contributionChart(geoRows, geoKind, allHref)}
+                toolbar={(
+                  <div className="seg sm">
                     <button className={geo === "provinces" ? "on" : ""} onClick={() => setGeo("provinces")}>Provinsi</button>
                     <button className={geo === "cities" ? "on" : ""} onClick={() => setGeo("cities")}>Kota</button>
                   </div>
-                </div>
-                <PerBody rows={geoRows} compareRows={geo === "provinces" ? previous?.provinces : previous?.cities} metric={metric} compare={compare} defaultSize={10} tableKey={geo} col={geo === "provinces" ? "Provinsi" : "Kota"} />
-              </div>
-              <div className="grid g2 mt">
-                <Best title="Best Seller Toko" rows={report?.stores ?? []} metric={metric} />
-                <Best title="Best Seller Channel" rows={channelProfitRows.map((row) => ({ key: row.key, gross: row.gross ?? 0, net: row.net, qty: row.qty, orders: row.orders, hpp: row.hpp, fee: row.fee, marketing: row.marketing, profit: row.profit ?? 0 }))} metric={metric} />
-              </div>
+                )}
+              />
+              <ScrollRank title={PRODUK_SECTIONS[3]} hint={`${metricHint} · ${productScope}`} moreHref={allHref} loading={loading} empty="Tidak ada toko pada periode ini." rows={dimItems(report?.stores ?? [], "store")} chart={contributionChart(report?.stores ?? [], "store", allHref)} />
+              <ScrollRank title={PRODUK_SECTIONS[4]} hint={`${metricHint} · ${productScope}`} moreHref={allHref} loading={loading} empty="Tidak ada channel pada periode ini." rows={dimItems(report?.channels ?? [], "channel")} chart={contributionChart(report?.channels ?? [], "channel", allHref)} />
             </>
           )}
           <div className="note mt">
@@ -495,10 +493,11 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
             <ul>
               <li><b>Profit</b> = Revenue − HPP − Biaya platform. Marketing tidak dipotong, di toko maupun di produk. <b>Kontribusi sebelum HPP</b> = Revenue − Biaya platform. HPP yang belum ada dihitung 0 dan ditandai HPP belum lengkap.</li>
               <li><b>Penjualan Kotor</b> = jumlah sub total. <b>Revenue</b> = jumlah line revenue setelah diskon baris. Angka hijau berarti profit positif, angka merah berarti profit negatif.</li>
+              <li><b>Produk</b> dihitung dari baris penjualan per SKU. Paket yang sudah dipecah ikut sebagai SKU komponen, sama dengan Profit Produk. Filter produk kosong berarti semua SKU.</li>
               <li><b>Biaya platform</b> dari impor pembayaran. PPh dicatat tetapi tidak mengurangi profit. Biaya iklan GMV Max dan Voucher GMV Max dicatat tetapi tidak dipotong di sini.</li>
-              <li><b>Marketing</b> tampil sendiri. TikTok Ads dibagi ke TikTok dan Tokopedia menurut revenue toko itu. Shopee Ads, CPAS, dan Meta Ads masuk ke Shopee. Filter channel hanya memotong iklan channel itu.</li>
+              <li><b>Marketing</b> tampil sendiri di Dashboard Toko. TikTok Ads dibagi ke TikTok dan Tokopedia menurut revenue toko itu. Shopee Ads, CPAS, dan Meta Ads masuk ke Shopee. Filter channel hanya memotong iklan channel itu.</li>
               <li>Pesanan <b>batal</b> tidak dihitung. <b>Retur</b> tetap ada di data dan ditampilkan sebagai angka info. Angka utama mengikutkannya hanya bila Sertakan retur nyala. Pesanan Dihapus tidak dihitung. Pesanan -R (harga 0) ikut sebagai biaya promosi bila revenue-nya nol.</li>
-              <li>Profit bertanda <b>Sementara</b> bila biaya platform belum menutup 100% revenue marketplace.</li>
+              <li>Profit bertanda <b>Sementara</b> bila biaya platform belum menutup 100% revenue marketplace. Irisan diagram memakai nilai positif; baris negatif tetap di daftar.</li>
             </ul>
           </div>
         </>
@@ -507,29 +506,69 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
   );
 }
 
-function TopProfit({ rows, loading }: { rows: NonNullable<DashboardReport["topProfit"]>; loading: boolean }) {
-  const top = rows.slice(0, 10);
+function ProductPicker({
+  choices,
+  selected,
+  loading,
+  onChange,
+}: {
+  choices: { sku: string; name: string }[];
+  selected: string[];
+  loading: boolean;
+  onChange: (skus: string[]) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState("");
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    function onDoc(event: MouseEvent) {
+      if (!box.current?.contains(event.target as Node)) setOpen(false);
+    }
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") setOpen(false);
+    }
+    document.addEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+  const needle = q.trim().toLowerCase();
+  const shown = choices.filter((item) => !needle || item.sku.toLowerCase().includes(needle) || item.name.toLowerCase().includes(needle)).slice(0, 80);
+  const picked = new Set(selected);
+  const label = loading ? "Memuat produk…" : selected.length === 0 ? "Semua produk" : selected.length === 1 ? (choices.find((item) => item.sku === selected[0])?.name || selected[0]) : `${numId(selected.length)} produk`;
+  function toggle(sku: string) {
+    onChange(picked.has(sku) ? selected.filter((item) => item !== sku) : [...selected, sku]);
+  }
   return (
-    <div className="tablecard mt">
-      <div className="th3"><b>Top 10 produk menurut profit</b> <small className="mut">revenue bersih − HPP − biaya SKU</small></div>
-      <TableShell loading={loading}>
-        <div className="tscroll">
-          <table className="small cards">
-            <thead><tr><th>SKU</th><th className="n">Qty</th><th className="n">Revenue bersih</th><th className="n">Profit</th></tr></thead>
-            <tbody>
-              {top.map((row) => (
-                <tr key={row.sku}>
-                  <td data-label="SKU">{row.sku}<div className="mut">{row.name}</div>{row.miss ? <div className="pill p-warn">HPP belum lengkap</div> : null}</td>
-                  <td data-label="Qty" className="n">{numId(row.qty)}</td>
-                  <td data-label="Revenue" className="n">{rp(row.net)}</td>
-                  <td data-label="Profit" className={`n ${signedClass(row.profit ?? 0)}`}>{rp(row.profit ?? 0)}</td>
-                </tr>
-              ))}
-              {!top.length ? <tr><td colSpan={4} className="mut">Tidak ada data</td></tr> : null}
-            </tbody>
-          </table>
+    <div className="sku-pick" ref={box}>
+      <button type="button" className="btn sku-btn" aria-expanded={open} onClick={() => setOpen((value) => !value)}>{label}</button>
+      {selected.length ? (
+        <div className="sku-chips">
+          {selected.slice(0, 4).map((sku) => (
+            <button type="button" key={sku} className="sku-chip" onClick={() => toggle(sku)} aria-label={`Hapus ${sku}`}>{sku} ×</button>
+          ))}
+          {selected.length > 4 ? <span className="mut small">+{numId(selected.length - 4)}</span> : null}
         </div>
-      </TableShell>
+      ) : null}
+      {open ? (
+        <div className="sku-panel">
+          <input type="text" value={q} placeholder="Cari SKU atau nama" aria-label="Cari produk" onChange={(event) => setQ(event.target.value)} autoFocus />
+          <div className="sku-list" role="group" aria-label="Pilih produk">
+            {shown.map((item) => (
+              <label key={item.sku}>
+                <input type="checkbox" checked={picked.has(item.sku)} onChange={() => toggle(item.sku)} />
+                <span><b>{item.sku}</b>{item.name ? <span className="mut"> · {item.name}</span> : null}</span>
+              </label>
+            ))}
+            {!shown.length ? <div className="mut small">{loading ? "Memuat…" : "Tidak ada produk yang cocok."}</div> : null}
+          </div>
+          {choices.length > shown.length ? <div className="mut small">Menampilkan {numId(shown.length)} dari {numId(needle ? choices.filter((item) => item.sku.toLowerCase().includes(needle) || item.name.toLowerCase().includes(needle)).length : choices.length)}. Persempit pencarian.</div> : null}
+          {selected.length ? <button type="button" className="btn ghost sm" onClick={() => onChange([])}>Semua produk</button> : null}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -547,62 +586,6 @@ function Kpi({ label, value, hint, current, prior, compare, invert, money = true
       <div className="v" style={tone ? { color: tone === "bad" ? "var(--bad)" : "var(--ok)" } : undefined}>{value}</div>
       <div className="s">{hint}</div>
       {compare ? <div className="s cmpv">{delta == null ? "—" : <span className={good ? "up" : "dn"}>{delta >= 0 ? "▲" : "▼"} {Math.abs(delta).toFixed(1).replace(".", ",")}%</span>} {prior != null ? <span className="mut">vs {money ? rpCompact(prior) : numId(prior)}</span> : null}</div> : null}
-    </div>
-  );
-}
-
-function PerBody({ rows, compareRows, metric, compare, col, tableKey, defaultSize = 25, showMarketing = false }: { rows: { key: string; gross?: number; net?: number; qty: number; orders: number; profit?: number; marketing?: number; miss?: boolean }[]; compareRows?: { key: string; gross?: number; net?: number; qty: number; orders: number; profit?: number; marketing?: number; miss?: boolean }[]; metric: Metric; compare: boolean; col: string; tableKey: string; defaultSize?: number; showMarketing?: boolean }) {
-  const sorted = [...rows].sort((a, b) => metricValue(b, metric) - metricValue(a, metric));
-  const page = useClientPage(sorted, `dash-${tableKey}-${metric}`, defaultSize);
-  const shown = page.shown;
-  const total = sorted.reduce((sum, row) => sum + Math.max(0, metricValue(row, metric)), 0) || 1;
-  const prior = new Map((compareRows ?? []).map((row) => [row.key, row]));
-  return (
-    <>
-    <div className="tscroll"><table>
-      <thead><tr><th>{col}</th><th className="n">Pesanan</th><th className="n">Qty</th><th className={metric === "gross" ? "n hl" : "n"}>Penjualan Kotor</th><th className={metric === "net" ? "n hl" : "n"}>Revenue Bersih</th>{showMarketing ? <th className="n">Marketing</th> : null}<th className={metric === "profit" ? "n hl" : "n"}>Profit</th><th className="n">Porsi</th>{compare ? <th className="n">vs periode</th> : null}</tr></thead>
-      <tbody>
-        {shown.map((row) => {
-          const share = Math.max(0, metricValue(row, metric)) / total * 100;
-          const before = prior.get(row.key);
-          const delta = pct(metricValue(row, metric), metricValue(before, metric));
-          return (
-            <tr key={row.key || "kosong"}>
-              <td>{row.key || "—"}{row.miss ? <div className="pill p-warn">HPP belum lengkap</div> : null}</td>
-              <td className="n">{numId(row.orders)}</td>
-              <td className="n">{numId(row.qty)}</td>
-              <td className="n">{rp(row.gross)}</td>
-              <td className="n">{rp(row.net)}</td>
-              {showMarketing ? <td className="n">{rp(row.marketing ?? 0)}</td> : null}
-              <td className={`n ${signedClass(row.profit ?? 0)}`}>{rp(row.profit ?? 0)}</td>
-              <td className="n">{share.toFixed(1).replace(".", ",")}%</td>
-              {compare ? <td className="n">{delta == null ? "—" : `${delta >= 0 ? "▲" : "▼"} ${Math.abs(delta).toFixed(1).replace(".", ",")}%`}</td> : null}
-            </tr>
-          );
-        })}
-        {!shown.length ? <tr><td colSpan={8 + (showMarketing ? 1 : 0)} className="mut">Tidak ada data</td></tr> : null}
-      </tbody>
-    </table></div>
-    <Pager page={page.page} pageSize={page.pageSize} total={page.total} shown={shown.length} onPage={page.setPage} onPageSize={page.setPageSize} />
-    </>
-  );
-}
-
-function Best({ title, rows, metric }: { title: string; rows: GroupRow[]; metric: Metric }) {
-  const sorted = [...rows].sort((a, b) => metricValue(b, metric) - metricValue(a, metric));
-  const page = useClientPage(sorted, `best-${title}`, 10);
-  const max = Math.max(1, ...page.shown.map((row) => Math.abs(metricValue(row, metric))));
-  return (
-    <div className="card">
-      <h3>{title} <small>urut {METRIC_LABEL[metric]}</small></h3>
-      <table className="rank">{page.shown.map((row, index) => {
-        const value = metricValue(row, metric);
-        return (
-          <tr key={row.key}><td className="no">{page.page * page.pageSize + index + 1}</td><td><div className="small">{row.key}</div><div className="bar-in"><i className={metric === "profit" ? (value < 0 ? "bad" : "ok") : undefined} style={{ width: `${Math.max(1, Math.abs(value) / max * 100)}%` }} /></div></td><td className="n small"><b className={metric === "profit" ? signedClass(value) : undefined}>{rpCompact(value)}</b>{metric === "profit" ? null : <div className={signedClass(row.profit)}>{rpCompact(row.profit ?? 0)}</div>}<div className="mut">{numId(row.qty)} pcs</div></td></tr>
-        );
-      })}</table>
-      {!page.total ? <div className="mut small">Tidak ada data</div> : null}
-      <Pager page={page.page} pageSize={page.pageSize} total={page.total} shown={page.shown.length} onPage={page.setPage} onPageSize={page.setPageSize} />
     </div>
   );
 }

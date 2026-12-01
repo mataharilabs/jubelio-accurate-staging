@@ -101,6 +101,13 @@ function explain(error: { message?: string; code?: string } | null, action: stri
   throw new AppError(error?.message || `Gagal ${action}.`);
 }
 
+function missingProdukRpc(error: { message?: string; code?: string }): boolean {
+  const code = error.code ?? "";
+  if (code === "PGRST202" || code === "42883") return true;
+  const message = error.message ?? "";
+  return /dashboard_produk/i.test(message) && /does not exist|could not find|schema cache/i.test(message);
+}
+
 async function must<T>(promise: PromiseLike<{ data: T; error: { message?: string; code?: string } | null }>, action: string): Promise<T> {
   const { data, error } = await promise;
   if (error) explain(error, action);
@@ -327,7 +334,7 @@ export class SupabaseStore implements DataStore {
   }
 
   async dashboard(query: DashboardQuery): Promise<DashboardReport> {
-    const data = await must(this.sb.rpc("dashboard_report", {
+    const payload = {
       p: {
         from: query.from,
         to: query.to,
@@ -343,7 +350,20 @@ export class SupabaseStore implements DataStore {
         categories: query.categories ?? [],
         includeReturns: Boolean(query.includeReturns),
       },
-    }), "menghitung dasbor");
+    };
+    let data: DashboardReport;
+    if (query.scope === "produk") {
+      const attempt = await this.sb.rpc("dashboard_produk", payload);
+      if (attempt.error && missingProdukRpc(attempt.error)) {
+        data = await must(this.sb.rpc("dashboard_report", payload), "menghitung dasbor");
+      } else if (attempt.error) {
+        explain(attempt.error, "menghitung dasbor produk");
+      } else {
+        data = attempt.data as DashboardReport;
+      }
+    } else {
+      data = await must(this.sb.rpc("dashboard_report", payload), "menghitung dasbor");
+    }
     const raw = data as DashboardReport;
     const net = Number(raw.kpis?.net ?? 0);
     const report: DashboardReport = {
@@ -467,6 +487,8 @@ export class SupabaseStore implements DataStore {
         miss: Boolean(row.miss),
       })),
     };
+    // Produk stays on Profit Produk. Marketing is not folded into those rows.
+    if (query.scope === "produk") return report;
     return attachMarketing(report, query);
   }
 
