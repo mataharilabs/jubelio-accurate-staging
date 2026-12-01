@@ -89,6 +89,61 @@ describe("detailChunk product cleanup", () => {
     expect(ensuredAt).toBeLessThan(cleanedAt);
   });
 
+  it("creates missing bundle weights before import and still imports when that step fails", async () => {
+    const bundleOrder = {
+      ...detailOrder,
+      items: [{
+        ...detailOrder.items[0],
+        item_id: 424242,
+        is_bundle: true,
+        item_code: "PAKET",
+        description: "Paket",
+      }],
+    };
+    vi.spyOn(JubelioClient.prototype, "get").mockImplementation(async (path: string) => {
+      if (path.startsWith("/sales/orders/")) return bundleOrder;
+      if (path === "/inventory/items/424242") {
+        return {
+          item_code: "PAKET",
+          item_name: "Paket",
+          bundles: [
+            { item_code: "A", qty: 1, sell_price: 100 },
+            { item_code: "B", qty: 1, sell_price: 300 },
+          ],
+        };
+      }
+      throw new Error(`unexpected Jubelio path ${path}`);
+    });
+    const ensureAutoBundles = vi.fn(async () => {
+      throw new Error("migrasi belum ada");
+    });
+    const importRawLines = vi.fn(async () => ({ newVersions: 1, reviews: 0 }));
+    vi.mocked(getStore).mockResolvedValue({
+      getSettings: async () => ({ jubelioLocations: ["Lintas Sby"] }),
+      importRawLines,
+      ensureAutoBundles,
+      listWeights: async () => [],
+      listBundleComponents: async () => [],
+      listChannelMaps: async () => [],
+      listProvinceMaps: async () => [],
+      listCityMaps: async () => [],
+    } as unknown as DataStore);
+    const job = await detailJob();
+    await advancePull(job.id, 40_000);
+    expect(ensureAutoBundles).toHaveBeenCalledWith([
+      {
+        bundleSku: "PAKET",
+        basis: "price",
+        components: [
+          { sku: "A", qty: 1, weightPct: 25 },
+          { sku: "B", qty: 1, weightPct: 75 },
+        ],
+      },
+    ]);
+    expect(importRawLines).toHaveBeenCalled();
+    expect(ensureAutoBundles.mock.invocationCallOrder[0]).toBeLessThan(importRawLines.mock.invocationCallOrder[0]);
+  });
+
   it("does not clean up when the import saved no new version", async () => {
     const importRawLines = vi.fn(async () => ({ newVersions: 0, reviews: 0 }));
     vi.mocked(getStore).mockResolvedValue({

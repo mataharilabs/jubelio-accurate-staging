@@ -14,13 +14,15 @@ export async function GET() {
   try {
     await requireSession();
     const store = await getStore();
-    const [channels, provinces, cities, weights, reviews] = await Promise.all([
+    const [channels, provinces, cities, weights, reviews, components] = await Promise.all([
       store.listChannelMaps(),
       store.listProvinceMaps(),
       store.listCityMaps(),
       store.listWeights(),
       store.listReviews(),
+      store.listBundleComponents().catch(() => []),
     ]);
+    const autoBundles = new Set(components.filter((row) => row.needsReview).map((row) => row.bundleSku)).size;
     let hpp = 0;
     try {
       const products = await listProducts();
@@ -43,7 +45,7 @@ export async function GET() {
     return NextResponse.json({
       channel: channels.filter((row) => isMappingPending(row)).length,
       geo: countPendingGeo(buildGeoPairs({ provinces, cities, reviews })),
-      bundle: reviews.filter((row) => row.kind === "bobot" && row.status === "open").length + weights.filter((row) => isBundlePending(row)).length,
+      bundle: reviews.filter((row) => row.kind === "bobot" && row.status === "open").length + weights.filter((row) => isBundlePending(row)).length + autoBundles,
       hpp,
       orders,
     });

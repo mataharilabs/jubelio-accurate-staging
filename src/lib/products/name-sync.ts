@@ -5,7 +5,10 @@ import { recordAudit } from "@/lib/access/store";
 import { supabaseConfigured, supabaseServiceKey, supabaseUrl } from "@/lib/env";
 import { AppError } from "@/lib/errors";
 import { JubelioClient } from "@/lib/jubelio/client";
+import { rememberBundle } from "@/lib/jubelio/auto-weights";
+import { bundleRecordFromPayload, itemLooksLikeBundle } from "@/lib/jubelio/bundle-catalog";
 import { classifyLookup, itemIdentityFromDetail, matchItemByCode } from "@/lib/jubelio/item-name";
+import type { BundleRecord } from "@/lib/jubelio/adapter";
 import { applyItemName, listNameTargets, type ItemLookup } from "@/lib/products/service";
 
 const FILE = path.join(process.cwd(), "data", "product-name-runs.json");
@@ -176,11 +179,23 @@ async function saveRun(run: NameRun): Promise<void> {
   if (error) throw new AppError(error.message || "Gagal menyimpan nama produk.");
 }
 
-export function itemLookup(client: JubelioClient, deadline?: number): ItemLookup {
+async function keepBundle(body: unknown, sku: string | null, onBundle?: (record: BundleRecord) => Promise<unknown> | unknown) {
+  const record = bundleRecordFromPayload(body, sku);
+  if (!record || !onBundle) return;
+  try {
+    await onBundle(record);
+  } catch {
+    // Saving a new paket must not fail the name lookup.
+  }
+}
+
+export function itemLookup(client: JubelioClient, deadline?: number, onBundle?: (record: BundleRecord) => Promise<unknown> | unknown): ItemLookup {
   return {
     async byId(itemId) {
       try {
-        return itemIdentityFromDetail(await client.get(`/inventory/items/${itemId}`, undefined, deadline));
+        const body = await client.get(`/inventory/items/${itemId}`, undefined, deadline);
+        await keepBundle(body, null, onBundle);
+        return itemIdentityFromDetail(body);
       } catch {
         return null;
       }
@@ -189,7 +204,17 @@ export function itemLookup(client: JubelioClient, deadline?: number): ItemLookup
       const query = itemSearchQuery(sku);
       if (!query) return null;
       const body = await client.get("/inventory/items/", query, deadline);
-      return matchItemByCode(body, sku);
+      await keepBundle(body, sku, onBundle);
+      const identity = matchItemByCode(body, sku);
+      if (onBundle && identity && !bundleRecordFromPayload(body, sku) && itemLooksLikeBundle(body, sku)) {
+        try {
+          const detail = await client.get(`/inventory/items/${identity.id}`, undefined, deadline);
+          await keepBundle(detail, sku, onBundle);
+        } catch {
+          // The list already identified the item. A missing detail must not fail the name lookup.
+        }
+      }
+      return identity;
     },
   };
 }
@@ -258,7 +283,7 @@ export async function advanceNameSync(budgetMs: number, trigger: "manual" | "cro
   await saveRun(run);
   const deadline = Date.now() + budgetMs;
   const client = new JubelioClient();
-  const lookup = itemLookup(client, deadline);
+  const lookup = itemLookup(client, deadline, (record) => rememberBundle(record));
   try {
     if (!client.configured()) {
       run.status = "failed";

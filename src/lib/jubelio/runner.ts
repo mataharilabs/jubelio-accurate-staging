@@ -2,6 +2,7 @@ import { getStore } from "@/lib/db";
 import { publishNotice } from "@/lib/access/store";
 import { AppError } from "@/lib/errors";
 import { DEFAULT_JUBELIO_LOCATIONS, orderToRawRows, wibDay, wibWindowUtc, type BundleRecord } from "@/lib/jubelio/adapter";
+import { draftsForBundleOrders, stampBundleIdentity } from "@/lib/jubelio/bundle-catalog";
 import { JubelioClient } from "@/lib/jubelio/client";
 import {
   activeRunning,
@@ -192,19 +193,32 @@ async function detailChunk(job: PullJob, client: JubelioClient, deadline: number
       const detail = await client.get<ItemPayload>(`/inventory/items/${id}`, undefined, deadline);
       const record: BundleRecord = {
         item_id: id,
+        item_code: detail.item_code ?? null,
+        item_name: detail.item_name ?? detail.description ?? null,
         bundles: (detail.bundles ?? []).map((item) => ({
           item_id: item.item_id,
           item_code: item.item_code,
           item_name: item.item_name,
           qty: item.qty,
           qty_in_base: item.qty_in_base,
+          sell_price: item.sell_price,
+          price: item.price,
         })),
       };
       fresh.push(record);
       known.set(id, record);
     }
-    await saveBundles(fresh);
+    const stamped = stampBundleIdentity(orders, known);
+    const saving = new Map<number, BundleRecord>();
+    for (const record of [...fresh, ...stamped]) saving.set(record.item_id, record);
+    await saveBundles([...saving.values()]);
     const store = await getStore();
+    try {
+      const drafts = draftsForBundleOrders(orders, known);
+      if (drafts.length) await store.ensureAutoBundles(drafts);
+    } catch {
+      // A missing bobot migration must not fail the order import. The admin can create the rows from the Bobot page.
+    }
     const settings = await store.getSettings();
     const locations = settings.jubelioLocations?.length ? settings.jubelioLocations : DEFAULT_JUBELIO_LOCATIONS;
     const maps = await rapikanMaps(store);
@@ -241,4 +255,9 @@ async function detailChunk(job: PullJob, client: JubelioClient, deadline: number
 }
 
 type ApiOrderSafe = Parameters<typeof orderToRawRows>[0];
-type ItemPayload = { bundles?: BundleRecord["bundles"] };
+type ItemPayload = {
+  item_code?: string | null;
+  item_name?: string | null;
+  description?: string | null;
+  bundles?: Array<BundleRecord["bundles"][number] & { sell_price?: number | string | null; price?: number | string | null }>;
+};

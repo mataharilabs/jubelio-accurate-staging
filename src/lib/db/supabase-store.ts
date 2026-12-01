@@ -2,6 +2,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { CleanLine } from "@/lib/cleanup/rapikan";
 import { sanitizeSettings } from "@/lib/db/defaults";
 import { bucketLabel } from "@/lib/domain/aggregate";
+import { prepareAutoBundles } from "@/lib/domain/bundle-weight";
 import { attachMarketing } from "@/lib/marketing/dashboard";
 import { applyLineEdit, diffVersions, orderRevenue } from "@/lib/domain/orders";
 import { buildReturnVersions, canSoftDeleteOrder, syncFailureForVersion, type SyncAttempt } from "@/lib/domain/phase3";
@@ -82,9 +83,13 @@ function client(): SupabaseClient {
 }
 
 function explainBundle(error: { message?: string; code?: string } | null, action: string): never {
-  const missing = error?.code === "42P01" || error?.code === "PGRST202" || error?.code === "PGRST205" || /bundle_components|ordered_skus|save_bundle_components|does not exist|schema cache/i.test(error?.message ?? "");
+  const text = error?.message ?? "";
+  if (/ensure_auto_bundle_components|weight_source|weight_basis|needs_review/i.test(text)) {
+    throw new AppError("Jalankan supabase/migrations/0023_auto_bundle_weights.sql di SQL Editor.");
+  }
+  const missing = error?.code === "42P01" || error?.code === "PGRST202" || error?.code === "PGRST205" || /bundle_components|ordered_skus|save_bundle_components|does not exist|schema cache/i.test(text);
   if (missing) throw new AppError("Jalankan supabase/migrations/0011_product_names_bundle_weights.sql di SQL Editor.");
-  throw new AppError(error?.message || `Gagal ${action}.`);
+  throw new AppError(text || `Gagal ${action}.`);
 }
 
 function explainCustomers(error: { message?: string; code?: string } | null, action: string): never {
@@ -1216,7 +1221,26 @@ export class SupabaseStore implements DataStore {
       legacyKey: strOrNull(row.legacy_key),
       updatedAt: str(row.updated_at),
       confirmedAt: optionalTime(row, "confirmed_at"),
+      needsReview: Boolean(row.needs_review),
+      weightSource: row.weight_source === "auto" || row.weight_source === "import" ? row.weight_source : "manual",
+      weightBasis: row.weight_basis === "price" || row.weight_basis === "equal" ? row.weight_basis : null,
     }));
+  }
+  async ensureAutoBundles(bundles: { bundleSku: string; basis: "price" | "equal"; components: { sku: string; qty: number; weightPct: number }[] }[]) {
+    const ready = prepareAutoBundles(bundles);
+    if (!ready.length) return [];
+    const { data, error } = await this.sb.rpc("ensure_auto_bundle_components", {
+      p: {
+        bundles: ready.map((bundle) => ({
+          bundleSku: bundle.bundleSku,
+          basis: bundle.basis,
+          components: bundle.components,
+        })),
+      },
+    });
+    if (error) explainBundle(error, "membuat bobot paket baru");
+    const payload = typeof data === "string" ? JSON.parse(data) as { created?: unknown } : (data && typeof data === "object" ? data as { created?: unknown } : {});
+    return Array.isArray(payload.created) ? payload.created.map((sku) => String(sku)).filter(Boolean) : [];
   }
   async saveBundle(bundleSku: string, components: { sku: string; qty: number; weightPct: number }[]) {
     const { error } = await this.sb.rpc("save_bundle_components", { p: { bundleSku: bundleSku.trim(), components } });
