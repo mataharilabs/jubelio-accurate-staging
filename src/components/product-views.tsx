@@ -3,14 +3,13 @@
 import { useEffect, useState } from "react";
 import { ActionButton, reported, reportedOk, Spinner, TableShell } from "@/components/ui/feedback";
 import { Pager, useClientPage } from "@/components/ui/pager";
-import { api, track } from "@/lib/api-client";
+import { api } from "@/lib/api-client";
 import { canMaintainMaster } from "@/lib/auth/permissions";
 import { numId, rp } from "@/lib/format";
 
 type Catalog = { id: string; name: string; active: boolean; code?: string; note?: string; updatedAt?: string | null; updatedBy?: string | null };
 type Product = { sku: string; name: string; categoryId: string | null; categoryName: string | null; brandId: string | null; brandName: string | null; accurateFound: string; hpp: number | null; hppSource: string | null; hppDate: string | null; hppCarried?: boolean; hppUpdatedAt?: string | null; active?: boolean };
 type Rank = { sku?: string; name: string; category?: string; brand?: string; qty: number; net: number; hpp?: number | null; profit?: number | null; carried?: boolean; miss?: boolean };
-type HppRun = { id?: string; status?: string; error?: string | null; okCount?: number; notFoundCount?: number; errorCount?: number; startedAt?: string; months?: string[] };
 type Report = { coverage: { skus: number; withHpp: number; percent: number }; byNet: Rank[]; byQty: Rank[]; byProfit: Rank[]; brandsByNet: Rank[]; brandsByProfit: Rank[]; categoriesByNet: Rank[]; categoriesByProfit: Rank[] };
 
 const RANKS: { key: keyof Report; title: string }[] = [
@@ -32,12 +31,6 @@ function gp(row: Rank): string {
 function hppText(row: Rank): string {
   const note = row.miss ? " · HPP belum lengkap" : row.carried ? " · HPP bulan sebelumnya" : "";
   return `${rp(row.hpp ?? 0)}${note}`;
-}
-
-function productHpp(row: Product): string {
-  if (row.hpp == null) return "HPP belum ada";
-  const source = row.hppSource === "manual" ? "manual" : "Accurate";
-  return `${rp(row.hpp)} · ${source}${row.hppCarried ? " · HPP bulan sebelumnya" : ""}`;
 }
 
 function RankCard({ title, tableKey, rows }: { title: string; tableKey: string; rows: Rank[] }) {
@@ -115,175 +108,7 @@ export function ProductDashboard() {
   );
 }
 
-export function ProductList() {
-  const [rows, setRows] = useState<Product[]>([]);
-  const [categories, setCategories] = useState<Catalog[]>([]);
-  const [brands, setBrands] = useState<Catalog[]>([]);
-  const [q, setQ] = useState("");
-  const [filter, setFilter] = useState("");
-  const [open, setOpen] = useState(false);
-  const [edit, setEdit] = useState<Partial<Product> & { unitCost?: string } | null>(null);
-  const [picked, setPicked] = useState<string[]>([]);
-  const [bulkCategory, setBulkCategory] = useState("");
-  const [bulkBrand, setBulkBrand] = useState("");
-  const [message, setMessage] = useState<string | null>(null);
-  const [run, setRun] = useState<HppRun | null>(null);
-  const [runs, setRuns] = useState<HppRun[]>([]);
-  const [configured, setConfigured] = useState(true);
-  const [month, setMonth] = useState("");
-  const [refreshAll, setRefreshAll] = useState(false);
-  const [dataStatus, setDataStatus] = useState("active");
-  const [brand, setBrand] = useState("");
-  const [category, setCategory] = useState("");
-  const [ordered, setOrdered] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [canAdd, setCanAdd] = useState(false);
-
-  function productParams(nextQ = q, nextFilter = filter, nextMonth = month, nextStatus = dataStatus, nextBrand = brand, nextCategory = category, nextOrdered = ordered) {
-    const params = new URLSearchParams({ q: nextQ });
-    if (nextMonth) params.set("month", nextMonth);
-    if (nextFilter === "noHpp") params.set("noHpp", "1");
-    if (nextFilter === "notInAccurate") params.set("notInAccurate", "1");
-    if (nextFilter === "incomplete") params.set("incomplete", "1");
-    params.set("dataStatus", nextStatus);
-    if (nextBrand) params.set("brand", nextBrand);
-    if (nextCategory) params.set("category", nextCategory);
-    if (nextOrdered) params.set("ordered", nextOrdered);
-    return params;
-  }
-
-  async function load(nextQ = q, nextFilter = filter, nextMonth = month, nextStatus = dataStatus, nextBrand = brand, nextCategory = category, nextOrdered = ordered) {
-    setLoading(true);
-    try {
-    const params = productParams(nextQ, nextFilter, nextMonth, nextStatus, nextBrand, nextCategory, nextOrdered);
-    const [products, categoryRows, brandRows, sync] = await Promise.all([
-      api<{ rows: Product[]; month: string }>(`/api/products?${params}`),
-      api<Catalog[]>("/api/catalog/kategori"),
-      api<Catalog[]>("/api/catalog/merek"),
-      api<{ run: HppRun | null; runs?: HppRun[]; configured: boolean }>("/api/products/sync"),
-    ]);
-    setRows(products.rows);
-    productPage.setPage(0);
-    if (!nextMonth && products.month) setMonth(products.month.slice(0, 7));
-    setCategories(categoryRows);
-    setBrands(brandRows);
-    setRun(sync.run);
-    setRuns(sync.runs ?? (sync.run ? [sync.run] : []));
-    setConfigured(sync.configured);
-    } finally {
-      setLoading(false);
-    }
-  }
-  useEffect(() => {
-    api<{ role?: string; permissions?: string[] }>("/api/auth/me").then((me) => {
-      setCanAdd(canMaintainMaster(me.role ?? "", me.permissions ?? [], "products.manage"));
-    }).catch(() => setCanAdd(false));
-    load().catch((error: Error) => setMessage(error.message));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const missing = rows.filter((row) => row.accurateFound === "false");
-  const productPage = useClientPage(rows, "products", 25);
-  const pageRows = productPage.shown;
-
-  return (
-    <div>
-      <div className="pagehead">
-        <div className="desc">Nama produk dari master item Jubelio. Brand dan kategori dikelola di web. HPP manual bulan berjalan opsional.</div>
-        <div className="actions">{canAdd ? <button className="btn pri" onClick={() => setEdit({ sku: "", name: "", unitCost: "" })}>Tambah</button> : null}</div>
-      </div>
-      {message ? <div className="warnbox">{message}</div> : null}
-      {!configured || run?.error === "Accurate belum terhubung." ? <div className="warnbox">Accurate belum terhubung. HPP tetap bisa diisi manual.</div> : null}
-      <div className="card">
-        <div className="filters">
-          <div className="f"><label>Cari</label><input value={q} onChange={(event) => setQ(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") load(); }} /></div>
-          <div className="f"><label>Filter</label>
-            <div className={`ms ${open ? "open" : ""}`}>
-              <button type="button" className="btn" onClick={() => setOpen((value) => !value)}>{filter === "noHpp" ? "Belum ada HPP" : filter === "notInAccurate" ? "Tidak ada di Accurate" : filter === "incomplete" ? "Belum lengkap" : "Semua"} ▾</button>
-              {open ? <button type="button" className="ms-backdrop" aria-label="Tutup filter" onClick={() => setOpen(false)} /> : null}
-              <div className="pop">
-                {[[ "", "Semua" ], [ "noHpp", "Belum ada HPP" ], [ "notInAccurate", "Tidak ada di Accurate" ], [ "incomplete", "Belum lengkap" ]].map(([value, label]) => (
-                  <button key={label} type="button" className="btn" style={{ display: "block", width: "100%", marginBottom: 4 }} onClick={() => { setFilter(value); setOpen(false); load(q, value).catch((error: Error) => setMessage(error.message)); }}>{label}</button>
-                ))}
-              </div>
-            </div>
-          </div>
-          <div className="f"><label>Brand</label>
-            <select value={brand} onChange={(event) => { setBrand(event.target.value); load(q, filter, month, dataStatus, event.target.value, category, ordered).catch((error: Error) => setMessage(error.message)); }}>
-              <option value="">Semua</option>
-              <option value="none">Belum ada brand</option>
-              {brands.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}
-            </select>
-          </div>
-          <div className="f"><label>Kategori</label>
-            <select value={category} onChange={(event) => { setCategory(event.target.value); load(q, filter, month, dataStatus, brand, event.target.value, ordered).catch((error: Error) => setMessage(error.message)); }}>
-              <option value="">Semua</option>
-              <option value="none">Belum ada kategori</option>
-              {categories.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}
-            </select>
-          </div>
-          <div className="f"><label>Pernah dipesan</label>
-            <select value={ordered} onChange={(event) => { setOrdered(event.target.value); load(q, filter, month, dataStatus, brand, category, event.target.value).catch((error: Error) => setMessage(error.message)); }}>
-              <option value="">Semua</option>
-              <option value="yes">Pernah dipesan</option>
-              <option value="no">Belum pernah dipesan</option>
-            </select>
-          </div>
-          <div className="f"><label>Status data</label><select value={dataStatus} onChange={(event) => { setDataStatus(event.target.value); load(q, filter, month, event.target.value, brand, category, ordered).catch((error: Error) => setMessage(error.message)); }}><option value="active">Aktif</option><option value="deleted">Dihapus</option><option value="all">Semua</option></select></div>
-          <div className="f"><label>Bulan HPP</label><input type="month" value={month} onChange={(event) => { setMonth(event.target.value); load(q, filter, event.target.value).catch((error: Error) => setMessage(error.message)); }} /></div>
-          <div className="f"><label>&nbsp;</label><ActionButton className="btn" onClick={() => api<{ run?: HppRun }>("/api/products/sync", { method: "POST", body: JSON.stringify({ refreshAll }) }).then((result) => { setRun(result.run ?? null); if (result.run?.error && result.run.error !== "Snapshot bulan ini sudah lengkap.") setMessage(reported(new Error(result.run.error))); else setMessage(reportedOk("Sync HPP selesai.")); return load(); }).catch((error: Error) => setMessage(reported(error, "Sync HPP gagal.")))}>Sync HPP Accurate</ActionButton></div>
-          <div className="f"><label>&nbsp;</label><ActionButton className="btn" onClick={() => api<{ changed?: number; fallback?: number; pending?: number; error?: string | null }>("/api/products/names", { method: "POST" }).then((result) => { const text = result.error && result.error !== "Tidak ada nama yang perlu diperbarui." ? result.error : `Nama Jubelio: ${result.changed ?? 0} berubah, ${result.fallback ?? 0} tetap, ${result.pending ?? 0} antre.`; setMessage(result.error && result.error !== "Tidak ada nama yang perlu diperbarui." ? reported(new Error(text)) : reportedOk(text)); return load(); }).catch((error: Error) => setMessage(reported(error, "Gagal memperbarui nama.")))}>Perbarui nama Jubelio</ActionButton></div>
-          <label className="btn"><input type="checkbox" checked={refreshAll} onChange={(event) => setRefreshAll(event.target.checked)} /> Perbarui semua SKU bulan ini</label>
-          <label className="btn">Impor Excel<input hidden type="file" accept=".xlsx" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (!file) return; const form = new FormData(); form.set("file", file); track(fetch("/api/products/import", { method: "POST", body: form })).then(async (response) => { if (!response.ok) { const body = await response.json().catch(() => ({})) as { error?: string }; throw new Error(body.error || "Impor gagal."); } setMessage(reportedOk("Impor produk selesai.")); return load(); }).catch((error: Error) => setMessage(reported(error, "Impor gagal."))); }} /></label>
-          <button className="btn" onClick={() => { const params = productParams(); if (picked.length) params.set("skus", picked.join(",")); window.location.href = `/api/products/template?${params.toString()}`; }}>Ekspor {picked.length ? `(${picked.length})` : ""}</button>
-        </div>
-        {missing.length ? <div className="note mt">Tidak ada di Accurate: {missing.map((row) => row.sku).join(", ")}</div> : null}
-        {runs.length ? <div className="note mt">{runs.slice(0, 6).map((item) => <div key={item.id ?? item.startedAt}>{item.startedAt ? new Date(item.startedAt).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) : "—"} · {item.status === "done" ? "selesai" : item.status === "failed" ? "gagal" : "berjalan"} · {item.okCount ?? 0} HPP, {item.notFoundCount ?? 0} tidak ada, {item.errorCount ?? 0} gagal{item.months?.length ? ` · ${item.months.join(", ")}` : ""}</div>)}</div> : null}
-      </div>
-      {picked.length ? (
-        <div className="card mt filters">
-          <select value={bulkCategory} onChange={(event) => setBulkCategory(event.target.value)}><option value="">Kategori</option>{categories.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}</select>
-          <select value={bulkBrand} onChange={(event) => setBulkBrand(event.target.value)}><option value="">Brand</option>{brands.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}</select>
-          <ActionButton className="btn pri" onClick={() => api("/api/products", { method: "POST", body: JSON.stringify({ skus: picked, categoryId: bulkCategory || undefined, brandId: bulkBrand || undefined }) }).then(() => { setPicked([]); setMessage(reportedOk("Brand dan kategori diterapkan.")); return load(); }).catch((error: Error) => setMessage(reported(error, "Gagal menerapkan.")))}>Terapkan ke {picked.length} SKU</ActionButton>
-        </div>
-      ) : null}
-      <TableShell loading={loading} className="card mt">
-        <table className="cards small"><thead><tr><th></th><th>SKU</th><th>Nama</th><th>Kategori</th><th>Brand</th><th>HPP</th><th>Accurate</th><th></th></tr></thead><tbody>
-          {pageRows.map((row) => (
-            <tr key={row.sku}>
-              <td><input type="checkbox" checked={picked.includes(row.sku)} onChange={() => setPicked((current) => current.includes(row.sku) ? current.filter((sku) => sku !== row.sku) : [...current, row.sku])} /></td>
-              <td data-label="SKU">{row.sku}</td>
-              <td data-label="Nama">{row.name || "Belum lengkap"}</td>
-              <td data-label="Kategori">{row.categoryName || "(Tanpa kategori)"}</td>
-              <td data-label="Brand">{row.brandName || "(Tanpa brand)"}</td>
-              <td data-label="HPP">{productHpp(row)}</td>
-              <td data-label="Accurate">{row.accurateFound === "false" ? "Tidak ada di Accurate" : row.accurateFound === "true" ? "Ada" : "Belum dicek"}</td>
-              <td><button className="btn sm" onClick={() => setEdit({ ...row, unitCost: row.hpp == null ? "" : String(row.hpp) })}>Edit</button></td>
-            </tr>
-          ))}
-        </tbody></table>
-      <Pager page={productPage.page} pageSize={productPage.pageSize} total={productPage.total} shown={pageRows.length} onPage={productPage.setPage} onPageSize={productPage.setPageSize} />
-      <div className="small mut" style={{ padding: "0 12px 10px" }}>{picked.length ? `${picked.length} dicentang.` : "Tidak ada centang — ekspor memakai hasil filter."}</div>
-      </TableShell>
-      {edit ? (
-        <div className="modal-bg on"><div className="modal">
-          <h2>{edit.sku ? "Ubah produk" : "Tambah Produk"}</h2>
-          <div className="grid g2">
-            <div className="f"><label>SKU</label><input value={edit.sku ?? ""} onChange={(event) => setEdit({ ...edit, sku: event.target.value })} /></div>
-            <div className="f"><label>Nama</label><input value={edit.name ?? ""} onChange={(event) => setEdit({ ...edit, name: event.target.value })} /></div>
-            <div className="f"><label>Kategori</label><select value={edit.categoryId ?? ""} onChange={(event) => setEdit({ ...edit, categoryId: event.target.value || null })}><option value="">(Tanpa kategori)</option>{categories.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}</select></div>
-            <div className="f"><label>Brand</label><select value={edit.brandId ?? ""} onChange={(event) => setEdit({ ...edit, brandId: event.target.value || null })}><option value="">(Tanpa brand)</option>{brands.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}</select></div>
-            <div className="f"><label>HPP manual</label><input value={edit.unitCost ?? ""} onChange={(event) => setEdit({ ...edit, unitCost: event.target.value })} placeholder="Kosongkan jika tidak diubah" /></div>
-          </div>
-          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 12 }}>
-            <button className="btn" onClick={() => setEdit(null)}>Batal</button>
-            <ActionButton className="btn pri" onClick={() => api("/api/products", { method: "POST", body: JSON.stringify({ sku: edit.sku, name: edit.name, categoryId: edit.categoryId, brandId: edit.brandId, periodMonth: month ? `${month}-01` : undefined, unitCost: edit.unitCost === "" || edit.unitCost == null ? undefined : Number(edit.unitCost) }) }).then(() => { setEdit(null); setMessage(reportedOk("Produk disimpan.")); return load(); }).catch((error: Error) => setMessage(reported(error, "Gagal menyimpan produk.")))}>Simpan</ActionButton>
-          </div>
-        </div></div>
-      ) : null}
-    </div>
-  );
-}
+export { ProductList } from "@/components/product-master";
 
 export function HppMaster() {
   const [rows, setRows] = useState<Product[]>([]);
