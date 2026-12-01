@@ -52,11 +52,17 @@ create policy "service calculator scenarios" on public.calculator_scenarios
   using (true)
   with check (true);
 
--- Last HPP (DPP x 1.11), last month's average selling price and discount,
--- average marketing % when ad spend exists, and average platform fees per channel.
--- Fee percents use the same profit rules as the dashboard: reduces_profit, and
--- GMV Max ad/voucher rows stay out because that spend is already marketing.
--- Fixed per order = biaya proses pesanan + ongkir ditanggung penjual.
+-- Last HPP (DPP x 1.11), last month's average selling price and discount.
+-- Marketing percent is allocated ad spend divided by harga jual (unit_price x qty),
+-- the same base the calculator multiplies. It is not spend / line_revenue.
+-- Fee percents are NOT taken from a sales month that has no settlement.
+-- feeMonths lists each channel-month in the previous 6 calendar months.
+-- The app keeps a month only when fee rows cover at least half of its orders,
+-- and it does not prefill a channel when no such month exists.
+-- Amounts still follow dashboard profit rules: reduces_profit, and GMV Max
+-- ad/voucher rows stay out because that spend is already marketing.
+-- A settlement row of any name counts toward coverage, including a zero-fee marker.
+-- Fixed rupiah = biaya proses pesanan + ongkir ditanggung penjual.
 -- Order-level fees are spread by sales share, same weights as sku_fee_shares.
 create or replace function public.calculator_history(p jsonb)
 returns jsonb
@@ -74,11 +80,16 @@ declare
   v_fallback boolean := false;
   v_open boolean := true;
   v_name text := '';
+  v_fee_from date;
+  v_fee_to date;
   v_dpp numeric;
   v_period date;
   v_carried boolean := false;
   result jsonb;
 begin
+  v_fee_from := (v_month - interval '6 months')::date;
+  v_fee_to := (v_month - interval '1 day')::date;
+
   if v_sku is null then
     return jsonb_build_object(
       'sku', null,
@@ -137,11 +148,16 @@ begin
   with sku_orders as (
     select distinct s.no_pesanan
     from public.v_sales_current s
-    where v_open
-      and s.sku = v_sku
-      and s.order_day between v_from and v_to
+    where s.sku = v_sku
+      and s.order_day between v_fee_from and v_fee_to
       and upper(btrim(coalesce(s.status, ''))) not like 'CANCEL%'
       and upper(btrim(coalesce(s.status, ''))) <> 'RETURNED'
+  ),
+  settled as (
+    select distinct f.no_pesanan
+    from public.order_fees f
+    join sku_orders o on o.no_pesanan = f.no_pesanan
+    where f.deleted_at is null
   ),
   lines as (
     select
@@ -149,6 +165,7 @@ begin
       public.calculator_channel_key(s.channel) as channel,
       s.store_name,
       s.sku,
+      min(s.order_day) as order_day,
       sum(coalesce(s.line_revenue, 0)) as revenue,
       sum(coalesce(s.line_qty, 0)) as qty
     from public.v_sales_current s
@@ -227,36 +244,30 @@ begin
     select
       no_pesanan,
       coalesce(nullif(min(channel), ''), '') as channel,
+      date_trunc('month', min(order_day))::date as month,
       sum(revenue) as revenue,
       sum(qty) as qty
     from lines
     where sku = v_sku
     group by no_pesanan
   ),
-  per_channel as (
+  per_month as (
     select
       c.channel,
+      c.month,
       sum(c.revenue) as revenue,
-      sum(c.qty) as qty,
       count(*) as orders,
+      count(*) filter (where st.no_pesanan is not null) as orders_with_fees,
       coalesce(sum(f.admin_rp), 0) as admin_rp,
       coalesce(sum(f.pay_rp), 0) as pay_rp,
       coalesce(sum(f.service_rp), 0) as service_rp,
-      coalesce(sum(f.process_rp), 0) as process_rp,
-      coalesce(sum(f.ship_rp), 0) as ship_rp,
+      coalesce(sum(coalesce(f.process_rp, 0) + coalesce(f.ship_rp, 0)), 0) as fixed_rp,
       coalesce(sum(f.affiliate_rp), 0) as affiliate_rp
     from sku_channel c
     left join fee_by_order f on f.no_pesanan = c.no_pesanan
+    left join settled st on st.no_pesanan = c.no_pesanan
     where c.channel <> ''
-    group by c.channel
-  ),
-  totals as (
-    select
-      coalesce(sum(revenue), 0) as revenue,
-      coalesce(sum(affiliate_rp), 0) as affiliate_rp,
-      coalesce(sum(orders), 0) as orders,
-      coalesce(sum(qty), 0) as qty
-    from per_channel
+    group by c.channel, c.month
   ),
   price_stats as (
     select
@@ -352,12 +363,8 @@ begin
     select
       case
         when not exists (select 1 from allocated_mkt) then null
-        when coalesce(sum(ss.sku_revenue) filter (where sr.revenue > 0), 0) = 0 then null
-        else round((
-          sum(coalesce(ch.spend, 0) / sr.revenue * ss.sku_revenue) filter (where sr.revenue > 0)
-          / sum(ss.sku_revenue) filter (where sr.revenue > 0)
-        ) * 100, 4)
-      end as pct
+        else coalesce(sum(coalesce(ch.spend, 0) * ss.sku_revenue / sr.revenue) filter (where sr.revenue > 0), 0)
+      end as spend
     from sku_store ss
     join store_rev sr on sr.store_key = ss.store_key and sr.channel = ss.channel
     left join mkt_channel ch on ch.store_key = ss.store_key and ch.channel = ss.channel
@@ -384,37 +391,34 @@ begin
       end
       from price_stats
     ),
-    'avgMarketingPct', (select case when pct is null then null else to_jsonb(pct) end from mkt),
-    'affiliatePct', (
+    'marketingSpend', (select case when spend is null then null else to_jsonb(round(spend, 2)) end from mkt),
+    'marketingPriceBase', (
       select case
-        when revenue > 0 then to_jsonb(round(affiliate_rp / revenue * 100, 4))
+        when price_base > 0 then to_jsonb(round(price_base, 2))
+        when gross > 0 then to_jsonb(round(gross, 2))
         else null
       end
-      from totals
+      from price_stats
     ),
     'windowFrom', case when v_open then to_jsonb(to_char(v_from, 'YYYY-MM-DD')) else null end,
     'windowTo', case when v_open then to_jsonb(to_char(v_to, 'YYYY-MM-DD')) else null end,
     'windowFallback', v_fallback,
     'qty', coalesce((select qty from price_stats), 0),
     'orders', coalesce((select orders from price_stats), 0),
-    'channels', coalesce((
+    'feeMonths', coalesce((
       select jsonb_agg(jsonb_build_object(
         'channel', channel,
-        'adminPct', case when revenue > 0 then round(admin_rp / revenue * 100, 4) else 0 end,
-        'paymentPct', case when revenue > 0 then round(pay_rp / revenue * 100, 4) else 0 end,
-        'servicePct', case when revenue > 0 then round(service_rp / revenue * 100, 4) else 0 end,
-        'fixedPerOrder', case when orders > 0 then round((process_rp + ship_rp) / orders, 2) else 0 end,
+        'month', to_char(month, 'YYYY-MM-DD'),
         'orders', orders,
-        'revenue', round(revenue, 2)
-      ) order by case channel
-        when 'Shopee' then 1
-        when 'TikTok Shop' then 2
-        when 'Tokopedia' then 3
-        when 'Lazada' then 4
-        when 'Blibli' then 5
-        else 6
-      end, channel)
-      from per_channel
+        'ordersWithFees', orders_with_fees,
+        'revenue', round(revenue, 2),
+        'adminRp', round(admin_rp, 2),
+        'paymentRp', round(pay_rp, 2),
+        'serviceRp', round(service_rp, 2),
+        'fixedRp', round(fixed_rp, 2),
+        'affiliateRp', round(affiliate_rp, 2)
+      ) order by month desc, channel)
+      from per_month
     ), '[]'::jsonb)
   ) into result;
 
@@ -475,10 +479,15 @@ begin
     end if;
     update public.calculator_scenarios
       set deleted_at = now(), deleted_by = v_actor, updated_at = now()
-      where id = v_id and deleted_at is null;
+      where id = v_id
+        and deleted_at is null
+        and (
+          coalesce(p->>'allowAny', '') in ('1', 'true', 't')
+          or lower(created_by) = lower(v_actor)
+        );
     get diagnostics v_count = row_count;
     if v_count = 0 then
-      raise exception 'Skenario tidak ditemukan';
+      raise exception 'Hanya pembuat skenario atau admin yang boleh menghapus';
     end if;
     return jsonb_build_object('ok', true);
   elsif v_action = 'save' then

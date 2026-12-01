@@ -6,14 +6,19 @@ import { round2 } from "@/lib/fees/money";
  * Harga bersih (revenue simulasi) = harga jual − diskon penjual − bagian voucher yang ditanggung penjual.
  * Subsidi platform tidak mengurangi harga bersih.
  * Biaya % (admin, pembayaran, layanan, afiliasi) dihitung dari harga bersih.
- * Biaya tetap dikenakan per unit (satu unit = satu pesanan).
- * Marketing dihitung di sini karena ini perkiraan kampanye. Laba produk di dashboard tidak memasukkan marketing.
+ * Biaya tetap adalah per pesanan. Jumlah unit 1 memakai biaya itu per unit; jumlah di atas 1 membaginya ke unit (satu pesanan).
+ * Marketing persen dihitung dari harga jual. Laba produk di dashboard tidak memasukkan marketing.
  * Margin = laba per unit / harga bersih. Layak bila margin ≥ target (bawaan 10%).
  */
 
 export const CALCULATOR_CHANNELS = ["Shopee", "TikTok Shop", "Tokopedia", "Lazada", "Blibli"] as const;
 
 export const DEFAULT_TARGET_MARGIN_PCT = 10;
+
+/** A fee month is usable when settlement rows cover at least this share of orders. */
+export const FEE_COVERAGE_MIN = 0.5;
+
+export const FEE_LOOKBACK_MONTHS = 6;
 
 export type AmountMode = "percent" | "nominal";
 
@@ -85,6 +90,26 @@ export type HistoryChannel = {
   fixedPerOrder: number;
   orders: number;
   revenue: number;
+  /** False when this month has sales but not enough settlement rows to prefill. */
+  covered?: boolean;
+  month?: string | null;
+  /** Share of orders that have a settlement/fee row, 0–1. */
+  coverage?: number | null;
+  ordersWithFees?: number;
+};
+
+/** One channel-month of raw fee totals. The picker, not SQL, decides which month is used. */
+export type FeeMonthStat = {
+  channel: string;
+  month: string;
+  orders: number;
+  ordersWithFees: number;
+  revenue: number;
+  adminRp: number;
+  paymentRp: number;
+  serviceRp: number;
+  fixedRp: number;
+  affiliateRp: number;
 };
 
 export type CalculatorHistory = {
@@ -104,6 +129,7 @@ export type CalculatorHistory = {
   qty: number;
   orders: number;
   channels: HistoryChannel[];
+  warnings: string[];
   note: string;
 };
 
@@ -199,7 +225,7 @@ function econFor(input: CalculatorInput, channel: ChannelFeeInput): Econ {
   const feeRate = (nonneg(channel.adminPct) + nonneg(channel.paymentPct) + nonneg(channel.servicePct)) / 100 + affiliateRate;
   return {
     hpp: nonneg(input.hpp),
-    fixed: nonneg(channel.fixedPerOrder),
+    fixed: fixedPerUnit(channel.fixedPerOrder, input.quantity),
     feeRate,
     affiliateRate,
     marketingPerPrice: marketing.mode === "percent" ? nonneg(marketing.value) / 100 : 0,
@@ -226,6 +252,30 @@ function afterDiscount(e: Econ, price: number): number {
 
 function marketingAmount(e: Econ, price: number): number {
   return nonneg(price) * e.marketingPerPrice + e.marketingFixed;
+}
+
+/** Fixed platform fee is once per order. More than one unit shares that one charge. */
+export function fixedPerUnit(fixedPerOrder: number, quantity: number): number {
+  const fixed = nonneg(fixedPerOrder);
+  const qty = nonneg(quantity);
+  if (qty > 1) return fixed / qty;
+  return fixed;
+}
+
+export function feeCoverageRatio(orders: number, ordersWithFees: number): number {
+  if (!(orders > 0) || !(ordersWithFees > 0)) return 0;
+  return Math.min(1, ordersWithFees / orders);
+}
+
+export function feeMonthCovered(orders: number, ordersWithFees: number): boolean {
+  return orders > 0 && ordersWithFees > 0 && feeCoverageRatio(orders, ordersWithFees) >= FEE_COVERAGE_MIN;
+}
+
+/** Percent of harga jual. Null when there is no price base, so the form is not overwritten with zero. */
+export function marketingPercentOfSellingPrice(spend: number | null, priceBase: number | null): number | null {
+  if (spend == null || priceBase == null) return null;
+  if (!Number.isFinite(spend) || !Number.isFinite(priceBase) || priceBase <= 0) return null;
+  return Math.round((Math.max(0, spend) / priceBase) * 100 * 10000) / 10000;
 }
 
 function roundedQuote(e: Econ, price: number) {
@@ -431,6 +481,94 @@ export function simulateCalculator(input: CalculatorInput): ChannelSimulation[] 
     .map((channel) => simulateChannel(input, channel));
 }
 
+const CHANNEL_RANK: Record<string, number> = {
+  shopee: 1,
+  tiktok: 2,
+  tokopedia: 3,
+  lazada: 4,
+  blibli: 5,
+};
+
+function monthKey(value: string | null | undefined): string {
+  return (value ?? "").slice(0, 7);
+}
+
+function round4(value: number): number {
+  return Math.round(value * 10000) / 10000;
+}
+
+export function pickCoveredFeeMonths(input: {
+  salesMonth: string | null;
+  rows: FeeMonthStat[];
+}): { channels: HistoryChannel[]; warnings: string[]; affiliatePct: number | null } {
+  const grouped = new Map<string, FeeMonthStat[]>();
+  for (const row of input.rows) {
+    const key = channelKey(row.channel);
+    if (!key || !row.month) continue;
+    const list = grouped.get(key) ?? [];
+    list.push(row);
+    grouped.set(key, list);
+  }
+  const keys = [...grouped.keys()].sort((a, b) => (CHANNEL_RANK[a] ?? 9) - (CHANNEL_RANK[b] ?? 9) || a.localeCompare(b));
+  const channels: HistoryChannel[] = [];
+  const warnings: string[] = [];
+  let affiliateRp = 0;
+  let affiliateRevenue = 0;
+  let anyCovered = false;
+  const salesLabel = input.salesMonth ? formatHistoryMonth(input.salesMonth) : "";
+  for (const key of keys) {
+    const rows = grouped.get(key) ?? [];
+    const sorted = [...rows].sort((a, b) => monthKey(b.month).localeCompare(monthKey(a.month)));
+    const latest = sorted[0];
+    const chosen = sorted.find((row) => feeMonthCovered(row.orders, row.ordersWithFees));
+    const label = (chosen ?? latest)?.channel || key;
+    if (!chosen || !latest) {
+      warnings.push(`Fee ${label} tidak diisi: tidak ada settlement yang cukup dalam ${FEE_LOOKBACK_MONTHS} bulan terakhir.`);
+      channels.push({
+        channel: label,
+        covered: false,
+        month: null,
+        coverage: latest ? feeCoverageRatio(latest.orders, latest.ordersWithFees) : 0,
+        orders: latest?.orders ?? 0,
+        ordersWithFees: latest?.ordersWithFees ?? 0,
+        revenue: latest?.revenue ?? 0,
+        adminPct: 0,
+        paymentPct: 0,
+        servicePct: 0,
+        fixedPerOrder: 0,
+      });
+      continue;
+    }
+    anyCovered = true;
+    const revenue = nonneg(chosen.revenue);
+    channels.push({
+      channel: label,
+      covered: true,
+      month: chosen.month,
+      coverage: feeCoverageRatio(chosen.orders, chosen.ordersWithFees),
+      orders: nonneg(chosen.orders),
+      ordersWithFees: nonneg(chosen.ordersWithFees),
+      revenue,
+      adminPct: revenue > 0 ? round4(nonneg(chosen.adminRp) / revenue * 100) : 0,
+      paymentPct: revenue > 0 ? round4(nonneg(chosen.paymentRp) / revenue * 100) : 0,
+      servicePct: revenue > 0 ? round4(nonneg(chosen.serviceRp) / revenue * 100) : 0,
+      fixedPerOrder: chosen.orders > 0 ? money(nonneg(chosen.fixedRp) / chosen.orders) : 0,
+    });
+    affiliateRp += nonneg(chosen.affiliateRp);
+    affiliateRevenue += revenue;
+    if (input.salesMonth && monthKey(chosen.month) !== monthKey(input.salesMonth)) {
+      const coveredOrders = `${chosen.ordersWithFees}/${chosen.orders}`;
+      const coveredPct = Math.round(feeCoverageRatio(chosen.orders, chosen.ordersWithFees) * 1000) / 10;
+      warnings.push(`Fee ${label} diambil dari ${formatHistoryMonth(chosen.month)} (cakupan ${coveredPct}%, ${coveredOrders} pesanan) karena settlement ${salesLabel} belum diimpor.`);
+    }
+  }
+  return {
+    channels,
+    warnings,
+    affiliatePct: anyCovered && affiliateRevenue > 0 ? round4(affiliateRp / affiliateRevenue * 100) : null,
+  };
+}
+
 export function channelKey(value: string): string {
   const text = value.trim().toLowerCase();
   if (!text) return "";
@@ -453,28 +591,66 @@ function finiteOr(value: unknown, fallback: number): number {
   return parsed == null ? fallback : parsed;
 }
 
+function parseFeeMonth(item: unknown): FeeMonthStat | null {
+  if (!item || typeof item !== "object") return null;
+  const row = item as Record<string, unknown>;
+  const channel = typeof row.channel === "string" ? row.channel.trim() : "";
+  const month = typeof row.month === "string" ? row.month : "";
+  if (!channel || !month) return null;
+  return {
+    channel,
+    month,
+    orders: nonneg(finiteOr(row.orders, 0)),
+    ordersWithFees: nonneg(finiteOr(row.ordersWithFees, 0)),
+    revenue: finiteOr(row.revenue, 0),
+    adminRp: nonneg(finiteOr(row.adminRp, 0)),
+    paymentRp: nonneg(finiteOr(row.paymentRp, 0)),
+    serviceRp: nonneg(finiteOr(row.serviceRp, 0)),
+    fixedRp: nonneg(finiteOr(row.fixedRp, 0)),
+    affiliateRp: nonneg(finiteOr(row.affiliateRp, 0)),
+  };
+}
+
+function parseHistoryChannel(item: unknown): HistoryChannel | null {
+  if (!item || typeof item !== "object") return null;
+  const channel = item as Record<string, unknown>;
+  const name = typeof channel.channel === "string" ? channel.channel.trim() : "";
+  if (!name) return null;
+  return {
+    channel: name,
+    adminPct: nonneg(finiteOr(channel.adminPct, 0)),
+    paymentPct: nonneg(finiteOr(channel.paymentPct, 0)),
+    servicePct: nonneg(finiteOr(channel.servicePct, 0)),
+    fixedPerOrder: nonneg(finiteOr(channel.fixedPerOrder, 0)),
+    orders: nonneg(finiteOr(channel.orders, 0)),
+    revenue: finiteOr(channel.revenue, 0),
+    covered: channel.covered === false ? false : channel.covered === true ? true : undefined,
+    month: typeof channel.month === "string" && channel.month ? channel.month : null,
+    coverage: finiteOrNull(channel.coverage),
+    ordersWithFees: finiteOrNull(channel.ordersWithFees) ?? undefined,
+  };
+}
+
 export function parseCalculatorHistory(raw: unknown): CalculatorHistory {
   const row = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
-  const channels = Array.isArray(row.channels) ? row.channels.flatMap((item) => {
-    if (!item || typeof item !== "object") return [];
-    const channel = item as Record<string, unknown>;
-    const name = typeof channel.channel === "string" ? channel.channel.trim() : "";
-    if (!name) return [];
-    return [{
-      channel: name,
-      adminPct: nonneg(finiteOr(channel.adminPct, 0)),
-      paymentPct: nonneg(finiteOr(channel.paymentPct, 0)),
-      servicePct: nonneg(finiteOr(channel.servicePct, 0)),
-      fixedPerOrder: nonneg(finiteOr(channel.fixedPerOrder, 0)),
-      orders: nonneg(finiteOr(channel.orders, 0)),
-      revenue: finiteOr(channel.revenue, 0),
-    }];
-  }) : [];
   const qty = nonneg(finiteOr(row.qty, 0));
   const orders = nonneg(finiteOr(row.orders, 0));
   const from = typeof row.windowFrom === "string" && row.windowFrom ? row.windowFrom : null;
   const to = typeof row.windowTo === "string" && row.windowTo ? row.windowTo : null;
   const fallback = row.windowFallback === true;
+  const feeMonths = Array.isArray(row.feeMonths) ? row.feeMonths.flatMap((item) => {
+    const parsed = parseFeeMonth(item);
+    return parsed ? [parsed] : [];
+  }) : [];
+  const picked = feeMonths.length ? pickCoveredFeeMonths({ salesMonth: from, rows: feeMonths }) : null;
+  const channels = picked?.channels ?? (Array.isArray(row.channels) ? row.channels.flatMap((item) => {
+    const parsed = parseHistoryChannel(item);
+    return parsed ? [parsed] : [];
+  }) : []);
+  const extraWarnings = Array.isArray(row.warnings) ? row.warnings.filter((item): item is string => typeof item === "string" && item.trim() !== "") : [];
+  const priceBase = finiteOrNull(row.marketingPriceBase);
+  const spend = finiteOrNull(row.marketingSpend);
+  const fromPriceBase = marketingPercentOfSellingPrice(spend, priceBase);
   return {
     sku: typeof row.sku === "string" ? row.sku : "",
     name: typeof row.name === "string" ? row.name : "",
@@ -484,14 +660,15 @@ export function parseCalculatorHistory(raw: unknown): CalculatorHistory {
     hppCarried: row.hppCarried === true,
     avgSellingPrice: finiteOrNull(row.avgSellingPrice),
     avgDiscountPct: finiteOrNull(row.avgDiscountPct),
-    avgMarketingPct: finiteOrNull(row.avgMarketingPct),
-    affiliatePct: finiteOrNull(row.affiliatePct),
+    avgMarketingPct: fromPriceBase ?? finiteOrNull(row.avgMarketingPct),
+    affiliatePct: picked ? picked.affiliatePct : finiteOrNull(row.affiliatePct),
     windowFrom: from,
     windowTo: to,
     windowFallback: fallback,
     qty,
     orders,
     channels,
+    warnings: [...(picked?.warnings ?? []), ...extraWarnings],
     note: historyNote({ from, to, fallback, orders, qty, hpp: finiteOrNull(row.hpp) }),
   };
 }
@@ -515,7 +692,7 @@ export function historyNote(input: {
   return `Rata-rata penjualan ${span}.`;
 }
 
-function formatHistoryMonth(day: string): string {
+export function formatHistoryMonth(day: string): string {
   const [year, month] = day.split("-").map(Number);
   if (!year || !month) return day;
   return new Intl.DateTimeFormat("id-ID", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(Date.UTC(year, month - 1, 1)));
@@ -543,6 +720,7 @@ export function applyHistoryPrefill(
   if (!history.channels.length) return next;
   const indexByKey = new Map(next.channels.map((row, index) => [channelKey(row.channel), index]));
   for (const row of history.channels) {
+    if (row.covered === false) continue;
     const key = channelKey(row.channel);
     if (!key) continue;
     const fee: ChannelFeeInput = {

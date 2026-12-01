@@ -4,7 +4,9 @@ import {
   breakEvenPrice,
   calculatorInputFromUnknown,
   defaultCalculatorInput,
+  marketingPercentOfSellingPrice,
   parseCalculatorHistory,
+  pickCoveredFeeMonths,
   simulateCalculator,
   voucherShares,
   type CalculatorInput,
@@ -204,6 +206,15 @@ describe("breakEvenPrice", () => {
   it("is zero when every cost is zero", () => {
     expect(breakEvenPrice(input(), input().channels[0])).toBe(0);
   });
+
+  it("charges a fixed fee once per order when quantity is more than one", () => {
+    const row = one({ sellingPrice: 10_000, quantity: 10 }, { fixedPerOrder: 1_000 });
+    expect(row.fixedFee).toBe(100);
+    expect(row.profitPerUnit).toBe(9_900);
+    expect(row.totalProfit).toBe(99_000);
+    expect(row.breakEvenPrice).toBe(100);
+    expect(one({ sellingPrice: 10_000, quantity: 1 }, { fixedPerOrder: 1_000 }).fixedFee).toBe(1_000);
+  });
 });
 
 describe("history prefill", () => {
@@ -301,5 +312,56 @@ describe("history prefill", () => {
     expect(restored?.channels).toHaveLength(1);
     expect(restored?.targetMarginPct).toBe(10);
     expect(restored?.voucher.sellerPct).toBe(100);
+  });
+
+  it("falls back to an earlier month when the sales month has orders but no settlement", () => {
+    const picked = pickCoveredFeeMonths({
+      salesMonth: "2026-11-01",
+      rows: [
+        { channel: "Shopee", month: "2026-11-01", orders: 2023, ordersWithFees: 0, revenue: 50_000_000, adminRp: 0, paymentRp: 0, serviceRp: 0, fixedRp: 0, affiliateRp: 0 },
+        { channel: "Shopee", month: "2026-10-01", orders: 1800, ordersWithFees: 1700, revenue: 40_000_000, adminRp: 2_400_000, paymentRp: 400_000, serviceRp: 0, fixedRp: 1_800_000, affiliateRp: 200_000 },
+        { channel: "TikTok Shop", month: "2026-11-01", orders: 40, ordersWithFees: 0, revenue: 1_000_000, adminRp: 0, paymentRp: 0, serviceRp: 0, fixedRp: 0, affiliateRp: 0 },
+      ],
+    });
+    const shopee = picked.channels.find((row) => row.channel === "Shopee");
+    expect(shopee?.covered).toBe(true);
+    expect(shopee?.month?.startsWith("2026-10")).toBe(true);
+    expect(shopee?.adminPct).toBe(6);
+    expect(shopee?.fixedPerOrder).toBe(1000);
+    expect(picked.warnings.some((warning) => warning.includes("Fee Shopee diambil dari Oktober 2026") && warning.includes("settlement November 2026 belum diimpor"))).toBe(true);
+    const tiktok = picked.channels.find((row) => row.channel === "TikTok Shop");
+    expect(tiktok?.covered).toBe(false);
+    expect(picked.affiliatePct).toBe(0.5);
+
+    const current = { ...defaultCalculatorInput(), channels: defaultCalculatorInput().channels.map((row) => row.channel === "Shopee" ? { ...row, adminPct: 8 } : row.channel === "TikTok Shop" ? { ...row, adminPct: 4 } : row) };
+    const history = parseCalculatorHistory({
+      windowFrom: "2026-11-01",
+      marketingSpend: 1_000,
+      marketingPriceBase: 10_000,
+      avgMarketingPct: 12.5,
+      feeMonths: [
+        { channel: "Shopee", month: "2026-11-01", orders: 2023, ordersWithFees: 0, revenue: 50_000_000, adminRp: 0, paymentRp: 0, serviceRp: 0, fixedRp: 0, affiliateRp: 0 },
+        { channel: "Shopee", month: "2026-10-01", orders: 1800, ordersWithFees: 1700, revenue: 40_000_000, adminRp: 2_400_000, paymentRp: 400_000, serviceRp: 0, fixedRp: 1_800_000, affiliateRp: 200_000 },
+        { channel: "TikTok Shop", month: "2026-11-01", orders: 40, ordersWithFees: 0, revenue: 1_000_000, adminRp: 0, paymentRp: 0, serviceRp: 0, fixedRp: 0, affiliateRp: 0 },
+      ],
+    });
+    const next = applyHistoryPrefill(current, history, "fees");
+    expect(next.channels.find((row) => row.channel === "Shopee")?.adminPct).toBe(6);
+    expect(next.channels.find((row) => row.channel === "TikTok Shop")?.adminPct).toBe(4);
+    expect(history.avgMarketingPct).toBe(10);
+  });
+
+  it("applies a marketing percent to harga jual, not to net revenue", () => {
+    expect(marketingPercentOfSellingPrice(1_000, 10_000)).toBe(10);
+    expect(marketingPercentOfSellingPrice(1_000, 8_000)).toBe(12.5);
+    expect(marketingPercentOfSellingPrice(1_000, 0)).toBeNull();
+    const pct = marketingPercentOfSellingPrice(1_000, 10_000);
+    const row = one({
+      sellingPrice: 10_000,
+      discount: { mode: "percent", value: 20 },
+      marketing: { mode: "percent", value: pct ?? 0 },
+    });
+    expect(row.netPrice).toBe(8_000);
+    expect(row.marketing).toBe(1_000);
   });
 });

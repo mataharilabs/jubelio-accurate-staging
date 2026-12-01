@@ -6,6 +6,7 @@ import { ActionButton, reported, reportedOk, Spinner, TableShell } from "@/compo
 import { Pager, useClientPage, usePageSize } from "@/components/ui/pager";
 import {
   applyHistoryPrefill,
+  formatHistoryMonth,
   channelKey,
   defaultCalculatorInput,
   defaultChannelFees,
@@ -15,11 +16,12 @@ import {
   type CalculatorInput,
   type ChannelFeeInput,
   type ChannelSimulation,
+  type HistoryChannel,
 } from "@/lib/domain/profit-calculator";
 import { formatDateTime, formatNumber, rp } from "@/lib/format";
 
 type ProductHit = { sku: string; name: string };
-type ScenarioRow = { id: string; name: string; sku: string | null; payload: CalculatorInput; createdBy: string; createdAt: string; updatedAt: string };
+type ScenarioRow = { id: string; name: string; sku: string | null; payload: CalculatorInput; createdBy: string; createdAt: string; updatedAt: string; canDelete?: boolean };
 type ChannelForm = { channel: string; admin: string; payment: string; service: string; fixed: string };
 type FormState = {
   hpp: string;
@@ -175,6 +177,8 @@ export function CalculatorView() {
   const [sku, setSku] = useState("");
   const [productName, setProductName] = useState("");
   const [historyNote, setHistoryNote] = useState("");
+  const [historyWarnings, setHistoryWarnings] = useState<string[]>([]);
+  const [feeSources, setFeeSources] = useState<HistoryChannel[]>([]);
   const [scenarioName, setScenarioName] = useState("");
   const [scenarios, setScenarios] = useState<ScenarioRow[]>([]);
   const [scenarioTotal, setScenarioTotal] = useState(0);
@@ -256,7 +260,9 @@ export function CalculatorView() {
       setForm((current) => formFromInput(applyHistoryPrefill(toInput(current), history, scope)));
       setProductName(history.name || nameFallback);
       setHistoryNote(describeHistory(history));
-      reportedOk(scope === "fees" ? "Biaya channel diisi dari histori." : "Input diisi dari histori.");
+      setHistoryWarnings(history.warnings ?? []);
+      setFeeSources(history.channels.filter((row) => row.covered && row.month));
+      reportedOk(history.warnings?.length ? "Histori dimuat. Periksa peringatan settlement." : scope === "fees" ? "Biaya channel diisi dari histori." : "Input diisi dari histori.");
     } catch (error) {
       if (token === historyToken.current) reported(error, "Gagal membaca histori.");
     } finally {
@@ -350,9 +356,11 @@ export function CalculatorView() {
             ) : null}
           </div>
           {sku ? <div className="f"><label>Terpilih</label><div><b>{sku}</b> <span className="mut">{productName}</span></div></div> : null}
-          {sku ? <button type="button" className="btn" onClick={() => { setSku(""); setProductName(""); setHistoryNote(""); }}>Lepas produk</button> : null}
+          {sku ? <button type="button" className="btn" onClick={() => { setSku(""); setProductName(""); setHistoryNote(""); setHistoryWarnings([]); setFeeSources([]); }}>Lepas produk</button> : null}
         </div>
         {historyNote ? <div className="small mut mt">{historyNote}</div> : null}
+        {historyWarnings.map((warning) => <div key={warning} className="badbox mt">{warning}</div>)}
+        {feeSources.length ? <div className="small mut mt">{feeSources.map((row) => `${row.channel}: ${formatHistoryMonth(row.month || "")}, cakupan ${row.coverage == null ? "—" : `${Math.round(row.coverage * 1000) / 10}%`}`).join(" · ")}</div> : null}
       </section>
 
       <section className="card">
@@ -361,7 +369,7 @@ export function CalculatorView() {
           <div className="f"><label htmlFor="calc-hpp">Perkiraan HPP inkl. PPN</label><input id="calc-hpp" type="number" min="0" step="1" value={form.hpp} onChange={(event) => setForm({ ...form, hpp: event.target.value })} /></div>
           <div className="f"><label htmlFor="calc-price">Perkiraan harga jual</label><input id="calc-price" type="number" min="0" step="1" value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })} /></div>
           <div className="f">
-            <label htmlFor="calc-mkt">Marketing per unit</label>
+            <label htmlFor="calc-mkt">{form.marketingMode === "percent" ? "Marketing (% dari harga jual)" : "Marketing (Rp per unit)"}</label>
             <div className="seg">
               <button type="button" className={form.marketingMode === "percent" ? "on" : ""} onClick={() => setForm({ ...form, marketingMode: "percent" })}>%</button>
               <button type="button" className={form.marketingMode === "nominal" ? "on" : ""} onClick={() => setForm({ ...form, marketingMode: "nominal" })}>Rp</button>
@@ -407,7 +415,7 @@ export function CalculatorView() {
           <span className="sp" style={{ flex: 1 }} />
           <ActionButton className="btn" disabled={!sku || historyBusy} title={sku ? "Timpa tabel dari rata-rata histori" : "Pilih produk dulu"} onClick={() => applyHistory("fees", sku)}>Isi dari data histori</ActionButton>
         </div>
-        <p className="small mut">Persen dihitung dari harga bersih. Tetap per pesanan dipakai per unit. Histori: komisi, biaya pembayaran, dan layanan/program sebagai % dari revenue; tetap = biaya proses + ongkir ditanggung penjual, rata-rata per pesanan. Pajak dan iklan GMV Max tidak masuk.</p>
+        <p className="small mut">Persen biaya dihitung dari harga bersih. Tetap adalah rupiah per pesanan: jumlah unit 1 membebankan penuh, jumlah di atas 1 membagi biaya itu sekali ke seluruh unit. Histori memakai bulan settlement terbaru dalam 6 bulan yang menutupi minimal setengah pesanan. Bulan tanpa settlement tidak menimpa angka yang sudah ada. Tetap histori = biaya proses + ongkir ditanggung penjual. Pajak dan iklan GMV Max tidak masuk.</p>
         <TableShell loading={historyBusy}>
           <div className="tscroll">
             <table className="cards">
@@ -493,8 +501,8 @@ export function CalculatorView() {
                     <td data-label="SKU">{row.sku || "Produk baru"}</td>
                     <td data-label="Diperbarui">{formatDateTime(row.updatedAt)}</td>
                     <td data-label="">
-                      <button type="button" className="btn sm" onClick={() => { setForm(formFromInput(row.payload)); setSku(row.sku ?? ""); setProductName(""); setHistoryNote(row.sku ? "" : "Simulasi produk baru."); setScenarioName(row.name); }}>Muat</button>
-                      <button type="button" className="btn sm danger" onClick={() => void removeScenario(row.id).catch((error) => reported(error))}>Hapus</button>
+                      <button type="button" className="btn sm" onClick={() => { setForm(formFromInput(row.payload)); setSku(row.sku ?? ""); setProductName(""); setHistoryNote(row.sku ? "" : "Simulasi produk baru."); setHistoryWarnings([]); setFeeSources([]); setScenarioName(row.name); }}>Muat</button>
+                      {row.canDelete === false ? null : <button type="button" className="btn sm danger" onClick={() => void removeScenario(row.id).catch((error) => reported(error))}>Hapus</button>}
                     </td>
                   </tr>
                 ))}

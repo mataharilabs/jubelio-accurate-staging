@@ -1,16 +1,25 @@
 import { NextResponse } from "next/server";
-import { recordAudit } from "@/lib/access/store";
+import { listUsers, recordAudit } from "@/lib/access/store";
 import { deleteCalculatorScenario, listCalculatorScenarios, saveCalculatorScenario } from "@/lib/calculator/service";
+import { ADMIN_ROLE, SUPER_ADMIN_ROLE } from "@/lib/auth/permissions";
+import type { Session } from "@/lib/auth/session";
 import { fail, requirePermission } from "@/lib/http";
 import { clampPageSize } from "@/lib/page-size";
 
+async function scenarioAccess(session: Session): Promise<{ actor: string; allowAny: boolean }> {
+  const users = await listUsers().catch(() => []);
+  const role = users.find((user) => user.email.toLowerCase() === session.email.toLowerCase())?.roleName ?? "";
+  return { actor: session.email, allowAny: role === SUPER_ADMIN_ROLE || role === ADMIN_ROLE };
+}
+
 export async function GET(request: Request) {
   try {
-    await requirePermission("dashboard.view");
+    const session = await requirePermission("dashboard.view");
+    const access = await scenarioAccess(session);
     const url = new URL(request.url);
     const pageSize = clampPageSize(url.searchParams.get("pageSize"), 25);
     const page = Math.max(0, Number(url.searchParams.get("page")) || 0);
-    const result = await listCalculatorScenarios(page * pageSize, pageSize);
+    const result = await listCalculatorScenarios(page * pageSize, pageSize, access);
     return NextResponse.json({ ...result, page, pageSize });
   } catch (error) {
     return fail(error);
@@ -44,9 +53,10 @@ export async function POST(request: Request) {
 export async function DELETE(request: Request) {
   try {
     const session = await requirePermission("dashboard.view");
+    const access = await scenarioAccess(session);
     const body = await request.json() as { id?: string };
     const id = body.id ?? "";
-    await deleteCalculatorScenario(id, session.email);
+    await deleteCalculatorScenario(id, access.actor, access.allowAny);
     await recordAudit({
       actorEmail: session.email,
       action: "calculator.delete",

@@ -13,6 +13,7 @@ export type SavedScenario = {
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+  canDelete: boolean;
 };
 
 function client(): SupabaseClient {
@@ -32,7 +33,7 @@ function missingMigration(error: { message?: string; code?: string } | null): bo
 function explain(error: { message?: string; code?: string } | null, action: string): never {
   if (missingMigration(error)) throw new AppError("Jalankan supabase/migrations/0025_calculator.sql di SQL Editor.");
   const message = error?.message ?? "";
-  if (/Nama skenario|Data skenario|Skenario tidak ditemukan|Aksi tidak dikenal/.test(message)) {
+  if (/Nama skenario|Data skenario|Skenario tidak ditemukan|boleh menghapus|Aksi tidak dikenal/.test(message)) {
     throw new AppError(message.replace(/^.*ERROR:\s*/, "").split("\n")[0]);
   }
   throw new AppError(message || `Gagal ${action}.`);
@@ -60,7 +61,7 @@ export async function calculatorHistory(sku: string): Promise<CalculatorHistory>
   return parseCalculatorHistory(data);
 }
 
-export async function listCalculatorScenarios(offset: number, limit: number): Promise<{ rows: SavedScenario[]; total: number }> {
+export async function listCalculatorScenarios(offset: number, limit: number, access?: { actor: string; allowAny: boolean }): Promise<{ rows: SavedScenario[]; total: number }> {
   const { data, error } = await client().rpc("calculator_scenarios", {
     p: { action: "list", offset: Math.max(0, offset), limit },
   });
@@ -72,14 +73,17 @@ export async function listCalculatorScenarios(offset: number, limit: number): Pr
     const payload = calculatorInputFromUnknown(row.payload);
     const id = typeof row.id === "string" ? row.id : "";
     if (!id || !payload) return [];
+    const createdBy = typeof row.createdBy === "string" ? row.createdBy : "";
+    const canDelete = !access || access.allowAny || createdBy.toLowerCase() === access.actor.trim().toLowerCase();
     return [{
       id,
       name: typeof row.name === "string" ? row.name : "",
       sku: typeof row.sku === "string" && row.sku ? row.sku : null,
       payload,
-      createdBy: typeof row.createdBy === "string" ? row.createdBy : "",
+      createdBy,
       createdAt: typeof row.createdAt === "string" ? row.createdAt : "",
       updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : "",
+      canDelete,
     }];
   }) : [];
   const total = typeof body.total === "number" ? body.total : Number(body.total ?? rows.length);
@@ -100,8 +104,10 @@ export async function saveCalculatorScenario(input: { name: string; sku: string;
   return id;
 }
 
-export async function deleteCalculatorScenario(id: string, actor: string): Promise<void> {
+export async function deleteCalculatorScenario(id: string, actor: string, allowAny = false): Promise<void> {
   if (!id.trim()) throw new AppError("Skenario tidak ditemukan.");
-  const { error } = await client().rpc("calculator_scenarios", { p: { action: "delete", id, actor } });
+  const { error } = await client().rpc("calculator_scenarios", {
+    p: { action: "delete", id, actor, allowAny: allowAny ? "true" : "false" },
+  });
   if (error) explain(error, "menghapus skenario");
 }
