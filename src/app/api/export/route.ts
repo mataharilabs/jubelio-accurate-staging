@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { dashboardQuery } from "@/lib/api/query";
 import { getStore } from "@/lib/db";
-import type { DashboardQuery, OrderPageRow } from "@/lib/db/types";
+import type { DashboardQuery, OrderPageRow, OrderQuery } from "@/lib/db/types";
 import {
   contentDisposition,
   dashboardSheet,
@@ -17,7 +17,7 @@ import { AppError } from "@/lib/errors";
 import { fail, requirePermission } from "@/lib/http";
 import type { Permission } from "@/lib/auth/permissions";
 
-async function allOrderRows(store: Awaited<ReturnType<typeof getStore>>, query: { day: string | null; from?: string | null; to?: string | null; statuses?: string[]; q: string; dataStatus?: "active" | "deleted" | "all"; channels?: string[]; stores?: string[]; sync?: "" | "need" | "done"; loss?: boolean; unpaid?: boolean; sort?: "" | "profit"; excludeReturns?: boolean; excludeCancelled?: boolean; skus?: string[] }): Promise<OrderPageRow[]> {
+async function allOrderRows(store: Awaited<ReturnType<typeof getStore>>, query: Omit<OrderQuery, "page" | "pageSize">): Promise<OrderPageRow[]> {
   const rows: OrderPageRow[] = [];
   let page = 0;
   for (;;) {
@@ -47,7 +47,12 @@ export async function POST(request: Request) {
       sync?: "" | "need" | "done";
       loss?: boolean;
       unpaid?: boolean;
-      sort?: "" | "profit";
+      payment?: OrderQuery["payment"];
+      special?: OrderQuery["special"];
+      provinces?: string[];
+      cities?: string[];
+      brands?: string[];
+      sort?: string;
       excludeReturns?: boolean;
       excludeCancelled?: boolean;
       skus?: string[];
@@ -76,7 +81,12 @@ export async function POST(request: Request) {
         sync: body.sync,
         loss: body.loss,
         unpaid: body.unpaid,
-        sort: body.sort === "profit" ? "profit" : "",
+        payment: body.payment,
+        special: body.special,
+        provinces: body.provinces,
+        cities: body.cities,
+        brands: body.brands,
+        sort: typeof body.sort === "string" ? body.sort : "",
         excludeReturns: Boolean(body.excludeReturns),
         excludeCancelled: Boolean(body.excludeCancelled),
         skus: body.skus ?? [],

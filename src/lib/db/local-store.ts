@@ -4,12 +4,12 @@ import type { CleanLine } from "@/lib/cleanup/rapikan";
 import { sanitizeSettings } from "@/lib/db/defaults";
 import { planCancels, planImport } from "@/lib/domain/plan";
 import { shouldPersistImport } from "@/lib/jubelio/schedule";
-import { matchesOrderFilter, matchesOrderScope } from "@/lib/domain/order-filter";
+import { pageOrderLines, type ListLine, type OrderMoneyFact } from "@/lib/domain/order-list";
 import { applyLineEdit, diffVersions, orderRevenue } from "@/lib/domain/orders";
 import { buildReturnVersions, canSoftDeleteOrder, needsAccurateSync, syncFailureForVersion } from "@/lib/domain/phase3";
 import { pageSyncReview } from "@/lib/domain/sync-queue";
 import { reportOf } from "@/lib/domain/aggregate";
-import { isCancelledStatus } from "@/lib/fees/money";
+import { extendedHpp } from "@/lib/fees/money";
 import { attachMarketing } from "@/lib/marketing/dashboard";
 import { reviewRow } from "@/lib/domain/review-rows";
 import type { DataStore, PreparedSync, SyncReviewPage, SyncReviewQuery, SyncWrite } from "@/lib/db/store";
@@ -28,6 +28,7 @@ import type {
   FilterOptions,
   ImportRecord,
   ImportResult,
+  OrderDetail,
   OrderPage,
   OrderQuery,
   OrderVersion,
@@ -173,6 +174,24 @@ export class LocalStore implements DataStore {
     const versions = this.db.versions.filter((version) => version.isCurrent && version.source !== "cancel" && version.source !== "manual_delete");
     const uniq = (values: string[]) => [...new Set(values.filter(Boolean))].sort((a, b) => a.localeCompare(b, "id"));
     const days = versions.map((version) => version.day).filter(Boolean).sort();
+    const seen = new Set<string>();
+    const places: { province: string; city: string }[] = [];
+    for (const version of versions) {
+      if (!version.province && !version.city) continue;
+      const key = `${version.province}\0${version.city}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      places.push({ province: version.province, city: version.city });
+    }
+    places.sort((a, b) => a.province.localeCompare(b.province, "id") || a.city.localeCompare(b.city, "id"));
+    let brands: string[] = [];
+    try {
+      const { listProducts } = await import("@/lib/products/service");
+      const products = await listProducts({ active: "all" });
+      brands = uniq(products.map((product) => product.brandName ?? ""));
+    } catch {
+      brands = [];
+    }
     return {
       channels: uniq(versions.map((version) => version.channel)),
       stores: uniq(versions.map((version) => version.storeName)),
@@ -181,62 +200,77 @@ export class LocalStore implements DataStore {
       statuses: uniq(versions.map((version) => version.status)),
       couriers: uniq(versions.map((version) => version.kurir)),
       skus: uniq(versions.flatMap((version) => version.lines.map((line) => line.sku))),
+      brands,
+      places,
       minDay: days[0] ?? null,
       maxDay: days.at(-1) ?? null,
     };
   }
 
-  async listOrders(query: OrderQuery): Promise<OrderPage> {
-    const rows = this.db.versions
-      .filter((version) => version.isCurrent && version.source !== "cancel" && version.source !== "manual_delete")
-      .filter((version) => {
-        const status = version.dataStatus ?? "active";
-        const want = query.dataStatus ?? "active";
-        if (!(want === "all" || status === want)) return false;
-        const net = version.lines.reduce((sum, line) => sum + (line.revenuePerUnit ?? 0) * line.qty, 0);
-        const hpp = version.lines.reduce((sum, line) => sum + (line.unitCogs == null ? 0 : Math.round(line.unitCogs * 1.11) * line.qty), 0);
-        if (query.excludeReturns && version.status.toUpperCase() === "RETURNED") return false;
-        if (query.excludeCancelled && isCancelledStatus(version.status)) return false;
-        if (query.loss && (net - hpp >= 0 || isCancelledStatus(version.status))) return false;
-        if (query.unpaid && (isCancelledStatus(version.status) || net === 0)) return false;
-        return true;
-      })
-      .flatMap((version) => version.lines.map((line) => ({ version, line })))
-      .filter(({ version, line }) => matchesOrderFilter({
-        day: version.day,
-        status: version.status,
-        noPesanan: version.noPesanan,
-        sku: line.sku,
-        productName: line.productName,
-        customerName: version.customerName,
-        storeName: version.storeName,
-        city: version.city,
-        channel: version.channel,
-      }, query) && matchesOrderScope({
-        channel: version.channel,
-        storeName: version.storeName,
-        dataStatus: version.dataStatus,
-        contentUpdatedAt: version.contentUpdatedAt ?? version.createdAt,
-        syncedAt: this.db.syncStates.find((item) => item.noPesanan === version.noPesanan)?.syncedAt ?? null,
-      }, query));
-    const profitOf = new Map(this.db.versions.map((version) => {
-      const net = version.lines.reduce((sum, line) => sum + (line.revenuePerUnit ?? 0) * line.qty, 0);
-      const hpp = version.lines.reduce((sum, line) => sum + (line.unitCogs == null ? 0 : Math.round(line.unitCogs * 1.11) * line.qty), 0);
-      return [version.noPesanan, net - hpp] as const;
-    }));
-    if (query.sort === "profit") {
-      rows.sort((a, b) => (profitOf.get(a.version.noPesanan) ?? 0) - (profitOf.get(b.version.noPesanan) ?? 0) || b.version.day.localeCompare(a.version.day) || a.version.noPesanan.localeCompare(b.version.noPesanan));
+  private async currentLines(brandFilter: boolean): Promise<ListLine[]> {
+    let brands = new Map<string, string>();
+    if (brandFilter) {
+      const { listProducts } = await import("@/lib/products/service");
+      const products = await listProducts({ active: "all" });
+      brands = new Map(products.map((product) => [product.sku, product.brandName ?? ""]));
     }
-    const pageSize = query.pageSize || 25;
-    const pages = Math.max(1, Math.ceil(rows.length / pageSize));
-    const page = Math.min(query.page, pages - 1);
-    const slice = rows.slice(page * pageSize, page * pageSize + pageSize);
-    return {
-      total: rows.length,
-      orders: new Set(rows.map((row) => row.version.noPesanan)).size,
-      page,
-      pages,
-      rows: slice.map(({ version, line }) => ({
+    return this.db.versions
+      .filter((version) => version.isCurrent && version.source !== "cancel" && version.source !== "manual_delete")
+      .flatMap((version) => {
+        const sync = this.db.syncStates.find((item) => item.noPesanan === version.noPesanan);
+        return version.lines.map((line) => {
+          const missing = line.unitCogs == null || !Number.isFinite(line.unitCogs);
+          return {
+            lineId: line.id,
+            versionId: version.id,
+            noPesanan: version.noPesanan,
+            tanggal: version.tanggal,
+            day: version.day,
+            channel: version.channel,
+            storeName: version.storeName,
+            sku: line.sku,
+            productName: line.productName,
+            qty: line.qty,
+            unitPrice: line.unitPrice,
+            subTotal: line.subTotal,
+            totalNilaiPesanan: version.totalNilaiPesanan,
+            totalDiskon: version.totalDiskon,
+            unitDiskon: line.unitDiskon,
+            revenuePerUnit: line.revenuePerUnit,
+            lineRevenue: (line.revenuePerUnit ?? 0) * line.qty,
+            customerName: version.customerName,
+            customerCode: version.customerCode,
+            province: version.province,
+            city: version.city,
+            kurir: version.kurir,
+            status: version.status,
+            brand: brands.get(line.sku) ?? "",
+            hpp: line.unitCogs,
+            hppAmount: missing ? 0 : extendedHpp(line.unitCogs, line.qty),
+            hppMissing: missing,
+            lineFee: 0,
+            dataStatus: version.dataStatus ?? "active",
+            contentUpdatedAt: version.contentUpdatedAt ?? version.createdAt,
+            returnCase: version.returnCase ?? null,
+            parentNoPesanan: version.parentNoPesanan ?? null,
+            lossSibling: Boolean(version.lossSibling),
+            syncedAt: sync?.syncedAt ?? null,
+            synced: Boolean(sync && (sync.lastSyncStatus === "tersinkron" || sync.accurateId)),
+            source: version.source,
+            flags: line.flags,
+          } satisfies ListLine;
+        });
+      });
+  }
+
+  async listOrders(query: OrderQuery): Promise<OrderPage> {
+    return pageOrderLines(await this.currentLines(Boolean(query.brands?.length)), new Map<string, OrderMoneyFact>(), query);
+  }
+
+  private projectVersion(version: OrderVersion, sync: SyncState | undefined): ListLine[] {
+    return version.lines.map((line) => {
+      const missing = line.unitCogs == null || !Number.isFinite(line.unitCogs);
+      return {
         lineId: line.id,
         versionId: version.id,
         noPesanan: version.noPesanan,
@@ -253,23 +287,103 @@ export class LocalStore implements DataStore {
         totalDiskon: version.totalDiskon,
         unitDiskon: line.unitDiskon,
         revenuePerUnit: line.revenuePerUnit,
-        orderProfit: profitOf.get(version.noPesanan) ?? 0,
+        lineRevenue: (line.revenuePerUnit ?? 0) * line.qty,
         customerName: version.customerName,
         customerCode: version.customerCode,
         province: version.province,
         city: version.city,
         kurir: version.kurir,
         status: version.status,
-        flags: line.flags,
+        brand: "",
+        hpp: line.unitCogs,
+        hppAmount: missing ? 0 : extendedHpp(line.unitCogs, line.qty),
+        hppMissing: missing,
+        lineFee: 0,
         dataStatus: version.dataStatus ?? "active",
         contentUpdatedAt: version.contentUpdatedAt ?? version.createdAt,
         returnCase: version.returnCase ?? null,
         parentNoPesanan: version.parentNoPesanan ?? null,
         lossSibling: Boolean(version.lossSibling),
-        syncedAt: this.db.syncStates.find((item) => item.noPesanan === version.noPesanan)?.syncedAt ?? null,
-        synced: this.db.syncStates.some((item) => item.noPesanan === version.noPesanan && (item.lastSyncStatus === "tersinkron" || Boolean(item.accurateId))),
+        syncedAt: sync?.syncedAt ?? null,
+        synced: Boolean(sync && (sync.lastSyncStatus === "tersinkron" || sync.accurateId)),
         source: version.source,
+        flags: line.flags,
+      } satisfies ListLine;
+    });
+  }
+
+  async orderDetail(noPesanan: string): Promise<OrderDetail> {
+    const version = this.db.versions.find((row) => row.isCurrent && row.noPesanan === noPesanan && row.source !== "cancel" && row.source !== "manual_delete");
+    if (!version) throw new AppError("Pesanan tidak ditemukan.", 404);
+    const sync = this.db.syncStates.find((item) => item.noPesanan === noPesanan);
+    const history = this.db.versions
+      .filter((row) => row.noPesanan === noPesanan)
+      .sort((a, b) => b.versionNo - a.versionNo)
+      .map((row) => ({
+        id: row.id,
+        versionNo: row.versionNo,
+        source: row.source,
+        createdAt: row.createdAt,
+        status: row.status,
+      }));
+    const projected = this.projectVersion(version, sync);
+    const lines = pageOrderLines(projected, new Map<string, OrderMoneyFact>(), {
+      day: null,
+      q: "",
+      dataStatus: "all",
+      page: 0,
+      pageSize: Math.max(1, projected.length),
+    }).rows;
+    const revenue = lines.reduce((sum, row) => sum + (row.revenue ?? 0), 0);
+    const hpp = lines.reduce((sum, row) => sum + (row.hppAmount ?? 0), 0);
+    const header = lines[0];
+    return {
+      found: true,
+      noPesanan: version.noPesanan,
+      day: version.day,
+      tanggal: version.tanggal,
+      channel: version.channel,
+      storeName: version.storeName,
+      status: version.status,
+      customerName: version.customerName,
+      customerCode: version.customerCode,
+      province: version.province,
+      city: version.city,
+      kurir: version.kurir,
+      dataStatus: version.dataStatus ?? "active",
+      contentUpdatedAt: version.contentUpdatedAt ?? version.createdAt,
+      returnCase: version.returnCase ?? null,
+      lossSibling: Boolean(version.lossSibling),
+      revenue,
+      hpp,
+      fee: header?.orderFee ?? 0,
+      profit: header?.profit ?? revenue - hpp,
+      paymentStatus: header?.paymentStatus ?? null,
+      paidVia: null,
+      paidAt: null,
+      paidAtSource: null,
+      syncedAt: sync?.syncedAt ?? null,
+      synced: Boolean(sync && (sync.lastSyncStatus === "tersinkron" || sync.accurateId)),
+      accurateId: sync?.accurateId ?? null,
+      accurateNumber: sync?.accurateNumber ?? null,
+      lines: lines.map((row) => ({
+        lineId: row.lineId,
+        sku: row.sku,
+        productName: row.productName,
+        qty: row.qty,
+        unitPrice: row.unitPrice,
+        revenue: row.revenue ?? 0,
+        hpp: row.hppAmount ?? 0,
+        hppMissing: Boolean(row.hppMissing),
+        feeShare: row.feeProduk ?? 0,
+        profitProduk: row.profitProduk ?? 0,
+        pctHpp: row.pctHpp ?? null,
+        pctFee: row.pctFee ?? null,
+        pctProfit: row.pctProfit ?? null,
       })),
+      fees: [],
+      payments: [],
+      versions: history,
     };
   }
 

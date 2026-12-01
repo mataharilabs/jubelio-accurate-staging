@@ -24,8 +24,14 @@ import type {
   FilterOptions,
   ImportRecord,
   ImportResult,
+  OrderDetail,
+  OrderDetailFee,
+  OrderDetailLine,
+  OrderDetailPayment,
+  OrderDetailVersion,
   OrderLine,
   OrderPage,
+  OrderPageRow,
   OrderQuery,
   OrderVersion,
   ProvinceMapRow,
@@ -472,6 +478,8 @@ export class SupabaseStore implements DataStore {
       statuses: raw.statuses ?? [],
       couriers: raw.couriers ?? [],
       skus: raw.skus ?? [],
+      brands: raw.brands ?? [],
+      places: (raw.places ?? []).map((place) => ({ province: String(place.province ?? ""), city: String(place.city ?? "") })),
       minDay: raw.minDay ?? null,
       maxDay: raw.maxDay ?? null,
     };
@@ -490,9 +498,14 @@ export class SupabaseStore implements DataStore {
       channels: query.channels ?? [],
       stores: query.stores ?? [],
       sync: query.sync ?? "",
+      provinces: query.provinces ?? [],
+      cities: query.cities ?? [],
+      brands: query.brands ?? [],
       loss: Boolean(query.loss),
       unpaid: Boolean(query.unpaid),
-      sort: query.sort === "profit" ? "profit" : "",
+      payment: query.payment ?? "",
+      special: query.special ?? "",
+      sort: query.sort ?? "",
       excludeReturns: query.excludeReturns ? "1" : "",
       excludeCancelled: query.excludeCancelled ? "1" : "",
       skus: query.skus ?? [],
@@ -500,25 +513,67 @@ export class SupabaseStore implements DataStore {
     if (error) {
       const text = error.message ?? "";
       if (error.code === "PGRST202" || /orders_page|does not exist|schema cache/i.test(text)) {
-        throw new AppError("Jalankan supabase/migrations/0005_products.sql di SQL Editor.");
+        throw new AppError("Jalankan supabase/migrations/0019_orders_master.sql di SQL Editor.");
       }
       explain(error, "membaca pesanan");
     }
-    const raw = (data ?? {}) as OrderPage;
+    const raw = (data ?? {}) as OrderPage & { contract?: string };
+    if (raw.contract !== "0019") {
+      throw new AppError("Jalankan supabase/migrations/0019_orders_master.sql di SQL Editor.");
+    }
     return {
       total: Number(raw.total ?? 0),
       orders: Number(raw.orders ?? 0),
       page: Number(raw.page ?? 0),
       pages: Number(raw.pages ?? 1),
-      rows: (raw.rows ?? []).map((row) => ({
-        ...row,
-        flags: row.flags ?? [],
-        hpp: row.hpp == null ? null : Number(row.hpp),
-        hppMissing: Boolean(row.hppMissing),
-        grossProfit: row.grossProfit == null ? null : Number(row.grossProfit),
-        orderProfit: row.orderProfit == null ? null : Number(row.orderProfit),
-        paidVia: row.paidVia === "manual" || row.paidVia === "settlement" ? row.paidVia : null,
-      })),
+      rows: (raw.rows ?? []).map(mapOrderRow),
+    };
+  }
+
+  async orderDetail(noPesanan: string): Promise<OrderDetail> {
+    const { data, error } = await this.sb.rpc("order_detail", { p: { noPesanan } });
+    if (error) {
+      const text = error.message ?? "";
+      if (error.code === "PGRST202" || /order_detail|does not exist|schema cache/i.test(text)) {
+        throw new AppError("Jalankan supabase/migrations/0019_orders_master.sql di SQL Editor.");
+      }
+      explain(error, "membaca detail pesanan");
+    }
+    const raw = (data ?? {}) as Partial<OrderDetail> & { found?: boolean };
+    if (!raw.found) throw new AppError("Pesanan tidak ditemukan.", 404);
+    return {
+      found: true,
+      noPesanan: String(raw.noPesanan ?? noPesanan),
+      day: String(raw.day ?? ""),
+      tanggal: String(raw.tanggal ?? ""),
+      channel: String(raw.channel ?? ""),
+      storeName: String(raw.storeName ?? ""),
+      status: String(raw.status ?? ""),
+      customerName: String(raw.customerName ?? ""),
+      customerCode: String(raw.customerCode ?? ""),
+      province: String(raw.province ?? ""),
+      city: String(raw.city ?? ""),
+      kurir: String(raw.kurir ?? ""),
+      dataStatus: raw.dataStatus === "deleted" ? "deleted" : "active",
+      contentUpdatedAt: raw.contentUpdatedAt ?? null,
+      returnCase: raw.returnCase === 1 || raw.returnCase === 2 || raw.returnCase === 3 ? raw.returnCase : null,
+      lossSibling: Boolean(raw.lossSibling),
+      revenue: num(raw.revenue),
+      hpp: num(raw.hpp),
+      fee: num(raw.fee),
+      profit: num(raw.profit),
+      paymentStatus: raw.paymentStatus === "paid" || raw.paymentStatus === "unpaid" || raw.paymentStatus === "paid_selisih" ? raw.paymentStatus : null,
+      paidVia: raw.paidVia === "manual" || raw.paidVia === "settlement" ? raw.paidVia : null,
+      paidAt: raw.paidAt ?? null,
+      paidAtSource: raw.paidAtSource === "payment" || raw.paidAtSource === "settlement" ? raw.paidAtSource : null,
+      syncedAt: raw.syncedAt ?? null,
+      synced: Boolean(raw.synced),
+      accurateId: raw.accurateId ?? null,
+      accurateNumber: raw.accurateNumber ?? null,
+      lines: (raw.lines ?? []).map(mapDetailLine),
+      fees: (raw.fees ?? []).map(mapDetailFee),
+      payments: (raw.payments ?? []).map(mapDetailPayment),
+      versions: (raw.versions ?? []).map(mapDetailVersion),
     };
   }
 
@@ -1301,6 +1356,89 @@ function numberGroup<T extends { gross: number; net: number; qty: number; orders
     returnQty: row.returnQty == null ? undefined : Number(row.returnQty),
     returnNet: row.returnNet == null ? undefined : Number(row.returnNet),
     returnOrders: row.returnOrders == null ? undefined : Number(row.returnOrders),
+  };
+}
+
+function mapOrderRow(row: OrderPageRow): OrderPageRow {
+  const revenue = num(row.revenue ?? (row.revenuePerUnit ?? 0) * (row.qty ?? 0));
+  const hppAmount = num(row.hppAmount ?? 0);
+  const feeProduk = num(row.feeProduk ?? 0);
+  const orderFee = num(row.orderFee ?? row.fee ?? 0);
+  const profitProduk = num(row.profitProduk ?? row.grossProfit ?? revenue - hppAmount - feeProduk);
+  const profit = num(row.profit ?? row.orderProfit ?? 0);
+  return {
+    ...row,
+    flags: row.flags ?? [],
+    qty: num(row.qty),
+    revenue,
+    hpp: row.hpp == null ? null : num(row.hpp),
+    hppAmount,
+    hppMissing: Boolean(row.hppMissing),
+    feeProduk,
+    orderFee,
+    fee: orderFee,
+    profitProduk,
+    grossProfit: profitProduk,
+    profit,
+    orderProfit: profit,
+    pctHpp: numOrNull(row.pctHpp),
+    pctFeeProduk: numOrNull(row.pctFeeProduk),
+    pctFee: numOrNull(row.pctFee),
+    pctProfit: numOrNull(row.pctProfit),
+    paymentStatus: row.paymentStatus === "paid" || row.paymentStatus === "unpaid" || row.paymentStatus === "paid_selisih" ? row.paymentStatus : null,
+    paidVia: row.paidVia === "manual" || row.paidVia === "settlement" ? row.paidVia : null,
+    paidAt: row.paidAt || null,
+    paidAtSource: row.paidAtSource === "payment" || row.paidAtSource === "settlement" ? row.paidAtSource : null,
+  };
+}
+
+function mapDetailLine(row: OrderDetailLine): OrderDetailLine {
+  return {
+    lineId: String(row.lineId ?? ""),
+    sku: String(row.sku ?? ""),
+    productName: String(row.productName ?? ""),
+    qty: num(row.qty),
+    unitPrice: numOrNull(row.unitPrice),
+    revenue: num(row.revenue),
+    hpp: num(row.hpp),
+    hppMissing: Boolean(row.hppMissing),
+    feeShare: num(row.feeShare),
+    profitProduk: num(row.profitProduk),
+    pctHpp: numOrNull(row.pctHpp),
+    pctFee: numOrNull(row.pctFee),
+    pctProfit: numOrNull(row.pctProfit),
+  };
+}
+
+function mapDetailFee(row: OrderDetailFee): OrderDetailFee {
+  return {
+    id: String(row.id ?? ""),
+    sku: row.sku == null || row.sku === "" ? null : String(row.sku),
+    feeGroup: String(row.feeGroup ?? ""),
+    feeName: String(row.feeName ?? ""),
+    amount: num(row.amount),
+    reducesProfit: Boolean(row.reducesProfit),
+    countsInProfit: Boolean(row.countsInProfit),
+  };
+}
+
+function mapDetailPayment(row: OrderDetailPayment): OrderDetailPayment {
+  return {
+    id: String(row.id ?? ""),
+    amount: num(row.amount),
+    paidAt: String(row.paidAt ?? ""),
+    method: String(row.method ?? ""),
+    note: String(row.note ?? ""),
+  };
+}
+
+function mapDetailVersion(row: OrderDetailVersion): OrderDetailVersion {
+  return {
+    id: String(row.id ?? ""),
+    versionNo: num(row.versionNo),
+    source: String(row.source ?? ""),
+    createdAt: String(row.createdAt ?? ""),
+    status: String(row.status ?? ""),
   };
 }
 

@@ -2,20 +2,31 @@
 
 import { useEffect, useRef, useState } from "react";
 import { downloadExport } from "@/components/download";
-import { ActionButton, reported, reportedOk, TableShell } from "@/components/ui/feedback";
+import { ActionButton, reported, reportedOk, Spinner, TableShell } from "@/components/ui/feedback";
 import { Pager, usePageSize } from "@/components/ui/pager";
 import { api, track } from "@/lib/api-client";
 import { canMaintainMaster } from "@/lib/auth/permissions";
-import type { AppMeta, OrderPage, OrderPageRow } from "@/lib/db/types";
-import { booksClosed, currentMonthRange, needsAccurateSync, previousMonthRange, yesterdayWib } from "@/lib/domain/phase3";
+import type { FilterOptions, OrderDetail, OrderPage, OrderPageRow } from "@/lib/db/types";
+import {
+  emptyPesananFilters,
+  formatPct,
+  defaultOrderColumns,
+  ORDER_COLUMNS,
+  ORDER_COLUMNS_KEY,
+  parsePesananSearch,
+  parseSort,
+  paymentStatusLabel,
+  pesananSearchParams,
+  readOrderColumns,
+  signedClass,
+  syncLabel,
+  toggleSort,
+  type OrderColumnId,
+  type PesananFilters,
+} from "@/lib/domain/order-list";
+import { currentMonthRange, lastNDays, previousMonthRange, yesterdayWib } from "@/lib/domain/phase3";
 import { numId, rp } from "@/lib/format";
 import { OFFICIAL_CITIES, OFFICIAL_PROVINCES } from "@/lib/region/names";
-
-const CASES = [
-  { id: 1 as const, label: "Case 1 · Balik semua", hint: "Semua barang kembali" },
-  { id: 2 as const, label: "Case 2 · Balik sebagian", hint: "Sebagian barang hilang" },
-  { id: 3 as const, label: "Case 3 · Tidak balik semua", hint: "Semua barang hilang" },
-];
 
 const ORDER_STATUSES = ["PROCESSING", "SHIPPED", "COMPLETED", "RETURNED", "CANCELED"];
 
@@ -48,149 +59,194 @@ function blankOrder(): ManualDraft {
   };
 }
 
+function withCurrent(value: string, options: string[]): string[] {
+  if (!value || options.includes(value)) return options;
+  return [value, ...options];
+}
+
+function cell(row: OrderPageRow, id: OrderColumnId) {
+  switch (id) {
+    case "noPesanan":
+      return <>{row.noPesanan}{row.source === "manual" ? <div className="pill p-gray">Manual</div> : null}{row.lossSibling ? <div className="pill p-pur">-R</div> : null}<div className="mut">{row.customerName}</div></>;
+    case "day":
+      return row.day || "—";
+    case "channel":
+      return row.channel || "—";
+    case "store":
+      return row.storeName || "—";
+    case "sku":
+      return <>{row.sku}<div className="mut">{row.productName}</div>{row.hppMissing ? <div className="pill p-warn">HPP belum lengkap</div> : null}</>;
+    case "qty":
+      return numId(row.qty);
+    case "paymentStatus":
+      return paymentStatusLabel(row.paymentStatus);
+    case "paidAt":
+      return <>{row.paidAt || "—"}{row.paidAtSource === "settlement" ? <div className="mut">impor settlement</div> : null}</>;
+    case "sync":
+      return syncLabel(row);
+    case "syncedAt":
+      return row.syncedAt ? row.syncedAt.slice(0, 16).replace("T", " ") : "—";
+    case "dataStatus":
+      return row.dataStatus === "deleted" ? <span className="pill p-bad">Dihapus</span> : <span className="pill p-ok">Aktif</span>;
+    case "status":
+      return <>{row.status || "—"}{row.returnCase ? <div className="small mut">Case {row.returnCase}</div> : null}</>;
+    case "revenue":
+      return rp(row.revenue);
+    case "hpp":
+      return rp(row.hppAmount);
+    case "feeProduk":
+      return rp(row.feeProduk);
+    case "orderFee":
+      return rp(row.orderFee);
+    case "profitProduk":
+      return <span className={signedClass(row.profitProduk)}>{rp(row.profitProduk)}</span>;
+    case "profit":
+      return <span className={signedClass(row.profit)}>{rp(row.profit)}</span>;
+    case "pctHpp":
+      return formatPct(row.pctHpp);
+    case "pctFeeProduk":
+      return formatPct(row.pctFeeProduk);
+    case "pctFee":
+      return formatPct(row.pctFee);
+    case "pctProfit":
+      return <span className={signedClass(row.pctProfit)}>{formatPct(row.pctProfit)}</span>;
+    case "province":
+      return row.province || "—";
+    case "city":
+      return row.city || "—";
+    default:
+      return "—";
+  }
+}
+
 export function OrdersView() {
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
-  const [status, setStatus] = useState("");
-  const [channel, setChannel] = useState("");
-  const [storeName, setStoreName] = useState("");
-  const [sync, setSync] = useState<"" | "need" | "done">("");
-  const [loss, setLoss] = useState(false);
-  const [unpaid, setUnpaid] = useState(false);
-  const [sort, setSort] = useState<"" | "profit">("");
-  const [excludeReturns, setExcludeReturns] = useState(false);
-  const [excludeCancelled, setExcludeCancelled] = useState(false);
-  const [skuFilter, setSkuFilter] = useState("");
-  const [dataStatus, setDataStatus] = useState<"active" | "deleted" | "all">("active");
-  const [statusOptions, setStatusOptions] = useState<string[]>([]);
-  const [channelOptions, setChannelOptions] = useState<string[]>([]);
-  const [storeOptions, setStoreOptions] = useState<string[]>([]);
-  const [q, setQ] = useState("");
-  const [page, setPage] = useState(0);
+  const [filters, setFilters] = useState<PesananFilters>(emptyPesananFilters());
+  const filtersRef = useRef(filters);
+  filtersRef.current = filters;
   const [pageSize, setPageSize, pageReady] = usePageSize("orders", 25);
+  const [columns, setColumns] = useState<OrderColumnId[]>(defaultOrderColumns());
+  const columnsRef = useRef(columns);
+  columnsRef.current = columns;
+  const columnsInUrl = useRef(false);
+  const [options, setOptions] = useState<FilterOptions | null>(null);
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<OrderPage | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
-  const [ppn, setPpn] = useState<string | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
-  const [edit, setEdit] = useState<OrderPageRow | null>(null);
-  const [form, setForm] = useState({ sku: "", qty: "", unitPrice: "", city: "", status: "COMPLETED", returnCase: 1 as 1 | 2 | 3 });
-  const [lostQty, setLostQty] = useState("");
   const [rules, setRules] = useState(false);
   const [duplicate, setDuplicate] = useState<"overwrite" | "skip">("overwrite");
-  const [canAdd, setCanAdd] = useState(false);
+  const [canEdit, setCanEdit] = useState(false);
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState<ManualDraft>(blankOrder());
   const [skus, setSkus] = useState<{ sku: string; name: string }[]>([]);
+  const [viewNo, setViewNo] = useState<string | null>(null);
+  const [detail, setDetail] = useState<OrderDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [salesPush, setSalesPush] = useState(false);
+  const started = useRef(false);
+  const loadSeq = useRef(0);
+  const detailSeq = useRef(0);
 
-  function queryString(nextPage = page, nextFrom = from, nextTo = to, nextStatus = status, nextQ = q, nextData = dataStatus, nextChannel = channel, nextStore = storeName, nextSync = sync, nextLimit = pageSize, nextLoss = loss, nextUnpaid = unpaid, nextSort = sort, nextExclude = excludeReturns, nextSkus = skuFilter, nextExcludeCancelled = excludeCancelled) {
-    const params = new URLSearchParams({ q: nextQ, page: String(nextPage), dataStatus: nextData, limit: String(nextLimit) });
-    if (nextFrom) params.set("from", nextFrom);
-    if (nextTo) params.set("to", nextTo);
-    if (nextStatus) params.set("statuses", nextStatus);
-    if (nextChannel) params.set("channels", nextChannel);
-    if (nextStore) params.set("stores", nextStore);
-    if (nextSync) params.set("sync", nextSync);
-    if (nextLoss) params.set("loss", "1");
-    if (nextUnpaid) params.set("unpaid", "1");
-    if (nextSort === "profit") params.set("sort", "profit");
-    if (nextExclude) params.set("excludeReturns", "1");
-    if (nextExcludeCancelled) params.set("excludeCancelled", "1");
-    if (nextSkus) params.set("skus", nextSkus);
-    return params.toString();
+  function listParams(next: PesananFilters) {
+    const params = pesananSearchParams(next);
+    if (columnsInUrl.current) params.set("columns", columnsRef.current.join(","));
+    return params;
   }
 
-  async function load(nextPage = page, nextFrom = from, nextTo = to, nextStatus = status, nextQ = q, nextData = dataStatus, nextChannel = channel, nextStore = storeName, nextSync = sync, nextLimit = pageSize, nextLoss = loss, nextUnpaid = unpaid, nextSort = sort, nextExclude = excludeReturns, nextSkus = skuFilter, nextExcludeCancelled = excludeCancelled) {
+  async function load(next: PesananFilters) {
     const requestId = ++loadSeq.current;
     setLoading(true);
+    const params = listParams(next);
+    window.history.replaceState(null, "", `/pesanan?${params.toString()}`);
     try {
-      const result = await api<OrderPage>(`/api/orders?${queryString(nextPage, nextFrom, nextTo, nextStatus, nextQ, nextData, nextChannel, nextStore, nextSync, nextLimit, nextLoss, nextUnpaid, nextSort, nextExclude, nextSkus, nextExcludeCancelled)}`);
+      const result = await api<OrderPage>(`/api/orders?${params.toString()}`);
       if (requestId === loadSeq.current) setData(result);
     } finally {
       if (requestId === loadSeq.current) setLoading(false);
     }
   }
 
+  function apply(patch: Partial<PesananFilters>, keepPage = false) {
+    const next = { ...filtersRef.current, ...patch };
+    if (!keepPage) next.page = patch.page ?? 0;
+    filtersRef.current = next;
+    setFilters(next);
+    return load(next);
+  }
+
   useEffect(() => {
-    api<{ options?: { statuses?: string[]; channels?: string[]; stores?: string[] } }>("/api/dashboard", {
+    api<{ options?: FilterOptions }>("/api/dashboard", {
       method: "POST",
       body: JSON.stringify({ query: { granularity: "day" }, includeOptions: true }),
-    }).then((result) => {
-      setStatusOptions(result.options?.statuses ?? []);
-      setChannelOptions(result.options?.channels ?? []);
-      setStoreOptions(result.options?.stores ?? []);
-    }).catch(() => undefined);
-    api<AppMeta & { salesPush?: boolean }>("/api/meta").then((meta) => { setPpn(meta.ppnReportDate ?? null); setSalesPush(meta.salesPush === true); }).catch(() => undefined);
+    }).then((result) => setOptions(result.options ?? null)).catch(() => undefined);
     api<{ role?: string; permissions?: string[] }>("/api/auth/me").then((me) => {
-      setCanAdd(canMaintainMaster(me.role ?? "", me.permissions ?? [], "orders.edit"));
-    }).catch(() => setCanAdd(false));
+      setCanEdit(canMaintainMaster(me.role ?? "", me.permissions ?? [], "orders.edit"));
+    }).catch(() => setCanEdit(false));
   }, []);
-  const started = useRef(false);
-  const loadSeq = useRef(0);
+
   useEffect(() => {
     if (!pageReady || started.current) return;
     started.current = true;
     const params = new URLSearchParams(window.location.search);
-    const nextFrom = params.get("from") ?? "";
-    const nextTo = params.get("to") ?? "";
-    const nextStatus = params.get("statuses") ?? "";
-    const nextChannel = params.get("channels") ?? "";
-    const nextStore = params.get("stores") ?? "";
-    const nextQ = params.get("q") ?? "";
-    const nextLoss = params.get("loss") === "1" || params.get("loss") === "true";
-    const nextUnpaid = params.get("unpaid") === "1" || params.get("unpaid") === "true";
-    const nextSort: "" | "profit" = params.get("sort") === "profit" || (nextLoss && params.get("sort") !== "day") ? "profit" : "";
-    const nextExclude = params.get("excludeReturns") === "1" || params.get("excludeReturns") === "true";
-    const nextExcludeCancelled = params.get("excludeCancelled") === "1" || params.get("excludeCancelled") === "true";
-    const nextSkus = params.get("skus") ?? "";
-    setFrom(nextFrom);
-    setTo(nextTo);
-    setStatus(nextStatus);
-    setQ(nextQ);
-    setChannel(nextChannel);
-    setStoreName(nextStore);
-    setLoss(nextLoss);
-    setUnpaid(nextUnpaid);
-    setSort(nextSort);
-    setExcludeReturns(nextExclude);
-    setExcludeCancelled(nextExcludeCancelled);
-    setSkuFilter(nextSkus);
-    load(0, nextFrom, nextTo, nextStatus, nextQ, "active", nextChannel, nextStore, "", pageSize, nextLoss, nextUnpaid, nextSort, nextExclude, nextSkus, nextExcludeCancelled).catch((err: Error) => setError(reported(err, "Gagal memuat pesanan.")));
+    const parsed = parsePesananSearch(params, pageSize);
+    if (!params.has("limit") && !params.has("pageSize")) parsed.limit = pageSize;
+    else setPageSize(parsed.limit);
+    filtersRef.current = parsed;
+    setFilters(parsed);
+    columnsInUrl.current = params.has("columns");
+    const chosen = readOrderColumns(params.get("columns"), window.localStorage.getItem(ORDER_COLUMNS_KEY));
+    columnsRef.current = chosen;
+    setColumns(chosen);
+    load(parsed).catch((err: Error) => setError(reported(err, "Gagal memuat pesanan.")));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pageReady, pageSize]);
+  }, [pageReady]);
 
-  async function save() {
-    if (!edit) return;
-    const lineChanged = form.sku !== edit.sku || Number(form.qty) !== edit.qty || Number(form.unitPrice) !== Number(edit.unitPrice ?? 0) || form.city !== edit.city;
-    const statusChanged = form.status !== edit.status && (form.status === "RETURNED" || form.status === "CANCELED");
-    if (!lineChanged && !statusChanged) throw new Error("Tidak ada perubahan data, retur, atau cancel.");
-    if (lineChanged) {
-      await api("/api/orders/edit", {
-        method: "POST",
-        body: JSON.stringify({ noPesanan: edit.noPesanan, lineId: edit.lineId, sku: form.sku, qty: Number(form.qty), unitPrice: Number(form.unitPrice), city: form.city }),
-      });
+  function rememberQuery(value: string) {
+    const next = { ...filtersRef.current, q: value };
+    filtersRef.current = next;
+    setFilters(next);
+  }
+
+  function applyPreset(preset: PesananFilters["preset"]) {
+    if (!preset) {
+      apply({ preset: "", from: "", to: "" }).catch((err: Error) => setError(reported(err)));
+      return;
     }
-    if (statusChanged) {
-      await api("/api/orders/return", {
-        method: "POST",
-        body: JSON.stringify({
-          noPesanan: edit.noPesanan,
-          status: form.status,
-          returnCase: form.status === "RETURNED" ? form.returnCase : null,
-          lost: form.returnCase === 2 ? [{ sku: form.sku || edit.sku, qty: Number(lostQty || form.qty || edit.qty) }] : [],
-        }),
-      });
+    if (preset === "custom") {
+      apply({ preset }).catch((err: Error) => setError(reported(err)));
+      return;
     }
-    setEdit(null);
-    await load();
+    const today = currentMonthRange().to;
+    const range = preset === "month" ? currentMonthRange(today)
+      : preset === "prev" ? previousMonthRange(today)
+        : preset === "oct2026" ? { from: "2026-10-01", to: "2026-10-31" }
+          : preset === "d7" ? lastNDays(7, today)
+            : lastNDays(30, today);
+    apply({ preset, from: range.from, to: range.to }).catch((err: Error) => setError(reported(err)));
+  }
+
+  function closeView() {
+    detailSeq.current += 1;
+    setViewNo(null);
+    setDetail(null);
+    setDetailLoading(false);
+  }
+
+  function openView(noPesanan: string) {
+    const requestId = ++detailSeq.current;
+    setViewNo(noPesanan);
+    setDetail(null);
+    setDetailLoading(true);
+    api<OrderDetail>(`/api/orders/detail?no=${encodeURIComponent(noPesanan)}`)
+      .then((result) => { if (requestId === detailSeq.current) setDetail(result); })
+      .catch((err: Error) => { if (requestId === detailSeq.current) setError(reported(err, "Gagal membuka pesanan.")); })
+      .finally(() => { if (requestId === detailSeq.current) setDetailLoading(false); });
   }
 
   async function setOrderStatus(row: OrderPageRow, next: "active" | "deleted") {
     await api("/api/orders/status", { method: "POST", body: JSON.stringify({ noPesanan: row.noPesanan, dataStatus: next }) });
-    await load();
+    await load(filtersRef.current);
   }
 
   async function bulkDelete() {
@@ -212,30 +268,34 @@ export function OrdersView() {
       }
     }
     setPicked(new Set());
-    if (blocked.length) setError(reported(new Error(`${blocked.length} pesanan tidak dihapus karena sudah sync ke Accurate. Ubah status ke Cancel atau Retur, lalu sync.`)));
+    if (blocked.length) setError(reported(new Error(`${blocked.length} pesanan tidak dihapus karena sudah sync ke Accurate.`)));
     if (removed) setMessage(reportedOk(`${removed} pesanan ditandai Dihapus.`));
-    await load();
+    await load(filtersRef.current);
   }
 
   function exportOrders(format: "xlsx" | "pdf") {
     setExportOpen(false);
+    const current = filtersRef.current;
     return downloadExport(`pesanan.${format}`, {
       target: "orders",
       format,
-      from: from || null,
-      to: to || null,
-      statuses: status ? status.split(",").map((item) => item.trim()).filter(Boolean) : [],
-      q,
-      dataStatus,
-      channels: channel ? [channel] : [],
-      stores: storeName ? [storeName] : [],
-      sync,
-      loss,
-      unpaid,
-      sort,
-      excludeReturns,
-      excludeCancelled,
-      skus: skuFilter ? skuFilter.split(",").map((item) => item.trim()).filter(Boolean) : [],
+      from: current.from || null,
+      to: current.to || null,
+      statuses: current.statuses ? current.statuses.split(",").map((item) => item.trim()).filter(Boolean) : [],
+      q: current.q,
+      dataStatus: current.dataStatus,
+      channels: current.channels ? current.channels.split(",").map((item) => item.trim()).filter(Boolean) : [],
+      stores: current.stores ? current.stores.split(",").map((item) => item.trim()).filter(Boolean) : [],
+      provinces: current.provinces ? current.provinces.split(",").map((item) => item.trim()).filter(Boolean) : [],
+      cities: current.cities ? current.cities.split(",").map((item) => item.trim()).filter(Boolean) : [],
+      brands: current.brands ? current.brands.split(",").map((item) => item.trim()).filter(Boolean) : [],
+      sync: current.sync,
+      payment: current.payment,
+      special: current.special,
+      sort: current.sort,
+      excludeReturns: current.excludeReturns,
+      excludeCancelled: current.excludeCancelled,
+      skus: current.skus ? current.skus.split(",").map((item) => item.trim()).filter(Boolean) : [],
       nos: picked.size ? [...picked] : undefined,
     }).then(() => { reportedOk("Ekspor selesai."); }).catch((err: Error) => setError(reported(err, "Ekspor gagal.")));
   }
@@ -266,7 +326,7 @@ export function OrdersView() {
     });
     setAdding(false);
     setMessage(reportedOk(`Pesanan ${draft.noPesanan.trim()} disimpan sebagai manual dan masuk antrean Sinkron.`));
-    await load();
+    await load(filtersRef.current);
   }
 
   async function pullYesterday() {
@@ -274,7 +334,7 @@ export function OrdersView() {
     setMessage(`Menarik pesanan ${day} (H-1)…`);
     const result = await api<{ job: { status: string; stats?: { orders?: number; newVersions?: number } } }>("/api/jubelio/pull", { method: "POST", body: JSON.stringify({ from: day, to: day }) });
     setMessage(reportedOk(`Sync H-1 ${result.job.status}. ${result.job.stats?.orders ?? 0} pesanan dicek, ${result.job.stats?.newVersions ?? 0} versi baru.`));
-    await load();
+    await load(filtersRef.current);
   }
 
   async function upload(file: File) {
@@ -282,28 +342,51 @@ export function OrdersView() {
     formData.set("file", file);
     formData.set("mode", "raw");
     formData.set("duplicate", duplicate);
-    if (from) formData.set("from", from);
-    if (to) formData.set("to", to);
+    if (filtersRef.current.from) formData.set("from", filtersRef.current.from);
+    if (filtersRef.current.to) formData.set("to", filtersRef.current.to);
     const response = await track(fetch("/api/import", { method: "POST", body: formData }));
     const body = await response.json();
     if (!response.ok) throw new Error(body.error || "Impor gagal.");
     setMessage(reportedOk(`Impor selesai. ${duplicate === "skip" ? "Duplikat dilewati." : "Duplikat ditimpa bila berubah."} Versi baru: ${body.newVersions}.`));
-    await load();
+    await load(filtersRef.current);
   }
+
+  function toggleColumn(id: OrderColumnId) {
+    setColumns((current) => {
+      const pickedIds = current.includes(id) ? current.filter((item) => item !== id) : [...current, id];
+      const ordered = ORDER_COLUMNS.map((column) => column.id).filter((item) => pickedIds.includes(item));
+      if (!ordered.length) return current;
+      columnsRef.current = ordered;
+      window.localStorage.setItem(ORDER_COLUMNS_KEY, JSON.stringify(ordered));
+      if (columnsInUrl.current) {
+        const params = listParams(filtersRef.current);
+        window.history.replaceState(null, "", `/pesanan?${params.toString()}`);
+      }
+      return ordered;
+    });
+  }
+
+  const province = filters.provinces.includes(",") ? "" : filters.provinces;
+  const placeCities = (options?.places ?? []).filter((place) => !province || place.province === province).map((place) => place.city).filter(Boolean);
+  const cityChoices = placeCities.length ? [...new Set(placeCities)].sort((a, b) => a.localeCompare(b, "id")) : (options?.cities ?? []);
+  const visible = new Set(columns);
+  const shown = ORDER_COLUMNS.filter((column) => visible.has(column.id));
+  const presetValue = filters.preset || (filters.from || filters.to ? "custom" : "");
+  const parsedSort = parseSort(filters.sort);
 
   return (
     <div>
       <div className="pagehead">
-        <div className="desc">Perubahan data memperbarui Tgl Updated. Perubahan status biasa (bukan Retur/Cancel) tidak. Tombol Sync hanya menarik H-1. Pesanan yang sudah sync tidak bisa dihapus.</div>
+        <div className="desc">Satu baris per SKU. Lihat menampilkan detail pesanan dan biaya. Ubah status data hanya menandai Aktif atau Dihapus. Pesanan yang sudah sync ke Accurate tidak bisa dihapus, dan perubahan tidak dikirim otomatis.</div>
         <div className="actions">
-          {canAdd ? <button className="btn pri" onClick={openAdd}>Tambah</button> : null}
+          {canEdit ? <button className="btn pri" onClick={openAdd}>Tambah</button> : null}
           <ActionButton className="btn" onClick={() => pullYesterday().catch((err: Error) => setError(reported(err)))}>Sync H-1</ActionButton>
           <label className="btn">Impor<input hidden type="file" accept=".xlsx,.xls,.csv" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) upload(file).catch((err: Error) => setError(reported(err))); }} /></label>
           <select value={duplicate} onChange={(event) => setDuplicate(event.target.value as "overwrite" | "skip")} aria-label="Jika nomor pesanan sudah ada">
             <option value="overwrite">Timpa duplikat</option>
             <option value="skip">Lewati duplikat</option>
           </select>
-          <ActionButton className="btn danger" disabled={!picked.size} onClick={() => bulkDelete().catch((err: Error) => setError(reported(err)))}>Hapus massal {picked.size ? `(${picked.size})` : ""}</ActionButton>
+          {canEdit ? <ActionButton className="btn danger" disabled={!picked.size} onClick={() => bulkDelete().catch((err: Error) => setError(reported(err)))}>Hapus massal {picked.size ? `(${picked.size})` : ""}</ActionButton> : null}
           <button className="btn" onClick={() => setExportOpen(true)}>Export {picked.size ? `(${picked.size})` : ""}</button>
           <button className="btn" onClick={() => setRules(true)}>Aturan Jubelio</button>
         </div>
@@ -311,121 +394,229 @@ export function OrdersView() {
       {error ? <div className="warnbox">{error}</div> : null}
       {message ? <div className="note" style={{ marginBottom: 12 }}>{message}</div> : null}
       <div className="filterbar">
-        <div className="f grow"><label>Cari</label><input value={q} placeholder="No pesanan, SKU, pelanggan, toko…" onChange={(event) => setQ(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { setPage(0); load(0).catch((err: Error) => setError(reported(err))); } }} /></div>
-        <div className="f"><label>&nbsp;</label><ActionButton className="btn" onClick={() => { setPage(0); return load(0).catch((err: Error) => setError(reported(err, "Gagal memuat pesanan."))); }}>Cari</ActionButton></div>
-        <div className="f"><label>Dari</label><input type="date" value={from} onChange={(event) => { setFrom(event.target.value); setPage(0); load(0, event.target.value, to, status, q, dataStatus).catch((err: Error) => setError(reported(err))); }} /></div>
-        <div className="f"><label>Sampai</label><input type="date" value={to} onChange={(event) => { setTo(event.target.value); setPage(0); load(0, from, event.target.value, status, q, dataStatus).catch((err: Error) => setError(reported(err))); }} /></div>
+        <div className="f grow"><label>Cari</label><input value={filters.q} placeholder="No pesanan, SKU, pelanggan, toko…" onChange={(event) => rememberQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") apply({ q: filtersRef.current.q }).catch((err: Error) => setError(reported(err))); }} /></div>
+        <div className="f"><label>&nbsp;</label><ActionButton className="btn" onClick={() => apply({ q: filtersRef.current.q }).catch((err: Error) => setError(reported(err, "Gagal memuat pesanan.")))}>Cari</ActionButton></div>
         <div className="f"><label>Periode</label>
-          <div style={{ display: "flex", gap: 6 }}>
-            <button type="button" className="btn sm" onClick={() => { const range = currentMonthRange(); setFrom(range.from); setTo(range.to); setPage(0); load(0, range.from, range.to, status, q, dataStatus).catch((err: Error) => setError(reported(err))); }}>Bulan ini</button>
-            <button type="button" className="btn sm" onClick={() => { const range = previousMonthRange(currentMonthRange().to); setFrom(range.from); setTo(range.to); setPage(0); load(0, range.from, range.to, status, q, dataStatus).catch((err: Error) => setError(reported(err))); }}>Bulan lalu</button>
-            <button type="button" className="btn sm" onClick={() => { setFrom("2026-10-01"); setTo("2026-10-31"); setPage(0); load(0, "2026-10-01", "2026-10-31", status, q, dataStatus).catch((err: Error) => setError(reported(err))); }}>Okt 2026</button>
-          </div>
+          <select aria-label="Periode" value={presetValue} onChange={(event) => applyPreset(event.target.value as PesananFilters["preset"])}>
+            <option value="">Semua tanggal</option>
+            <option value="month">Bulan berjalan</option>
+            <option value="prev">Bulan lalu</option>
+            <option value="oct2026">Oktober 2026</option>
+            <option value="d7">7 hari</option>
+            <option value="d30">30 hari</option>
+            <option value="custom">Pilih tanggal…</option>
+          </select>
         </div>
+        <div className="f"><label>Dari</label><input type="date" value={filters.from} onChange={(event) => apply({ from: event.target.value, preset: "custom" }).catch((err: Error) => setError(reported(err)))} /></div>
+        <div className="f"><label>Sampai</label><input type="date" value={filters.to} onChange={(event) => apply({ to: event.target.value, preset: "custom" }).catch((err: Error) => setError(reported(err)))} /></div>
         <div className="f"><label>Status pesanan</label>
-          <select value={status} onChange={(event) => { setStatus(event.target.value); setPage(0); load(0, from, to, event.target.value, q, dataStatus).catch((err: Error) => setError(reported(err))); }}>
+          <select aria-label="Status pesanan" value={filters.statuses} onChange={(event) => apply({ statuses: event.target.value }).catch((err: Error) => setError(reported(err)))}>
             <option value="">Semua</option>
-            {status.includes(",") ? <option value={status}>{status}</option> : null}
-            {statusOptions.map((item) => <option key={item}>{item}</option>)}
+            {withCurrent(filters.statuses, options?.statuses ?? []).map((item) => <option key={item} value={item}>{item}</option>)}
           </select>
         </div>
-        <div className="f"><label>Channel</label>
-          <select value={channel} onChange={(event) => { setChannel(event.target.value); setPage(0); load(0, from, to, status, q, dataStatus, event.target.value, storeName, sync).catch((err: Error) => setError(reported(err))); }}>
+        <div className="f"><label>Status pembayaran</label>
+          <select aria-label="Status pembayaran" value={filters.payment} onChange={(event) => apply({ payment: event.target.value as PesananFilters["payment"] }).catch((err: Error) => setError(reported(err)))}>
             <option value="">Semua</option>
-            {(channel && !channelOptions.includes(channel) ? [channel, ...channelOptions] : channelOptions).map((item) => <option key={item}>{item}</option>)}
+            <option value="unpaid">Belum bayar</option>
+            <option value="paid">Lunas</option>
+            <option value="paid_selisih">Lunas (ada selisih)</option>
           </select>
         </div>
-        <div className="f"><label>Toko</label>
-          <select value={storeName} onChange={(event) => { setStoreName(event.target.value); setPage(0); load(0, from, to, status, q, dataStatus, channel, event.target.value, sync).catch((err: Error) => setError(reported(err))); }}>
-            <option value="">Semua</option>
-            {(storeName && !storeOptions.includes(storeName) ? [storeName, ...storeOptions] : storeOptions).map((item) => <option key={item}>{item}</option>)}
-          </select>
-        </div>
-        <div className="f"><label>Profit / bayar</label>
-          <select aria-label="Filter rugi atau belum bayar" value={loss ? "loss" : unpaid ? "unpaid" : ""} onChange={(event) => {
-            const nextLoss = event.target.value === "loss";
-            const nextUnpaid = event.target.value === "unpaid";
-            const nextSort: "" | "profit" = nextLoss ? "profit" : "";
-            setLoss(nextLoss);
-            setUnpaid(nextUnpaid);
-            setSort(nextSort);
-            setPage(0);
-            load(0, from, to, status, q, dataStatus, channel, storeName, sync, pageSize, nextLoss, nextUnpaid, nextSort).catch((err: Error) => setError(reported(err)));
-          }}>
-            <option value="">Semua</option>
-            <option value="loss">Rugi (revenue − HPP − biaya platform)</option>
-            <option value="unpaid">Belum ada pembayaran</option>
-          </select>
-        </div>
-        <div className="f"><label>Status data</label>
-          <select value={dataStatus} onChange={(event) => { const value = event.target.value as "active" | "deleted" | "all"; setDataStatus(value); setPage(0); load(0, from, to, status, q, value, channel, storeName, sync).catch((err: Error) => setError(reported(err))); }}>
-            <option value="active">Aktif</option>
-            <option value="deleted">Dihapus</option>
-            <option value="all">Semua</option>
-          </select>
-        </div>
-        <div className="f"><label>Sinkron Accurate</label>
-          <select value={sync} onChange={(event) => { const value = event.target.value as "" | "need" | "done"; setSync(value); setPage(0); load(0, from, to, status, q, dataStatus, channel, storeName, value).catch((err: Error) => setError(reported(err))); }}>
+        <div className="f"><label>Status sync</label>
+          <select aria-label="Status sync" value={filters.sync} onChange={(event) => apply({ sync: event.target.value as PesananFilters["sync"] }).catch((err: Error) => setError(reported(err)))}>
             <option value="">Semua</option>
             <option value="need">Perlu sync</option>
             <option value="done">Sudah sync</option>
           </select>
         </div>
+        <div className="f"><label>Status data</label>
+          <select aria-label="Status data" value={filters.dataStatus} onChange={(event) => apply({ dataStatus: event.target.value as PesananFilters["dataStatus"] }).catch((err: Error) => setError(reported(err)))}>
+            <option value="active">Aktif</option>
+            <option value="deleted">Dihapus</option>
+            <option value="all">Semua</option>
+          </select>
+        </div>
+        <div className="f"><label>Channel</label>
+          <select aria-label="Channel" value={filters.channels} onChange={(event) => apply({ channels: event.target.value }).catch((err: Error) => setError(reported(err)))}>
+            <option value="">Semua</option>
+            {withCurrent(filters.channels, options?.channels ?? []).map((item) => <option key={item} value={item}>{item}</option>)}
+          </select>
+        </div>
+        <div className="f"><label>Toko</label>
+          <select aria-label="Toko" value={filters.stores} onChange={(event) => apply({ stores: event.target.value }).catch((err: Error) => setError(reported(err)))}>
+            <option value="">Semua</option>
+            {withCurrent(filters.stores, options?.stores ?? []).map((item) => <option key={item} value={item}>{item}</option>)}
+          </select>
+        </div>
+        <div className="f"><label>Provinsi</label>
+          <select aria-label="Provinsi" value={filters.provinces} onChange={(event) => {
+            const nextProvince = event.target.value;
+            const allowed = (options?.places ?? []).filter((place) => !nextProvince || place.province === nextProvince).map((place) => place.city);
+            const city = !nextProvince || !allowed.length || allowed.includes(filters.cities) ? filters.cities : "";
+            apply({ provinces: nextProvince, cities: city }).catch((err: Error) => setError(reported(err)));
+          }}>
+            <option value="">Semua</option>
+            {withCurrent(filters.provinces, options?.provinces ?? []).map((item) => <option key={item} value={item}>{item}</option>)}
+          </select>
+        </div>
+        <div className="f"><label>Kota</label>
+          <select aria-label="Kota" value={filters.cities} onChange={(event) => apply({ cities: event.target.value }).catch((err: Error) => setError(reported(err)))}>
+            <option value="">Semua</option>
+            {withCurrent(filters.cities, cityChoices).map((item) => <option key={item} value={item}>{item}</option>)}
+          </select>
+        </div>
+        <div className="f"><label>Merek</label>
+          <select aria-label="Merek" value={filters.brands} onChange={(event) => apply({ brands: event.target.value }).catch((err: Error) => setError(reported(err)))}>
+            <option value="">Semua</option>
+            {withCurrent(filters.brands, options?.brands ?? []).map((item) => <option key={item} value={item}>{item}</option>)}
+          </select>
+        </div>
+        <div className="f"><label>Khusus</label>
+          <select aria-label="Filter khusus" value={filters.special} onChange={(event) => apply({ special: event.target.value as PesananFilters["special"] }).catch((err: Error) => setError(reported(err)))}>
+            <option value="">Semua</option>
+            <option value="profit">Profit pesanan positif</option>
+            <option value="loss">Rugi (profit pesanan negatif)</option>
+            <option value="zero">Profit pesanan nol</option>
+            <option value="hppMissing">HPP belum lengkap</option>
+          </select>
+        </div>
+        <div className="f"><label>Kolom</label>
+          <details>
+            <summary className="btn sm">Pilih kolom</summary>
+            <div className="note" style={{ display: "grid", gap: 4, marginTop: 6 }}>
+              {ORDER_COLUMNS.map((column) => (
+                <label key={column.id}><input type="checkbox" checked={visible.has(column.id)} onChange={() => toggleColumn(column.id)} /> {column.label}</label>
+              ))}
+            </div>
+          </details>
+        </div>
       </div>
-      {excludeReturns || excludeCancelled || skuFilter ? (
+      {filters.excludeReturns || filters.excludeCancelled || filters.skus || filters.brands ? (
         <div className="note" style={{ marginBottom: 12, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-          {excludeReturns ? <button type="button" className="pill p-warn" onClick={() => { setExcludeReturns(false); setPage(0); load(0, from, to, status, q, dataStatus, channel, storeName, sync, pageSize, loss, unpaid, sort, false, skuFilter, excludeCancelled).catch((err: Error) => setError(reported(err))); }}>Tanpa retur ×</button> : null}
-          {excludeCancelled ? <button type="button" className="pill p-warn" onClick={() => { setExcludeCancelled(false); setPage(0); load(0, from, to, status, q, dataStatus, channel, storeName, sync, pageSize, loss, unpaid, sort, excludeReturns, skuFilter, false).catch((err: Error) => setError(reported(err))); }}>Tanpa batal ×</button> : null}
-          {skuFilter ? <button type="button" className="pill p-gray" onClick={() => { setSkuFilter(""); setPage(0); load(0, from, to, status, q, dataStatus, channel, storeName, sync, pageSize, loss, unpaid, sort, excludeReturns, "", excludeCancelled).catch((err: Error) => setError(reported(err))); }}>SKU: {skuFilter} ×</button> : null}
+          {filters.excludeReturns ? <button type="button" className="pill p-warn" onClick={() => apply({ excludeReturns: false }).catch((err: Error) => setError(reported(err)))}>Tanpa retur ×</button> : null}
+          {filters.excludeCancelled ? <button type="button" className="pill p-warn" onClick={() => apply({ excludeCancelled: false }).catch((err: Error) => setError(reported(err)))}>Tanpa batal ×</button> : null}
+          {filters.skus ? <button type="button" className="pill p-gray" onClick={() => apply({ skus: "" }).catch((err: Error) => setError(reported(err)))}>SKU: {filters.skus} ×</button> : null}
+          {filters.brands ? <button type="button" className="pill p-gray" onClick={() => apply({ brands: "" }).catch((err: Error) => setError(reported(err)))}>Merek: {filters.brands} ×</button> : null}
           <span className="mut">Klik untuk melepas filter dari dashboard.</span>
         </div>
       ) : null}
-      {loss || sort === "profit" ? <div className="note" style={{ marginBottom: 12 }}>Profit pesanan = revenue − HPP − biaya platform dari seluruh baris pesanan, bukan hanya SKU yang tampil. Marketing tidak dipotong di sini. PPh dan biaya iklan GMV Max tidak mengurangi profit. Urutan dari profit terkecil bila kolom Profit pesanan aktif.</div> : null}
+      <div className="note" style={{ marginBottom: 12 }}>Profit Produk = revenue baris − HPP − Biaya Platform Produk. Profit Pesanan memakai Total Biaya Platform seluruh pesanan dan diulang di setiap baris. % Biaya Platform Produk = bagian SKU / revenue baris. % Biaya Platform = total biaya pesanan / revenue pesanan. % Profit = Profit Produk / revenue baris. Marketing tidak dipotong. PPh dan iklan GMV Max tidak mengurangi profit. Revenue nol ditampilkan “—”.</div>
       <TableShell loading={loading}>
         <div className="tscroll">
           <table className="small cards">
-            <thead><tr><th></th><th>No pesanan</th><th>Tgl</th><th>Channel</th><th>Toko</th><th>SKU</th><th className="n">Qty</th><th className="n">Revenue</th><th className="n">Laba</th><th className="n"><button type="button" className="btn sm" onClick={() => { const next = sort === "profit" ? "" : "profit"; setSort(next); setPage(0); load(0, from, to, status, q, dataStatus, channel, storeName, sync, pageSize, loss, unpaid, next).catch((err: Error) => setError(reported(err))); }}>Profit pesanan{sort === "profit" ? " ↑" : ""}</button></th><th>Status</th><th>Status data</th><th>Tgl Updated</th><th>Tgl Synced</th><th></th></tr></thead>
+            <thead>
+              <tr>
+                <th></th>
+                {shown.map((column) => {
+                  const active = parsedSort.field === column.id;
+                  return (
+                    <th key={column.id} className={column.numeric ? "n" : undefined}>
+                      <button type="button" className="btn sm" onClick={() => apply({ sort: toggleSort(filtersRef.current.sort, column.id) }).catch((err: Error) => setError(reported(err)))}>
+                        {column.label}{active ? (parsedSort.desc ? " ↓" : " ↑") : ""}
+                      </button>
+                    </th>
+                  );
+                })}
+                <th></th>
+              </tr>
+            </thead>
             <tbody>
-              {data?.rows.map((row) => {
-                const need = needsAccurateSync({ dataStatus: row.dataStatus, contentUpdatedAt: row.contentUpdatedAt, syncedAt: row.syncedAt });
+              {data?.rows.length ? data.rows.map((row) => {
+                const deleted = row.dataStatus === "deleted";
+                const blocked = !deleted && Boolean(row.synced);
                 return (
-                <tr key={row.lineId} className={row.dataStatus === "deleted" ? "deleted" : ""}>
-                  <td><input type="checkbox" checked={picked.has(row.noPesanan)} onChange={(event) => setPicked((current) => { const next = new Set(current); if (event.target.checked) next.add(row.noPesanan); else next.delete(row.noPesanan); return next; })} /></td>
-                  <td data-label="No pesanan">{row.noPesanan}{row.source === "manual" ? <div className="pill p-gray">Manual</div> : null}{row.paidVia === "manual" ? <div className="pill p-ok">Lunas (manual)</div> : null}{row.paidVia === "settlement" ? <div className="pill p-gray">Settlement</div> : null}{row.lossSibling ? <div className="pill p-pur">-R</div> : null}<div className="mut">{row.customerName}</div></td>
-                  <td data-label="Tanggal">{row.day}</td>
-                  <td data-label="Channel">{row.channel}</td>
-                  <td data-label="Toko">{row.storeName}</td>
-                  <td data-label="SKU">{row.sku}<div className="mut">{row.productName}</div>{row.hppMissing ? <div className="pill p-warn">HPP belum lengkap</div> : null}</td>
-                  <td data-label="Qty" className="n">{numId(row.qty)}</td>
-                  <td data-label="Revenue" className="n">{rp((row.revenuePerUnit ?? 0) * row.qty)}</td>
-                  <td data-label="Laba" className="n">{row.grossProfit == null ? "—" : rp(row.grossProfit)}</td>
-                  <td data-label="Profit pesanan" className="n"><span className={(row.orderProfit ?? 0) < 0 ? "dn" : undefined}>{row.orderProfit == null ? "—" : rp(row.orderProfit)}</span></td>
-                  <td data-label="Status">{row.status || "—"}{row.returnCase ? <div className="small mut">Case {row.returnCase}</div> : null}</td>
-                  <td data-label="Status data">{row.dataStatus === "deleted" ? <span className="pill p-bad">Dihapus</span> : <span className="pill p-ok">Aktif</span>}</td>
-                  <td data-label="Updated">{row.contentUpdatedAt ? row.contentUpdatedAt.slice(0, 16).replace("T", " ") : "—"}</td>
-                  <td data-label="Synced">{row.syncedAt ? row.syncedAt.slice(0, 16).replace("T", " ") : "—"}{need ? <div><span className="pill p-warn">Perlu sync</span></div> : null}</td>
-                  <td className="nowrap">
-                    <button className="btn sm" onClick={() => { setEdit(row); setForm({ sku: row.sku, qty: String(row.qty), unitPrice: String(row.unitPrice ?? ""), city: row.city, status: row.status || "COMPLETED", returnCase: row.returnCase || 1 }); setLostQty(String(row.qty)); }}>Ubah</button>
-                    {row.dataStatus === "deleted"
-                      ? <ActionButton className="btn sm" onClick={() => setOrderStatus(row, "active").then(() => setMessage(reportedOk("Pesanan dipulihkan."))).catch((err: Error) => setError(reported(err)))}>Pulihkan</ActionButton>
-                      : <ActionButton className="btn sm" disabled={Boolean(row.synced)} title={row.synced ? "Sudah sync ke Accurate — tidak bisa dihapus. Ubah status ke Cancel atau Retur, lalu sync." : "Soft delete"} onClick={() => setOrderStatus(row, "deleted").then(() => setMessage(reportedOk("Pesanan ditandai Dihapus."))).catch((err: Error) => setError(reported(err)))}>Hapus</ActionButton>}
-                  </td>
-                </tr>
+                  <tr key={row.lineId} className={deleted ? "deleted" : ""}>
+                    <td><input type="checkbox" aria-label={`Pilih ${row.noPesanan}`} checked={picked.has(row.noPesanan)} onChange={(event) => setPicked((current) => { const next = new Set(current); if (event.target.checked) next.add(row.noPesanan); else next.delete(row.noPesanan); return next; })} /></td>
+                    {shown.map((column) => <td key={column.id} data-label={column.label} className={column.numeric ? "n" : undefined}>{cell(row, column.id)}</td>)}
+                    <td className="nowrap">
+                      <button className="btn sm" onClick={() => openView(row.noPesanan)}>Lihat</button>
+                      {canEdit ? <ActionButton
+                        className="btn sm"
+                        disabled={blocked}
+                        title={blocked ? "Sudah sync ke Accurate — tidak bisa ditandai Dihapus." : deleted ? "Kembalikan ke Aktif" : "Tandai Dihapus"}
+                        onClick={() => setOrderStatus(row, deleted ? "active" : "deleted").then(() => setMessage(reportedOk(deleted ? "Pesanan dipulihkan." : "Pesanan ditandai Dihapus."))).catch((err: Error) => setError(reported(err)))}
+                      >Ubah status data</ActionButton> : null}
+                    </td>
+                  </tr>
                 );
-              })}
+              }) : loading ? null : <tr><td colSpan={shown.length + 2} className="mut">Tidak ada pesanan pada saringan ini.</td></tr>}
             </tbody>
           </table>
         </div>
         <Pager
           page={data?.page ?? 0}
-          pageSize={pageSize}
+          pageSize={filters.limit || pageSize}
           total={data?.total ?? 0}
           shown={data?.rows.length ?? 0}
-          onPage={(next) => { setPage(next); load(next).catch((err: Error) => setError(reported(err, "Gagal memuat pesanan."))); }}
-          onPageSize={(next) => { setPageSize(next); setPage(0); load(0, from, to, status, q, dataStatus, channel, storeName, sync, next).catch((err: Error) => setError(reported(err, "Gagal memuat pesanan."))); }}
+          onPage={(next) => { apply({ page: next }, true).catch((err: Error) => setError(reported(err, "Gagal memuat pesanan."))); }}
+          onPageSize={(next) => { setPageSize(next); apply({ limit: next, page: 0 }).catch((err: Error) => setError(reported(err, "Gagal memuat pesanan."))); }}
         />
-        {data ? <div className="small mut" style={{ padding: "0 12px 10px" }}>{data.orders} pesanan</div> : null}
+        {data ? <div className="small mut" style={{ padding: "0 12px 10px" }}>{data.total} baris · {data.orders} pesanan</div> : null}
       </TableShell>
+      {viewNo ? (
+        <div className="modal-bg on" onClick={(event) => { if (event.target === event.currentTarget) closeView(); }}><div className="modal" style={{ width: 880 }}>
+          <h2>Detail pesanan</h2>
+          {detailLoading ? <div className="note"><Spinner /> Memuat detail…</div> : null}
+          {detail ? (
+            <>
+              <div className="small mut">{detail.noPesanan} · {detail.channel} / {detail.storeName}</div>
+              <div className="grid g2 mt">
+                <div>Tanggal: {detail.day || "—"}</div>
+                <div>Status pesanan: {detail.status || "—"}</div>
+                <div>Pelanggan: {detail.customerName || "—"}</div>
+                <div>Provinsi / kota: {detail.province || "—"} / {detail.city || "—"}</div>
+                <div>Pembayaran: {paymentStatusLabel(detail.paymentStatus)}{detail.paidAt ? ` · ${detail.paidAt}` : ""}{detail.paidAtSource === "settlement" ? " (tanggal impor settlement)" : ""}</div>
+                <div>Sync: {syncLabel(detail)}{detail.syncedAt ? ` · ${detail.syncedAt.slice(0, 16).replace("T", " ")}` : ""}</div>
+                <div>Status data: {detail.dataStatus === "deleted" ? "Dihapus" : "Aktif"}</div>
+                <div>ID Accurate: {detail.accurateId || "—"}{detail.accurateNumber ? ` · ${detail.accurateNumber}` : ""}</div>
+              </div>
+              <div className="note mt">Profit Pesanan {rp(detail.profit)} = revenue {rp(detail.revenue)} − HPP {rp(detail.hpp)} − biaya platform {rp(detail.fee)}. Marketing tidak dipotong.</div>
+              <h3 className="mt">Baris SKU</h3>
+              <div className="tscroll"><table className="small"><thead><tr><th>SKU</th><th className="n">Qty</th><th className="n">Harga</th><th className="n">Revenue</th><th className="n">HPP</th><th className="n">Biaya Platform Produk</th><th className="n">Profit Produk</th></tr></thead><tbody>
+                {detail.lines.map((line) => (
+                  <tr key={line.lineId}>
+                    <td>{line.sku}<div className="mut">{line.productName}</div>{line.hppMissing ? <div className="pill p-warn">HPP belum lengkap</div> : null}</td>
+                    <td className="n">{numId(line.qty)}</td>
+                    <td className="n">{rp(line.unitPrice)}</td>
+                    <td className="n">{rp(line.revenue)}</td>
+                    <td className="n">{rp(line.hpp)}</td>
+                    <td className="n">{rp(line.feeShare)}</td>
+                    <td className="n"><span className={signedClass(line.profitProduk)}>{rp(line.profitProduk)}</span></td>
+                  </tr>
+                ))}
+              </tbody></table></div>
+              <h3 className="mt">Biaya platform</h3>
+              {detail.fees.length ? <table className="small"><thead><tr><th>Nama</th><th>Grup</th><th>SKU</th><th className="n">Jumlah</th><th></th></tr></thead><tbody>
+                {detail.fees.map((fee) => (
+                  <tr key={fee.id}>
+                    <td>{fee.feeName || "—"}</td>
+                    <td>{fee.feeGroup}</td>
+                    <td>{fee.sku || "—"}</td>
+                    <td className="n">{rp(fee.amount)}</td>
+                    <td>{fee.countsInProfit ? "" : <span className="pill p-gray">tidak mengurangi profit</span>}</td>
+                  </tr>
+                ))}
+              </tbody></table> : <div className="small mut">Tidak ada biaya platform.</div>}
+              <h3 className="mt">Pembayaran manual</h3>
+              {detail.payments.length ? <table className="small"><thead><tr><th>Tanggal</th><th className="n">Jumlah</th><th>Metode</th><th>Catatan</th></tr></thead><tbody>
+                {detail.payments.map((payment) => (
+                  <tr key={payment.id}><td>{payment.paidAt}</td><td className="n">{rp(payment.amount)}</td><td>{payment.method || "—"}</td><td>{payment.note || "—"}</td></tr>
+                ))}
+              </tbody></table> : <div className="small mut">Tidak ada pembayaran manual.</div>}
+              {detail.versions.length ? (
+                <>
+                  <h3 className="mt">Riwayat versi</h3>
+                  <table className="small"><thead><tr><th>Versi</th><th>Sumber</th><th>Status</th><th>Waktu</th></tr></thead><tbody>
+                    {detail.versions.map((version) => <tr key={version.id}><td>{version.versionNo}</td><td>{version.source}</td><td>{version.status || "—"}</td><td>{version.createdAt.slice(0, 16).replace("T", " ")}</td></tr>)}
+                  </tbody></table>
+                </>
+              ) : null}
+            </>
+          ) : null}
+          <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 14 }}><button className="btn" onClick={closeView}>Tutup</button></div>
+        </div></div>
+      ) : null}
       {adding ? (
         <div className="modal-bg on"><div className="modal" style={{ width: 760 }}>
           <h2>Tambah Pesanan</h2>
@@ -458,55 +649,16 @@ export function OrdersView() {
             ))}
           </tbody></table>
           <button className="btn sm mt" type="button" onClick={() => setDraft({ ...draft, lines: [...draft.lines, { sku: "", qty: "1", unitPrice: "0", unitDiskon: "0" }] })}>+ Tambah baris</button>
-          <div className="note mt">Menyimpan perubahan data (item, qty, harga, Retur/Cancel) memperbarui Tgl Updated, sehingga pesanan muncul di Sinkron ke Accurate. Perubahan status biasa tidak mengubah Tgl Updated. Sync Jubelio tidak menimpa pesanan manual ini; impor Excel memakai Timpa atau Lewati.</div>
+          <div className="note mt">Menyimpan pesanan manual memperbarui Tgl Updated, sehingga pesanan muncul di Sinkron ke Accurate. Sync Jubelio tidak menimpa pesanan manual ini; impor Excel memakai Timpa atau Lewati. Tidak ada pengiriman otomatis ke Accurate.</div>
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
             <button className="btn" onClick={() => setAdding(false)}>Batal</button>
             <ActionButton className="btn pri" onClick={() => saveAdd().catch((err: Error) => setError(reported(err)))}>Simpan</ActionButton>
           </div>
-          <datalist id="channel-opsi">{channelOptions.map((item) => <option key={item} value={item} />)}</datalist>
-          <datalist id="toko-opsi">{storeOptions.map((item) => <option key={item} value={item} />)}</datalist>
+          <datalist id="channel-opsi">{(options?.channels ?? []).map((item) => <option key={item} value={item} />)}</datalist>
+          <datalist id="toko-opsi">{(options?.stores ?? []).map((item) => <option key={item} value={item} />)}</datalist>
           <datalist id="provinsi-resmi">{OFFICIAL_PROVINCES.map((name) => <option key={name} value={name} />)}</datalist>
           <datalist id="kota-resmi-pesanan">{OFFICIAL_CITIES.filter((city) => !draft.province || city.province === draft.province).map((city) => <option key={`${city.province}-${city.name}`} value={city.name} />)}</datalist>
           <datalist id="sku-master">{skus.map((row) => <option key={row.sku} value={row.sku}>{row.name}</option>)}</datalist>
-        </div></div>
-      ) : null}
-      {edit ? (
-        <div className="modal-bg on"><div className="modal" style={{ width: 760 }}>
-          <h2>Ubah pesanan</h2>
-          <div className="small mut">{edit.noPesanan} · {edit.channel} / {edit.storeName}</div>
-          {edit.synced ? <div className="note mt">Pesanan ini sudah sync ke Accurate sehingga tidak bisa dihapus. Untuk membatalkan, ubah status ke CANCELED atau RETURNED lalu sync.</div> : null}
-          <div className="grid g2 mt">
-            <div className="f"><label>SKU</label><input value={form.sku} onChange={(event) => setForm({ ...form, sku: event.target.value })} /></div>
-            <div className="f"><label>Qty</label><input type="number" value={form.qty} onChange={(event) => setForm({ ...form, qty: event.target.value })} /></div>
-            <div className="f"><label>Harga satuan</label><input type="number" value={form.unitPrice} onChange={(event) => setForm({ ...form, unitPrice: event.target.value })} /></div>
-            <div className="f"><label>Kota</label><input value={form.city} onChange={(event) => setForm({ ...form, city: event.target.value })} /></div>
-            <div className="f"><label>Status pesanan</label>
-              <select value={form.status} onChange={(event) => setForm({ ...form, status: event.target.value })}>
-                {["PROCESSING", "SHIPPED", "COMPLETED", "RETURNED", "CANCELED"].map((item) => <option key={item}>{item}</option>)}
-              </select>
-            </div>
-          </div>
-          {form.status === "RETURNED" ? (
-            <div className="note mt">
-              <b>Jenis retur</b>
-              <div className="choice">
-                {CASES.map((item) => (
-                  <label key={item.id} className={form.returnCase === item.id ? "on" : ""}>
-                    <input type="radio" checked={form.returnCase === item.id} onChange={() => setForm({ ...form, returnCase: item.id })} />
-                    <span><b>{item.label}</b><div className="small mut">{item.hint}</div></span>
-                  </label>
-                ))}
-              </div>
-              {form.returnCase === 2 ? <div className="f mt"><label>Qty hilang untuk SKU {form.sku || edit.sku} (harga 0, channel Internal, toko Barang Hilang)</label><input type="number" value={lostQty} onChange={(event) => setLostQty(event.target.value)} /></div> : null}
-              {form.returnCase === 3 ? <div className="small mut mt">Case 3 membuat pesanan -R untuk semua produk pesanan ini, harga 0.</div> : null}
-              <div className="small mut mt">Harga retur di web tidak di-nol-kan. Case 2 dan 3 membuat pesanan -R terpisah.</div>
-            </div>
-          ) : null}
-          {form.status === "CANCELED" ? <div className="warnbox mt">{booksClosed(edit.day, ppn) ? "Pesanan ini sudah tutup buku. Cancel tidak diproses otomatis ke Accurate — di antrean hanya bisa diabaikan, lalu Finance menangani manual." : salesPush ? "Cancel mengubah status menjadi CANCELED dan tidak men-soft-delete pesanan. Accurate menghapus penjualan saat sync." : "Cancel mengubah status menjadi CANCELED dan tidak men-soft-delete pesanan. Accurate menghapus penjualan saat sync. Pengiriman masih ditahan guard."}</div> : null}
-          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
-            <button className="btn" onClick={() => setEdit(null)}>Batal</button>
-            <ActionButton className="btn pri" onClick={() => save().then(() => setMessage(reportedOk("Perubahan pesanan disimpan."))).catch((err: Error) => setError(reported(err)))}>Simpan</ActionButton>
-          </div>
         </div></div>
       ) : null}
       {exportOpen ? (

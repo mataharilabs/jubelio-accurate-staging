@@ -2,6 +2,7 @@ import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import * as XLSX from "xlsx";
 import type { DashboardReport, OrderPageRow, SyncBatch, SyncBatchItem, SyncReviewRow } from "@/lib/db/types";
 import { dayLabel } from "@/lib/domain/aggregate";
+import { paymentStatusLabel } from "@/lib/domain/order-list";
 import { storeProfit } from "@/lib/marketing/allocate";
 
 const COLS = [
@@ -25,12 +26,17 @@ const COLS = [
   "Status",
   "Nama Produk",
   "HPP",
-  "Laba Kotor",
+  "Biaya Platform Produk",
+  "Total Biaya Platform",
+  "Profit Produk",
+  "Profit Pesanan",
+  "Status Pembayaran",
+  "Tgl Pembayaran",
 ] as const;
 
 export function ordersSheet(rows: OrderPageRow[]): Buffer {
   const data = rows.map((row) => ({
-    "Tanggal Pesanan": row.tanggal.replace("T", " "),
+    "Tanggal Pesanan": (row.tanggal ?? "").replace("T", " "),
     "No Pesanan": row.noPesanan,
     Channel: row.channel,
     "Store Name": row.storeName,
@@ -49,8 +55,13 @@ export function ordersSheet(rows: OrderPageRow[]): Buffer {
     Kurir: row.kurir,
     Status: row.status,
     "Nama Produk": row.productName,
-    HPP: row.hpp ?? "",
-    "Laba Kotor": row.grossProfit ?? "",
+    HPP: row.hppAmount ?? "",
+    "Biaya Platform Produk": row.feeProduk ?? "",
+    "Total Biaya Platform": row.orderFee ?? row.fee ?? "",
+    "Profit Produk": row.profitProduk ?? row.grossProfit ?? "",
+    "Profit Pesanan": row.profit ?? row.orderProfit ?? "",
+    "Status Pembayaran": row.paymentStatus ? paymentStatusLabel(row.paymentStatus) : "",
+    "Tgl Pembayaran": row.paidAt ?? "",
   }));
   const book = XLSX.utils.book_new();
   const sheet = XLSX.utils.json_to_sheet(data, { header: [...COLS] });
@@ -142,7 +153,7 @@ export async function pdfOrders(rows: OrderPageRow[]): Promise<Buffer> {
   page.drawText(safe(`${rows.length} baris · format bersih 17 kolom ringkas di PDF`), { x: 32, y, size: 10, font, color: rgb(0.4, 0.44, 0.52) });
   y -= 22;
   for (const row of rows.slice(0, 28)) {
-    const line = `${row.day}  ${row.noPesanan}  ${row.channel}  ${row.sku}  qty ${row.qty}  ${Math.round(row.subTotal ?? 0)}`;
+    const line = `${row.day}  ${row.noPesanan}  ${row.sku}  rev ${Math.round(row.revenue ?? 0)}  produk ${Math.round(row.profitProduk ?? 0)}  pesanan ${Math.round(row.profit ?? row.orderProfit ?? 0)}`;
     page.drawText(safe(line).slice(0, 120), { x: 32, y, size: 9, font, color: rgb(0.1, 0.12, 0.18) });
     y -= 16;
     if (y < 40) break;

@@ -351,6 +351,8 @@ export type FilterOptions = {
   statuses: string[];
   couriers: string[];
   skus: string[];
+  brands?: string[];
+  places?: { province: string; city: string }[];
   minDay: string | null;
   maxDay: string | null;
 };
@@ -376,11 +378,22 @@ export type OrderQuery = {
   dataStatus?: "active" | "deleted" | "all";
   channels?: string[];
   stores?: string[];
+  provinces?: string[];
+  cities?: string[];
+  brands?: string[];
   sync?: "" | "need" | "done";
   loss?: boolean;
   unpaid?: boolean;
-  /** `profit` lists the smallest order profit first. */
-  sort?: "" | "profit";
+  /** `paid`, `unpaid`, or `paid_selisih`. Legacy `unpaid` still means unpaid. */
+  payment?: "" | "unpaid" | "paid" | "paid_selisih";
+  /** `profit`, `loss`, `zero`, or `hppMissing`. Legacy `loss` still means rugi. */
+  special?: "" | "profit" | "loss" | "zero" | "hppMissing";
+  /**
+   * `field` ascending or `-field` descending.
+   * Legacy `profit` (no sign) stays ascending Profit Pesanan, worst first.
+   * Empty means newest day, then no pesanan.
+   */
+  sort?: string;
   /** Drop RETURNED lines. Master Pesanan leaves this off unless a dashboard link sets it. */
   excludeReturns?: boolean;
   /** Drop cancelled lines. Used by the thin-margin links. */
@@ -416,10 +429,35 @@ export type OrderPageRow = {
   kurir: string;
   status: string;
   flags: string[];
+  /** Unit HPP (DPP). The list column uses `hppAmount`. */
   hpp?: number | null;
+  /** Line HPP including PPN. Missing cost counts as 0. */
+  hppAmount?: number | null;
+  hppCarried?: boolean;
   hppMissing?: boolean;
+  /** Line revenue after discount. */
+  revenue?: number | null;
+  /** This line's share of the reducing platform fee. */
+  feeProduk?: number | null;
+  /** Order reducing platform fee, repeated on every line. */
+  orderFee?: number | null;
+  /** Same as orderFee. Kept so older readers of the list payload still see the order total. */
+  fee?: number | null;
+  /** Line profit: revenue − HPP − fee share. Marketing is not included. */
+  profitProduk?: number | null;
   grossProfit?: number | null;
+  /** Order profit, repeated on every line of the pesanan. Marketing is not included. */
+  profit?: number | null;
   orderProfit?: number | null;
+  pctHpp?: number | null;
+  /** Line fee share / line revenue. */
+  pctFeeProduk?: number | null;
+  /** Order fee / order revenue, repeated on every line. */
+  pctFee?: number | null;
+  pctProfit?: number | null;
+  paymentStatus?: "unpaid" | "paid" | "paid_selisih" | null;
+  paidAt?: string | null;
+  paidAtSource?: "payment" | "settlement" | null;
   dataStatus?: "active" | "deleted";
   contentUpdatedAt?: string | null;
   returnCase?: 1 | 2 | 3 | null;
@@ -429,6 +467,83 @@ export type OrderPageRow = {
   synced?: boolean;
   source?: string;
   paidVia?: "settlement" | "manual" | null;
+};
+
+export type OrderDetailLine = {
+  lineId: string;
+  sku: string;
+  productName: string;
+  qty: number;
+  unitPrice: number | null;
+  revenue: number;
+  hpp: number;
+  hppMissing: boolean;
+  feeShare: number;
+  profitProduk: number;
+  pctHpp: number | null;
+  pctFee: number | null;
+  pctProfit: number | null;
+};
+
+export type OrderDetailFee = {
+  id: string;
+  sku: string | null;
+  feeGroup: string;
+  feeName: string;
+  amount: number;
+  reducesProfit: boolean;
+  countsInProfit: boolean;
+};
+
+export type OrderDetailPayment = {
+  id: string;
+  amount: number;
+  paidAt: string;
+  method: string;
+  note: string;
+};
+
+export type OrderDetailVersion = {
+  id: string;
+  versionNo: number;
+  source: string;
+  createdAt: string;
+  status: string;
+};
+
+export type OrderDetail = {
+  found?: boolean;
+  noPesanan: string;
+  day: string;
+  tanggal: string;
+  channel: string;
+  storeName: string;
+  status: string;
+  customerName: string;
+  customerCode: string;
+  province: string;
+  city: string;
+  kurir: string;
+  dataStatus: "active" | "deleted";
+  contentUpdatedAt: string | null;
+  returnCase: 1 | 2 | 3 | null;
+  lossSibling: boolean;
+  revenue: number;
+  hpp: number;
+  fee: number;
+  profit: number;
+  paymentStatus: "unpaid" | "paid" | "paid_selisih" | null;
+  paidVia: "settlement" | "manual" | null;
+  paidAt: string | null;
+  paidAtSource: "payment" | "settlement" | null;
+  syncedAt: string | null;
+  synced: boolean;
+  accurateId: string | null;
+  accurateNumber: string | null;
+  lines: OrderDetailLine[];
+  fees: OrderDetailFee[];
+  payments: OrderDetailPayment[];
+  versions: OrderDetailVersion[];
 };
 
 export type OrderPage = {
