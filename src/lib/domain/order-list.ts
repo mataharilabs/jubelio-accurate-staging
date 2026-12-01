@@ -341,7 +341,8 @@ export function dashboardOrderHref(input: {
   filters.brands = (extra.brand ? [extra.brand] : input.brands ?? []).join(",");
   filters.skus = extra.skus ?? (input.skus ?? []).join(",");
   filters.excludeReturns = input.includeReturns === false;
-  filters.excludeCancelled = Boolean(extra.excludeCancelled);
+  // Dashboard figures never include cancelled orders. Opt out only with an explicit false.
+  filters.excludeCancelled = extra.excludeCancelled !== false;
   filters.special = extra.special ?? (extra.loss ? "loss" : "");
   filters.payment = extra.payment ?? (extra.unpaid ? "unpaid" : "");
   filters.sort = extra.sort ?? "";

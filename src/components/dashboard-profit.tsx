@@ -473,7 +473,7 @@ export function ScrollRank({
         <div className="top-scroll">
           {rows.map((row, index) => {
             const width = Math.max(3, (Math.abs(row.value) / max) * 100);
-            const barClass = row.value < 0 ? "bad" : row.valueIsProfit && row.value > 0 ? "ok" : "";
+            const barClass = row.valueIsProfit && row.value < 0 ? "bad" : row.valueIsProfit && row.value > 0 ? "ok" : "";
             const name = row.href ? <Link href={row.href}>{row.title}</Link> : row.title;
             return (
               <div className="top-row" key={row.key}>

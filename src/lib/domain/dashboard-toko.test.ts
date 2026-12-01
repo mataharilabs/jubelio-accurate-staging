@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { dashboardOrderHref, parseSort } from "@/lib/domain/order-list";
 import {
   DASHBOARD_METRICS,
+  DASHBOARD_ORDER_PRELOAD,
+  DASHBOARD_UNPAID_LIMIT,
   DEFAULT_DASHBOARD_METRIC,
   METRIC_LABEL,
   TOKO_SECTIONS,
@@ -74,6 +76,13 @@ describe("dashboard toko contract", () => {
     expect(ranked.topOrders.gross.map((row) => row.noPesanan)).toEqual(["high", "mid", "low"]);
     expect(ranked.topOrders.net.map((row) => row.noPesanan)).toEqual(["high", "low", "mid"]);
     expect(rankUnpaidOrders(rows).map((row) => row.noPesanan)).toEqual(["high", "low"]);
+    expect(DASHBOARD_UNPAID_LIMIT).toBe(20);
+    expect(DASHBOARD_ORDER_PRELOAD).toBe(40);
+    const many = Array.from({ length: 25 }, (_, index) => order({ noPesanan: `U-${index}`, net: index + 1, gross: index + 1 }));
+    const unpaid = rankUnpaidOrders(many);
+    expect(unpaid).toHaveLength(20);
+    expect(unpaid[0]?.noPesanan).toBe("U-24");
+    expect(unpaid.at(-1)?.noPesanan).toBe("U-5");
   });
 
   it("builds Master Pesanan links for a metric, a dimension, and one order", () => {
@@ -106,6 +115,7 @@ describe("dashboard toko contract", () => {
     expect(params.get("brands")).toBe("Bee");
     expect(params.get("sort")).toBe("-revenue");
     expect(params.get("excludeReturns")).toBe("1");
+    expect(params.get("excludeCancelled")).toBe("1");
 
     const one = dashboardOrderHref({
       from: "2026-10-01",
@@ -116,6 +126,8 @@ describe("dashboard toko contract", () => {
     const oneParams = new URLSearchParams(one.slice(one.indexOf("?") + 1));
     expect(oneParams.get("q")).toBe("12198925018-12275343513");
     expect(oneParams.get("sort")).toBe("profit");
+    expect(oneParams.get("excludeReturns")).toBe("1");
+    expect(oneParams.get("excludeCancelled")).toBe("1");
 
     const unpaid = dashboardOrderHref({
       from: "2026-10-01",
@@ -125,6 +137,40 @@ describe("dashboard toko contract", () => {
     const unpaidParams = new URLSearchParams(unpaid.slice(unpaid.indexOf("?") + 1));
     expect(unpaidParams.get("payment")).toBe("unpaid");
     expect(unpaidParams.get("unpaid")).toBe("1");
+    expect(unpaidParams.get("excludeCancelled")).toBe("1");
+  });
+
+  it("keeps Master Pesanan on the same cancel and return rules as the dashboard", () => {
+    const page = dashboardOrderHref({
+      from: "2026-10-01",
+      to: "2026-10-31",
+      includeReturns: false,
+    });
+    const pageParams = new URLSearchParams(page.slice(page.indexOf("?") + 1));
+    expect(pageParams.get("excludeCancelled")).toBe("1");
+    expect(pageParams.get("excludeReturns")).toBe("1");
+
+    const store = dashboardOrderHref({
+      from: "2026-10-01",
+      to: "2026-10-31",
+      includeReturns: false,
+      extra: { store: "Bee & Flower", excludeCancelled: true },
+    });
+    const storeParams = new URLSearchParams(store.slice(store.indexOf("?") + 1));
+    expect(storeParams.get("stores")).toBe("Bee & Flower");
+    expect(storeParams.get("excludeCancelled")).toBe("1");
+    expect(storeParams.get("excludeReturns")).toBe("1");
+
+    const withReturns = dashboardOrderHref({
+      from: "2026-10-01",
+      to: "2026-10-31",
+      includeReturns: true,
+      extra: { channel: "BliBli" },
+    });
+    const returnParams = new URLSearchParams(withReturns.slice(withReturns.indexOf("?") + 1));
+    expect(returnParams.get("channels")).toBe("BliBli");
+    expect(returnParams.get("excludeCancelled")).toBe("1");
+    expect(returnParams.get("excludeReturns")).toBeNull();
   });
 
   it("sends marketing to its own page with the same period and store", () => {

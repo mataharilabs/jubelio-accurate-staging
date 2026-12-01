@@ -34,8 +34,11 @@ export const TOKO_SECTIONS = [
 
 export type TokoSection = (typeof TOKO_SECTIONS)[number];
 
-/** How many ranked orders the report preloads so the card can scroll past the first screen. */
+/** How many best and worst orders the report preloads so those cards can scroll past the first ten. */
 export const DASHBOARD_ORDER_PRELOAD = 40;
+
+/** Pesanan Belum Terbayarkan is Top 20. */
+export const DASHBOARD_UNPAID_LIMIT = 20;
 
 /** How many dimension rows a Top 10 card keeps in its scroller. The rest open in Master Pesanan. */
 export const DASHBOARD_LIST_PRELOAD = 40;
@@ -93,8 +96,8 @@ export function rankOrderSets(rows: readonly DashboardOrderRow[], limit = DASHBO
   };
 }
 
-/** Unpaid orders, largest revenue first. Not the sales-metric ranking. */
-export function rankUnpaidOrders(rows: readonly DashboardOrderRow[], limit = DASHBOARD_ORDER_PRELOAD): DashboardOrderRow[] {
+/** Unpaid orders, largest revenue first. Not the sales-metric ranking. Top 20. */
+export function rankUnpaidOrders(rows: readonly DashboardOrderRow[], limit = DASHBOARD_UNPAID_LIMIT): DashboardOrderRow[] {
   return rankOrderSets(rows.filter((row) => row.net !== 0), limit).topOrders.net;
 }
 

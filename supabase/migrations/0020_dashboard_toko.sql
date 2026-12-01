@@ -572,7 +572,7 @@ begin
         select * from order_rows
         where not has_fee and not has_payment and coalesce(net, 0) <> 0
         order by net desc, no_pesanan
-        limit 40
+        limit 20
       ) picked
     ), '[]'::jsonb)
   ) into result;

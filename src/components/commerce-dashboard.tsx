@@ -12,6 +12,7 @@ import { dayShort } from "@/lib/domain/aggregate";
 import {
   DASHBOARD_LIST_PRELOAD,
   DASHBOARD_METRICS,
+  DASHBOARD_UNPAID_LIMIT,
   DEFAULT_DASHBOARD_METRIC,
   METRIC_LABEL,
   TOKO_SECTIONS,
@@ -152,7 +153,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
   const contribution = A ? A.net - A.fee : 0;
   const priorContribution = C ? C.net - C.fee : undefined;
 
-  function orderHref(extra: { loss?: boolean; unpaid?: boolean; channel?: string; store?: string; province?: string; city?: string; brand?: string; skus?: string; sort?: string; excludeCancelled?: boolean; payment?: "paid" | "unpaid" | "paid_selisih"; special?: "profit" | "loss" | "zero" | "hppMissing"; q?: string }) {
+  function orderHref(extra: { loss?: boolean; unpaid?: boolean; channel?: string; store?: string; province?: string; city?: string; brand?: string; skus?: string; sort?: string; payment?: "paid" | "unpaid" | "paid_selisih"; special?: "profit" | "loss" | "zero" | "hppMissing"; q?: string } = {}) {
     return dashboardOrderHref({
       from,
       to,
@@ -165,7 +166,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
       skus: query.skus,
       brands: query.brands,
       includeReturns,
-      extra,
+      extra: { ...extra, excludeCancelled: true },
     });
   }
 
@@ -271,7 +272,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
       meta: [row.platform, row.channels.length ? row.channels.join(" + ") : ""].filter(Boolean).join(" · "),
       value: row.spend,
     }));
-  const unpaidRows: RankItem[] = (report?.unpaidOrders ?? []).map((row) => ({
+  const unpaidRows: RankItem[] = (report?.unpaidOrders ?? []).slice(0, DASHBOARD_UNPAID_LIMIT).map((row) => ({
     key: `unpaid:${row.noPesanan}`,
     href: orderHref({ q: row.noPesanan, payment: "unpaid", unpaid: true }),
     title: row.noPesanan || "—",
@@ -428,7 +429,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
           ) : (
             <>
               <ProductLossList title="Produk rugi" hint="profit = revenue − HPP − biaya platform, paling negatif di atas · klik membuka pesanan SKU itu" rows={losingProducts} loading={loading} href={(row) => orderHref({ skus: row.sku || row.key, sort: "profit" })} empty="Tidak ada produk dengan profit di bawah nol." />
-              <ProductLossList title="Margin tipis (<10%)" hint="masih untung, margin di bawah 10%" rows={thinProducts} loading={loading} href={(row) => orderHref({ skus: row.sku || row.key, sort: "profit", excludeCancelled: true })} empty="Tidak ada produk dengan margin di bawah 10%." />
+              <ProductLossList title="Margin tipis (<10%)" hint="masih untung, margin di bawah 10%" rows={thinProducts} loading={loading} href={(row) => orderHref({ skus: row.sku || row.key, sort: "profit" })} empty="Tidak ada produk dengan margin di bawah 10%." />
               <TopProfit rows={report?.topProfit ?? []} loading={loading} />
               <div className="note mt">10 SKU teratas {(topShare(10) * 100).toFixed(1).replace(".", ",")}% revenue. 20 SKU teratas {(topShare(20) * 100).toFixed(1).replace(".", ",")}% revenue. {losingProducts.length} SKU rugi, total {rp(losingProducts.reduce((sum, row) => sum + row.profit, 0))}.</div>
               <WaterfallTable title="Penjualan per Produk" rows={productRows} compareRows={compare ? previousProducts : undefined} loading={loading} withMarketing={false} showUnits showReturns />
