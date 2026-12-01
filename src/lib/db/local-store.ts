@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { CleanLine } from "@/lib/cleanup/rapikan";
 import { sanitizeSettings } from "@/lib/db/defaults";
-import { prepareAutoBundles } from "@/lib/domain/bundle-weight";
+import { coveredByLegacyWeight, prepareAutoBundles } from "@/lib/domain/bundle-weight";
 import { planCancels, planImport } from "@/lib/domain/plan";
 import { shouldPersistImport } from "@/lib/jubelio/schedule";
 import { pageOrderLines, type ListLine, type OrderMoneyFact } from "@/lib/domain/order-list";
@@ -791,7 +791,8 @@ export class LocalStore implements DataStore {
   }
   async ensureAutoBundles(bundles: { bundleSku: string; basis: "price" | "equal"; components: { sku: string; qty: number; weightPct: number }[] }[]) {
     const existing = new Set((this.db.bundleComponents ?? []).map((row) => row.bundleSku));
-    const ready = prepareAutoBundles(bundles, existing);
+    const keys = this.db.weights.map((row) => row.bundleKey);
+    const ready = prepareAutoBundles(bundles, existing).filter((bundle) => !coveredByLegacyWeight(bundle.bundleSku, bundle.components.map((row) => row.sku), keys));
     if (!ready.length) return [];
     const now = new Date().toISOString();
     const created: string[] = [];
