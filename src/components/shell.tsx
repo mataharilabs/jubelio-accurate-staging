@@ -10,6 +10,7 @@ type NavLink = { href: string; label: string; group: string; soon?: boolean; bad
 const LINKS: NavLink[] = [
   { href: "/", label: "Toko", group: "Dashboard" },
   { href: "/produk", label: "Produk", group: "Dashboard" },
+  { href: "/calculator", label: "Calculator", group: "Dashboard" },
   { href: "/pesanan", label: "Pesanan", group: "Master Data" },
   { href: "/produk/daftar", label: "Produk", group: "Master Data" },
   { href: "/produk/merek", label: "Brand", group: "Master Data" },
@@ -32,6 +33,7 @@ const GROUPS = ["Dashboard", "Master Data", "Sinkron ke Accurate", "Pengaturan"]
 const TITLES: Record<string, { crumb: string; title: string }> = {
   "/": { crumb: "Dashboard", title: "Toko" },
   "/produk": { crumb: "Dashboard", title: "Produk" },
+  "/calculator": { crumb: "Dashboard", title: "Calculator" },
   "/pesanan": { crumb: "Master Data", title: "Pesanan" },
   "/produk/daftar": { crumb: "Master Data", title: "Produk" },
   "/produk/merek": { crumb: "Master Data", title: "Brand" },
@@ -93,10 +95,11 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
   const [email, setEmail] = useState("");
   const [role, setRole] = useState("");
+  const [permissions, setPermissions] = useState<string[] | null>(null);
   const [pending, setPending] = useState<Pending>({ channel: 0, geo: 0, bundle: 0, hpp: 0, orders: 0 });
 
   useEffect(() => {
-    api<{ email: string; role?: string }>("/api/auth/me").then((me) => { setEmail(me.email); setRole(me.role ?? ""); }).catch(() => setEmail(""));
+    api<{ email: string; role?: string; permissions?: string[] }>("/api/auth/me").then((me) => { setEmail(me.email); setRole(me.role ?? ""); setPermissions(me.permissions ?? []); }).catch(() => setEmail(""));
     api<Pending>("/api/pending").then(setPending).catch(() => undefined);
   }, [pathname]);
 
@@ -121,7 +124,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           {GROUPS.map((group) => (
             <div key={group}>
               <div className="sec">{group}</div>
-              {LINKS.filter((link) => link.group === group).map((link) => {
+              {LINKS.filter((link) => link.group === group && (link.href !== "/calculator" || permissions == null || permissions.includes("dashboard.view"))).map((link) => {
                 const count = link.badge ? pending[link.badge] : 0;
                 return (
                   <Link key={link.href} href={link.href} className={activeHref === link.href ? "on" : ""} onClick={() => setOpen(false)}>
