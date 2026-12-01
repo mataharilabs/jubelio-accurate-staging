@@ -11,6 +11,7 @@ import { api } from "@/lib/api-client";
 import type { DashboardQuery, DashboardReport, FilterOptions, GroupRow, MatrixRow } from "@/lib/db/types";
 import { dayShort } from "@/lib/domain/aggregate";
 import { feeCoverageRatio, storeProfit } from "@/lib/marketing/allocate";
+import { dashboardOrderHref } from "@/lib/domain/order-list";
 import { currentMonthRange, lastNDays, previousEqualWindow, previousMonthRange } from "@/lib/domain/phase3";
 import { numId, rp, rpCompact } from "@/lib/format";
 
@@ -152,20 +153,21 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
   const headline = A ? (mode === "toko" ? A.net - A.hpp - A.fee - A.marketing : A.profit) : 0;
   const priorHeadline = C ? (mode === "toko" ? C.net - C.hpp - C.fee - C.marketing : C.profit) : undefined;
 
-  function orderHref(extra: { loss?: boolean; unpaid?: boolean; channel?: string; store?: string; skus?: string; sort?: "profit"; excludeCancelled?: boolean }) {
-    const params = new URLSearchParams();
-    if (from) params.set("from", from);
-    if (to) params.set("to", to);
-    if (extra.channel) params.set("channels", extra.channel);
-    if (extra.store) params.set("stores", extra.store);
-    if (extra.skus) params.set("skus", extra.skus);
-    if (extra.sort) params.set("sort", extra.sort);
-    if (query.statuses.length) params.set("statuses", query.statuses.join(","));
-    if (!includeReturns) params.set("excludeReturns", "1");
-    if (extra.excludeCancelled) params.set("excludeCancelled", "1");
-    if (extra.loss) params.set("loss", "1");
-    if (extra.unpaid) params.set("unpaid", "1");
-    return `/pesanan?${params.toString()}`;
+  function orderHref(extra: { loss?: boolean; unpaid?: boolean; channel?: string; store?: string; province?: string; city?: string; brand?: string; skus?: string; sort?: string; excludeCancelled?: boolean; payment?: "paid" | "unpaid" | "paid_selisih"; special?: "profit" | "loss" | "zero" | "hppMissing" }) {
+    return dashboardOrderHref({
+      from,
+      to,
+      preset,
+      statuses: query.statuses,
+      channels: query.channels,
+      stores: query.stores,
+      provinces: query.provinces,
+      cities: query.cities,
+      skus: query.skus,
+      brands: query.brands,
+      includeReturns,
+      extra,
+    });
   }
 
   function toProfit(row: GroupRow, key = row.key): ProfitRow {

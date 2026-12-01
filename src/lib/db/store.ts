@@ -14,6 +14,7 @@ import type {
   FieldChange,
   FilterOptions,
   ImportResult,
+  OrderDetail,
   OrderPage,
   OrderQuery,
   OrderVersion,
@@ -70,6 +71,7 @@ export interface DataStore {
   dashboard(query: DashboardQuery): Promise<DashboardReport>;
   filterOptions(): Promise<FilterOptions>;
   listOrders(query: OrderQuery): Promise<OrderPage>;
+  orderDetail(noPesanan: string): Promise<OrderDetail>;
   editLine(noPesanan: string, lineId: string, patch: { sku?: string; qty?: number; unitPrice?: number; city?: string }, by: string): Promise<void>;
   deleteLine(noPesanan: string, lineId: string, by: string): Promise<void>;
   setDataStatus(noPesanan: string, dataStatus: "active" | "deleted"): Promise<void>;

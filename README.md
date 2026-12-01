@@ -67,6 +67,7 @@ select vault.create_secret('<<CRON_SECRET dari Vercel>>', 'cron_secret', 'Jubeli
 8. `supabase/migrations/0008_phase3.sql` — tanggal mapping, HPP `updated_at`, `synced_at`, status data pesanan, kasus retur, tautan pesanan `-R`, dan `sync_log`. Tidak menghapus data dan tidak menyentuh `batches` / `sales_lines`. Pengiriman jual/retur ke Accurate tetap mati sampai `ACCURATE_SALES_PUSH=enabled`.
 9. `supabase/migrations/0009_order_filters.sql` — filter channel, toko, dan antrean sync pada `orders_page`.
 10. `supabase/migrations/0010_manual_master.sql` — sumber pesanan `manual`, kolom kode brand dan keterangan kategori, serta izin `orders.edit` untuk peran Admin. Jalankan manual di SQL Editor setelah 0009. Jangan lewat aplikasi dan jangan memanggil `/api/seed`. Tidak menyentuh `batches` / `sales_lines`. Sebelum file ini dijalankan, simpan pesanan manual di Supabase ditolak oleh check constraint.
+11. `supabase/migrations/0019_orders_master.sql` — daftar pesanan tetap satu baris per SKU, dengan Profit Produk, Profit Pesanan, status pembayaran (termasuk Lunas ada selisih), filter provinsi/kota/merek, dan urutan di server. Juga `order_detail` untuk tampilan Lihat, plus `places` dan `brands` pada `dashboard_options`. Jalankan manual di SQL Editor setelah 0018. Jangan lewat aplikasi dan jangan memanggil `/api/seed`. Tidak menyentuh `batches` / `sales_lines`. Sebelum file ini dijalankan, filter baru dan kolom pembayaran di Supabase belum aktif.
 
 Peran `Super Admin` ikut terisi. Untuk mengangkat login yang sudah ada (ganti emailnya):
 
