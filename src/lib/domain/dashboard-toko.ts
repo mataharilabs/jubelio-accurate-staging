@@ -98,7 +98,10 @@ export function rankOrderSets(rows: readonly DashboardOrderRow[], limit = DASHBO
 
 /** Unpaid orders, largest revenue first. Not the sales-metric ranking. Top 20. */
 export function rankUnpaidOrders(rows: readonly DashboardOrderRow[], limit = DASHBOARD_UNPAID_LIMIT): DashboardOrderRow[] {
-  return rankOrderSets(rows.filter((row) => row.net !== 0), limit).topOrders.net;
+  return [...rows]
+    .filter((row) => row.net !== 0)
+    .sort((a, b) => (b.net - a.net) || a.noPesanan.localeCompare(b.noPesanan, "id"))
+    .slice(0, limit);
 }
 
 /** Marketing is not an order filter. `from` selects the month the marketing page already uses. */

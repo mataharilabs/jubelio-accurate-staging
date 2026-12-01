@@ -25,6 +25,7 @@ import {
 } from "@/lib/domain/dashboard-toko";
 import { dashboardOrderHref, signedClass } from "@/lib/domain/order-list";
 import { currentMonthRange, lastNDays, previousEqualWindow, previousMonthRange } from "@/lib/domain/phase3";
+import { feeCoverageRatio } from "@/lib/marketing/allocate";
 import { numId, rp, rpCompact } from "@/lib/format";
 
 type Mode = "toko" | "produk";
@@ -33,6 +34,16 @@ type Preset = "month" | "prev" | "oct2026" | "d7" | "d30" | "custom";
 
 function trendValue(row: { gross?: number; net?: number; profit?: number; hpp?: number; fee?: number } | undefined, metric: Metric): number {
   return metricValue(row, metric);
+}
+
+function rowNotes(row: { miss?: boolean; mpNet?: number; mpCovered?: number }, kind: string): string | undefined {
+  const notes: string[] = [];
+  if (row.miss) notes.push("HPP belum lengkap");
+  if ((kind === "store" || kind === "channel") && row.mpNet != null) {
+    const coverage = feeCoverageRatio(row.mpNet, row.mpCovered ?? 0);
+    if (coverage != null && coverage < 0.999) notes.push("Sementara");
+  }
+  return notes.length ? notes.join(" · ") : undefined;
 }
 
 function pct(current: number, previous: number) {
@@ -60,6 +71,20 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
   const [geo, setGeo] = useState<"provinces" | "cities">("provinces");
   const [report, setReport] = useState<DashboardReport | null>(null);
   const [previous, setPrevious] = useState<DashboardReport | null>(null);
+  const [linked, setLinked] = useState<{
+    from: string;
+    to: string;
+    preset: Preset;
+    includeReturns: boolean;
+    statuses: string[];
+    channels: string[];
+    stores: string[];
+    provinces: string[];
+    cities: string[];
+    skus: string[];
+    brands: string[];
+    store: string;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -110,10 +135,24 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
       if (cancel) return;
       setReport(result.reports[0]?.report ?? null);
       setPrevious(compare ? result.reports[1]?.report ?? null : null);
+      setLinked({
+        from,
+        to,
+        preset,
+        includeReturns,
+        statuses: query.statuses,
+        channels: query.channels,
+        stores: query.stores,
+        provinces: query.provinces,
+        cities: query.cities,
+        skus: query.skus,
+        brands: query.brands ?? [],
+        store,
+      });
       setError(null);
     }).catch((err: Error) => { if (!cancel) setError(reported(err, "Gagal memuat dashboard.")); }).finally(() => { if (!cancel) setLoading(false); });
     return () => { cancel = true; };
-  }, [query, compare, from, to, status, optionsReady]);
+  }, [query, compare, from, to, status, optionsReady, preset, includeReturns, store]);
 
   function applyPreset(next: Preset) {
     setPreset(next);
@@ -154,18 +193,19 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
   const priorContribution = C ? C.net - C.fee : undefined;
 
   function orderHref(extra: { loss?: boolean; unpaid?: boolean; channel?: string; store?: string; province?: string; city?: string; brand?: string; skus?: string; sort?: string; payment?: "paid" | "unpaid" | "paid_selisih"; special?: "profit" | "loss" | "zero" | "hppMissing"; q?: string } = {}) {
+    const source = linked ?? { from, to, preset, includeReturns, statuses: query.statuses, channels: query.channels, stores: query.stores, provinces: query.provinces, cities: query.cities, skus: query.skus, brands: query.brands, store };
     return dashboardOrderHref({
-      from,
-      to,
-      preset,
-      statuses: query.statuses,
-      channels: query.channels,
-      stores: query.stores,
-      provinces: query.provinces,
-      cities: query.cities,
-      skus: query.skus,
-      brands: query.brands,
-      includeReturns,
+      from: source.from,
+      to: source.to,
+      preset: source.preset,
+      statuses: source.statuses,
+      channels: source.channels,
+      stores: source.stores,
+      provinces: source.provinces,
+      cities: source.cities,
+      skus: source.skus,
+      brands: source.brands,
+      includeReturns: source.includeReturns,
       extra: { ...extra, excludeCancelled: true },
     });
   }
@@ -222,7 +262,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
   const trendColor = metric === "profit" ? "#16a34a" : metric === "gross" ? "#4f46e5" : "#0284c7";
 
   function dimItems(
-    rows: { key: string; orders: number; qty?: number; gross?: number; net?: number; profit?: number; hpp?: number; fee?: number; miss?: boolean; sku?: string; name?: string }[],
+    rows: { key: string; orders: number; qty?: number; gross?: number; net?: number; profit?: number; hpp?: number; fee?: number; miss?: boolean; sku?: string; name?: string; mpNet?: number; mpCovered?: number }[],
     kind: "store" | "channel" | "province" | "city" | "sku" | "brand",
   ): RankItem[] {
     return rankByMetric(rows, metric, "best", DASHBOARD_LIST_PRELOAD).map((row) => {
@@ -242,7 +282,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
         value: metricValue(row, metric),
         profit: row.profit ?? productProfit(row.net ?? 0, row.hpp ?? 0, row.fee ?? 0),
         valueIsProfit: metric === "profit",
-        warn: row.miss ? "HPP belum lengkap" : undefined,
+        warn: rowNotes(row, kind),
       };
     });
   }
@@ -267,7 +307,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
     .slice(0, DASHBOARD_LIST_PRELOAD)
     .map((row) => ({
       key: `${row.store}:${row.platform}`,
-      href: marketingHref({ from, to, store: row.store }),
+      href: marketingHref({ from: linked?.from ?? from, to: linked?.to ?? to, store: row.store }),
       title: row.store || "—",
       meta: [row.platform, row.channels.length ? row.channels.join(" + ") : ""].filter(Boolean).join(" · "),
       value: row.spend,
@@ -411,7 +451,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
                 if (title === "Top 10 Brand") return <ScrollRank key={title} title={title} hint={metricHint} moreHref={orderHref({})} loading={loading} empty="Tidak ada brand pada periode ini." rows={dimItems((report?.brands ?? []).filter((row) => row.key), "brand")} />;
                 if (title === "Top 10 Pesanan Terbaik") return <ScrollRank key={title} title={title} hint={ordersReady ? `${metricHint} · terbaik di atas` : "Menunggu migrasi 0020"} moreHref={orderHref({ sort: metricSortParam(metric, "best") })} loading={loading} empty={ordersReady ? "Tidak ada pesanan pada periode ini." : "Daftar pesanan belum tersedia."} rows={orderItems(report?.topOrders?.[metric], "best")} />;
                 if (title === "Top 10 Pesanan Terburuk") return <ScrollRank key={title} title={title} hint={ordersReady ? `paling rendah menurut ${METRIC_LABEL[metric]} · profit tanpa marketing` : "Menunggu migrasi 0020"} moreHref={orderHref({ sort: metricSortParam(metric, "worst") })} loading={loading} empty={ordersReady ? "Tidak ada pesanan pada periode ini." : "Daftar pesanan belum tersedia."} rows={orderItems(report?.worstOrders?.[metric], "worst")} />;
-                if (title === "Top 10 Marketing Spending") return <ScrollRank key={title} title={title} hint="pengeluaran iklan terbesar pada periode ini" moreHref={marketingHref({ from, to, store: store || undefined })} moreLabel="Buka marketing" loading={loading} empty="Tidak ada marketing pada periode ini." rows={marketingRows} />;
+                if (title === "Top 10 Marketing Spending") return <ScrollRank key={title} title={title} hint="pengeluaran iklan terbesar pada periode ini" moreHref={marketingHref({ from: linked?.from ?? from, to: linked?.to ?? to, store: (linked?.store ?? store) || undefined })} moreLabel="Buka marketing" loading={loading} empty="Tidak ada marketing pada periode ini." rows={marketingRows} />;
                 if (title === "Pesanan Belum Terbayarkan") return (
                   <ScrollRank
                     key={title}

@@ -473,7 +473,7 @@ function sortValue(row: OrderPageRow, field: OrderSortField): number | string | 
     case "dataStatus": return row.dataStatus ?? "";
     case "status": return row.status;
     case "revenue": return row.revenue ?? 0;
-    case "gross": return row.subTotal ?? 0;
+    case "gross": return row.subTotal;
     case "hpp": return row.hppAmount ?? 0;
     case "feeProduk": return row.feeProduk ?? 0;
     case "orderFee": return row.orderFee ?? 0;

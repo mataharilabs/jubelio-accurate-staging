@@ -252,6 +252,11 @@ describe("pesanan URL contract", () => {
     const returnParams = new URLSearchParams(withReturns.slice(withReturns.indexOf("?") + 1));
     expect(returnParams.get("excludeCancelled")).toBe("1");
     expect(returnParams.get("excludeReturns")).toBeNull();
+    const gross = pageOrderLines([
+      line("A", 10, 0, 0, { noPesanan: "HAS", lineId: "has", subTotal: 10 }),
+      line("B", 5, 0, 0, { noPesanan: "NONE", lineId: "none", subTotal: null }),
+    ], new Map(), query({ sort: "gross" }));
+    expect(gross.rows.map((row) => row.noPesanan)).toEqual(["HAS", "NONE"]);
   });
 
   it("restores the column chooser from the URL, then local storage", () => {
