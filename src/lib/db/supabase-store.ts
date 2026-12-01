@@ -1363,8 +1363,9 @@ function numberGroup<T extends { gross: number; net: number; qty: number; orders
 function mapOrderRow(row: OrderPageRow): OrderPageRow {
   const revenue = num(row.revenue ?? (row.revenuePerUnit ?? 0) * (row.qty ?? 0));
   const hppAmount = num(row.hppAmount ?? 0);
-  const fee = num(row.fee ?? 0);
-  const profitProduk = num(row.profitProduk ?? row.grossProfit ?? revenue - hppAmount - fee);
+  const feeProduk = num(row.feeProduk ?? 0);
+  const orderFee = num(row.orderFee ?? row.fee ?? 0);
+  const profitProduk = num(row.profitProduk ?? row.grossProfit ?? revenue - hppAmount - feeProduk);
   const profit = num(row.profit ?? row.orderProfit ?? 0);
   return {
     ...row,
@@ -1374,12 +1375,15 @@ function mapOrderRow(row: OrderPageRow): OrderPageRow {
     hpp: row.hpp == null ? null : num(row.hpp),
     hppAmount,
     hppMissing: Boolean(row.hppMissing),
-    fee,
+    feeProduk,
+    orderFee,
+    fee: orderFee,
     profitProduk,
     grossProfit: profitProduk,
     profit,
     orderProfit: profit,
     pctHpp: numOrNull(row.pctHpp),
+    pctFeeProduk: numOrNull(row.pctFeeProduk),
     pctFee: numOrNull(row.pctFee),
     pctProfit: numOrNull(row.pctProfit),
     paymentStatus: row.paymentStatus === "paid" || row.paymentStatus === "unpaid" || row.paymentStatus === "paid_selisih" ? row.paymentStatus : null,

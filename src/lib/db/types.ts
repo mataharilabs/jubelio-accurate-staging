@@ -438,6 +438,10 @@ export type OrderPageRow = {
   /** Line revenue after discount. */
   revenue?: number | null;
   /** This line's share of the reducing platform fee. */
+  feeProduk?: number | null;
+  /** Order reducing platform fee, repeated on every line. */
+  orderFee?: number | null;
+  /** Same as orderFee. Kept so older readers of the list payload still see the order total. */
   fee?: number | null;
   /** Line profit: revenue − HPP − fee share. Marketing is not included. */
   profitProduk?: number | null;
@@ -446,6 +450,9 @@ export type OrderPageRow = {
   profit?: number | null;
   orderProfit?: number | null;
   pctHpp?: number | null;
+  /** Line fee share / line revenue. */
+  pctFeeProduk?: number | null;
+  /** Order fee / order revenue, repeated on every line. */
   pctFee?: number | null;
   pctProfit?: number | null;
   paymentStatus?: "unpaid" | "paid" | "paid_selisih" | null;

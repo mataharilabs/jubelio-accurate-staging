@@ -12,28 +12,30 @@ export type OrderSpecial = "profit" | "loss" | "zero" | "hppMissing";
 export type PeriodPreset = "" | "month" | "prev" | "oct2026" | "d7" | "d30" | "custom";
 
 export const ORDER_COLUMNS = [
-  { id: "noPesanan", label: "No. pesanan", numeric: false },
-  { id: "day", label: "Tgl pesanan", numeric: true },
-  { id: "channel", label: "Channel", numeric: false },
-  { id: "store", label: "Toko", numeric: false },
-  { id: "sku", label: "SKU", numeric: false },
-  { id: "qty", label: "Qty", numeric: true },
-  { id: "paymentStatus", label: "Status Pembayaran", numeric: false },
-  { id: "paidAt", label: "Tgl Pembayaran", numeric: true },
-  { id: "sync", label: "Status Sync", numeric: false },
-  { id: "syncedAt", label: "Tgl Sync", numeric: true },
-  { id: "dataStatus", label: "Status Data", numeric: false },
-  { id: "status", label: "Status Pesanan", numeric: false },
-  { id: "revenue", label: "Revenue", numeric: true },
-  { id: "hpp", label: "HPP", numeric: true },
-  { id: "fee", label: "Total Biaya Platform", numeric: true },
-  { id: "profitProduk", label: "Profit Produk", numeric: true },
-  { id: "profit", label: "Profit Pesanan", numeric: true },
-  { id: "pctHpp", label: "% HPP", numeric: true },
-  { id: "pctFee", label: "% Biaya Platform", numeric: true },
-  { id: "pctProfit", label: "% Profit", numeric: true },
-  { id: "province", label: "Provinsi", numeric: false },
-  { id: "city", label: "Kota", numeric: false },
+  { id: "noPesanan", label: "No. pesanan", numeric: false, defaultVisible: true },
+  { id: "day", label: "Tgl pesanan", numeric: true, defaultVisible: true },
+  { id: "channel", label: "Channel", numeric: false, defaultVisible: true },
+  { id: "store", label: "Toko", numeric: false, defaultVisible: true },
+  { id: "sku", label: "SKU", numeric: false, defaultVisible: true },
+  { id: "qty", label: "Qty", numeric: true, defaultVisible: true },
+  { id: "paymentStatus", label: "Status Pembayaran", numeric: false, defaultVisible: true },
+  { id: "paidAt", label: "Tgl Pembayaran", numeric: true, defaultVisible: true },
+  { id: "sync", label: "Status Sync", numeric: false, defaultVisible: true },
+  { id: "syncedAt", label: "Tgl Sync", numeric: true, defaultVisible: true },
+  { id: "dataStatus", label: "Status Data", numeric: false, defaultVisible: true },
+  { id: "status", label: "Status Pesanan", numeric: false, defaultVisible: true },
+  { id: "revenue", label: "Revenue", numeric: true, defaultVisible: true },
+  { id: "hpp", label: "HPP", numeric: true, defaultVisible: true },
+  { id: "feeProduk", label: "Biaya Platform Produk", numeric: true, defaultVisible: false },
+  { id: "orderFee", label: "Total Biaya Platform", numeric: true, defaultVisible: true },
+  { id: "profitProduk", label: "Profit Produk", numeric: true, defaultVisible: true },
+  { id: "profit", label: "Profit Pesanan", numeric: true, defaultVisible: true },
+  { id: "pctHpp", label: "% HPP", numeric: true, defaultVisible: true },
+  { id: "pctFeeProduk", label: "% Biaya Platform Produk", numeric: true, defaultVisible: false },
+  { id: "pctFee", label: "% Biaya Platform", numeric: true, defaultVisible: true },
+  { id: "pctProfit", label: "% Profit", numeric: true, defaultVisible: true },
+  { id: "province", label: "Provinsi", numeric: false, defaultVisible: true },
+  { id: "city", label: "Kota", numeric: false, defaultVisible: true },
 ] as const;
 
 export type OrderColumnId = (typeof ORDER_COLUMNS)[number]["id"];
@@ -60,14 +62,25 @@ export function orderProfitAmount(revenue: number, hpp: number, fee: number): nu
   return revenue - hpp - fee;
 }
 
-export function linePercents(revenue: number, hpp: number, fee: number): { pctHpp: number | null; pctFee: number | null; pctProfit: number | null } {
-  if (!revenue) return { pctHpp: null, pctFee: null, pctProfit: null };
+/** Line percentages. `% Biaya Platform Produk` is this line's fee share over line revenue. */
+export function linePercents(revenue: number, hpp: number, fee: number): { pctHpp: number | null; pctFeeProduk: number | null; pctProfit: number | null } {
+  if (!revenue) return { pctHpp: null, pctFeeProduk: null, pctProfit: null };
   const profit = lineProfitProduk(revenue, hpp, fee);
   return {
     pctHpp: (hpp / revenue) * 100,
-    pctFee: (fee / revenue) * 100,
+    pctFeeProduk: (fee / revenue) * 100,
     pctProfit: (profit / revenue) * 100,
   };
+}
+
+/** `% Biaya Platform` on the list: order fee over order revenue, repeated on every line. */
+export function orderFeePercent(orderRevenue: number, orderFee: number): number | null {
+  if (!orderRevenue) return null;
+  return (orderFee / orderRevenue) * 100;
+}
+
+export function defaultOrderColumns(): OrderColumnId[] {
+  return ORDER_COLUMNS.filter((column) => column.defaultVisible).map((column) => column.id);
 }
 
 export function paymentStatusOf(input: {
@@ -346,14 +359,14 @@ export function readOrderColumns(urlValue: string | null, stored: string | null)
     } else {
       parts = trimmed.split(",");
     }
-    const picked = new Set(parts.map((item) => item.trim()).filter((item) => allowed.has(item)));
+    const picked = new Set(parts.map((item) => item.trim() === "fee" ? "orderFee" : item.trim()).filter((item) => allowed.has(item)));
     return all.filter((id) => picked.has(id));
   };
   const fromUrl = parse(urlValue);
   if (fromUrl.length) return fromUrl;
   const fromStore = parse(stored);
   if (fromStore.length) return fromStore;
-  return all;
+  return defaultOrderColumns();
 }
 
 export type ListLine = {
@@ -450,10 +463,12 @@ function sortValue(row: OrderPageRow, field: OrderSortField): number | string | 
     case "status": return row.status;
     case "revenue": return row.revenue ?? 0;
     case "hpp": return row.hppAmount ?? 0;
-    case "fee": return row.fee ?? 0;
+    case "feeProduk": return row.feeProduk ?? 0;
+    case "orderFee": return row.orderFee ?? 0;
     case "profitProduk": return row.profitProduk ?? 0;
     case "profit": return row.profit ?? row.orderProfit ?? 0;
     case "pctHpp": return row.pctHpp ?? null;
+    case "pctFeeProduk": return row.pctFeeProduk ?? null;
     case "pctFee": return row.pctFee ?? null;
     case "pctProfit": return row.pctProfit ?? null;
     case "province": return row.province;
@@ -475,7 +490,7 @@ function compareRows(a: OrderPageRow, b: OrderPageRow, field: OrderSortField, de
 
 /**
  * One result row per product line. Profit Pesanan is the whole order, even when a SKU filter hides sibling lines.
- * Percentages use the line revenue. Marketing is not included.
+ * Biaya Platform Produk and % Biaya Platform Produk use the line. Total Biaya Platform and % Biaya Platform use the order and repeat on every line. Marketing is not included.
  */
 export function pageOrderLines(lines: ListLine[], money: Map<string, OrderMoneyFact>, query: OrderQuery): OrderPage {
   const want = query.dataStatus ?? "active";
@@ -542,13 +557,16 @@ export function pageOrderLines(lines: ListLine[], money: Map<string, OrderMoneyF
         hppAmount: line.hppAmount,
         hppCarried: line.hppCarried,
         hppMissing: line.hppMissing,
-        fee: line.lineFee,
+        feeProduk: line.lineFee,
+        orderFee: fee,
+        fee,
         profitProduk,
         grossProfit: profitProduk,
         profit,
         orderProfit: profit,
         pctHpp: percents.pctHpp,
-        pctFee: percents.pctFee,
+        pctFeeProduk: percents.pctFeeProduk,
+        pctFee: orderFeePercent(revenue, fee),
         pctProfit: percents.pctProfit,
         paymentStatus: status,
         paidVia: via,

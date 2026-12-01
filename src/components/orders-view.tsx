@@ -10,6 +10,7 @@ import type { FilterOptions, OrderDetail, OrderPage, OrderPageRow } from "@/lib/
 import {
   emptyPesananFilters,
   formatPct,
+  defaultOrderColumns,
   ORDER_COLUMNS,
   ORDER_COLUMNS_KEY,
   parsePesananSearch,
@@ -93,16 +94,20 @@ function cell(row: OrderPageRow, id: OrderColumnId) {
       return rp(row.revenue);
     case "hpp":
       return rp(row.hppAmount);
-    case "fee":
-      return rp(row.fee);
+    case "feeProduk":
+      return rp(row.feeProduk);
+    case "orderFee":
+      return rp(row.orderFee);
     case "profitProduk":
       return <span className={signedClass(row.profitProduk)}>{rp(row.profitProduk)}</span>;
     case "profit":
       return <span className={signedClass(row.profit)}>{rp(row.profit)}</span>;
     case "pctHpp":
-      return <span className={signedClass(row.pctHpp)}>{formatPct(row.pctHpp)}</span>;
+      return formatPct(row.pctHpp);
+    case "pctFeeProduk":
+      return formatPct(row.pctFeeProduk);
     case "pctFee":
-      return <span className={signedClass(row.pctFee)}>{formatPct(row.pctFee)}</span>;
+      return formatPct(row.pctFee);
     case "pctProfit":
       return <span className={signedClass(row.pctProfit)}>{formatPct(row.pctProfit)}</span>;
     case "province":
@@ -119,7 +124,7 @@ export function OrdersView() {
   const filtersRef = useRef(filters);
   filtersRef.current = filters;
   const [pageSize, setPageSize, pageReady] = usePageSize("orders", 25);
-  const [columns, setColumns] = useState<OrderColumnId[]>(ORDER_COLUMNS.map((column) => column.id));
+  const [columns, setColumns] = useState<OrderColumnId[]>(defaultOrderColumns());
   const [options, setOptions] = useState<FilterOptions | null>(null);
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<OrderPage | null>(null);
@@ -127,7 +132,7 @@ export function OrdersView() {
   const [exportOpen, setExportOpen] = useState(false);
   const [rules, setRules] = useState(false);
   const [duplicate, setDuplicate] = useState<"overwrite" | "skip">("overwrite");
-  const [canAdd, setCanAdd] = useState(false);
+  const [canEdit, setCanEdit] = useState(false);
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState<ManualDraft>(blankOrder());
   const [skus, setSkus] = useState<{ sku: string; name: string }[]>([]);
@@ -166,8 +171,8 @@ export function OrdersView() {
       body: JSON.stringify({ query: { granularity: "day" }, includeOptions: true }),
     }).then((result) => setOptions(result.options ?? null)).catch(() => undefined);
     api<{ role?: string; permissions?: string[] }>("/api/auth/me").then((me) => {
-      setCanAdd(canMaintainMaster(me.role ?? "", me.permissions ?? [], "orders.edit"));
-    }).catch(() => setCanAdd(false));
+      setCanEdit(canMaintainMaster(me.role ?? "", me.permissions ?? [], "orders.edit"));
+    }).catch(() => setCanEdit(false));
   }, []);
 
   useEffect(() => {
@@ -348,14 +353,14 @@ export function OrdersView() {
       <div className="pagehead">
         <div className="desc">Satu baris per SKU. Lihat menampilkan detail pesanan dan biaya. Ubah status data hanya menandai Aktif atau Dihapus. Pesanan yang sudah sync ke Accurate tidak bisa dihapus, dan perubahan tidak dikirim otomatis.</div>
         <div className="actions">
-          {canAdd ? <button className="btn pri" onClick={openAdd}>Tambah</button> : null}
+          {canEdit ? <button className="btn pri" onClick={openAdd}>Tambah</button> : null}
           <ActionButton className="btn" onClick={() => pullYesterday().catch((err: Error) => setError(reported(err)))}>Sync H-1</ActionButton>
           <label className="btn">Impor<input hidden type="file" accept=".xlsx,.xls,.csv" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) upload(file).catch((err: Error) => setError(reported(err))); }} /></label>
           <select value={duplicate} onChange={(event) => setDuplicate(event.target.value as "overwrite" | "skip")} aria-label="Jika nomor pesanan sudah ada">
             <option value="overwrite">Timpa duplikat</option>
             <option value="skip">Lewati duplikat</option>
           </select>
-          <ActionButton className="btn danger" disabled={!picked.size} onClick={() => bulkDelete().catch((err: Error) => setError(reported(err)))}>Hapus massal {picked.size ? `(${picked.size})` : ""}</ActionButton>
+          {canEdit ? <ActionButton className="btn danger" disabled={!picked.size} onClick={() => bulkDelete().catch((err: Error) => setError(reported(err)))}>Hapus massal {picked.size ? `(${picked.size})` : ""}</ActionButton> : null}
           <button className="btn" onClick={() => setExportOpen(true)}>Export {picked.size ? `(${picked.size})` : ""}</button>
           <button className="btn" onClick={() => setRules(true)}>Aturan Jubelio</button>
         </div>
@@ -470,7 +475,7 @@ export function OrdersView() {
           <span className="mut">Klik untuk melepas filter dari dashboard.</span>
         </div>
       ) : null}
-      <div className="note" style={{ marginBottom: 12 }}>Profit Produk = revenue baris − HPP − bagian biaya platform SKU itu. Profit Pesanan = revenue − HPP − total biaya platform seluruh pesanan, diulang di setiap baris. Marketing tidak dipotong. PPh dan iklan GMV Max tidak mengurangi profit. Persentase dihitung dari revenue baris; revenue nol ditampilkan “—”.</div>
+      <div className="note" style={{ marginBottom: 12 }}>Profit Produk = revenue baris − HPP − Biaya Platform Produk. Profit Pesanan memakai Total Biaya Platform seluruh pesanan dan diulang di setiap baris. % Biaya Platform Produk = bagian SKU / revenue baris. % Biaya Platform = total biaya pesanan / revenue pesanan. % Profit = Profit Produk / revenue baris. Marketing tidak dipotong. PPh dan iklan GMV Max tidak mengurangi profit. Revenue nol ditampilkan “—”.</div>
       <TableShell loading={loading}>
         <div className="tscroll">
           <table className="small cards">
@@ -500,12 +505,12 @@ export function OrdersView() {
                     {shown.map((column) => <td key={column.id} data-label={column.label} className={column.numeric ? "n" : undefined}>{cell(row, column.id)}</td>)}
                     <td className="nowrap">
                       <button className="btn sm" onClick={() => openView(row.noPesanan)}>Lihat</button>
-                      <ActionButton
+                      {canEdit ? <ActionButton
                         className="btn sm"
                         disabled={blocked}
                         title={blocked ? "Sudah sync ke Accurate — tidak bisa ditandai Dihapus." : deleted ? "Kembalikan ke Aktif" : "Tandai Dihapus"}
                         onClick={() => setOrderStatus(row, deleted ? "active" : "deleted").then(() => setMessage(reportedOk(deleted ? "Pesanan dipulihkan." : "Pesanan ditandai Dihapus."))).catch((err: Error) => setError(reported(err)))}
-                      >Ubah status data</ActionButton>
+                      >Ubah status data</ActionButton> : null}
                     </td>
                   </tr>
                 );
@@ -542,7 +547,7 @@ export function OrdersView() {
               </div>
               <div className="note mt">Profit Pesanan {rp(detail.profit)} = revenue {rp(detail.revenue)} − HPP {rp(detail.hpp)} − biaya platform {rp(detail.fee)}. Marketing tidak dipotong.</div>
               <h3 className="mt">Baris SKU</h3>
-              <div className="tscroll"><table className="small"><thead><tr><th>SKU</th><th className="n">Qty</th><th className="n">Harga</th><th className="n">Revenue</th><th className="n">HPP</th><th className="n">Profit Produk</th></tr></thead><tbody>
+              <div className="tscroll"><table className="small"><thead><tr><th>SKU</th><th className="n">Qty</th><th className="n">Harga</th><th className="n">Revenue</th><th className="n">HPP</th><th className="n">Biaya Platform Produk</th><th className="n">Profit Produk</th></tr></thead><tbody>
                 {detail.lines.map((line) => (
                   <tr key={line.lineId}>
                     <td>{line.sku}<div className="mut">{line.productName}</div>{line.hppMissing ? <div className="pill p-warn">HPP belum lengkap</div> : null}</td>
@@ -550,6 +555,7 @@ export function OrdersView() {
                     <td className="n">{rp(line.unitPrice)}</td>
                     <td className="n">{rp(line.revenue)}</td>
                     <td className="n">{rp(line.hpp)}</td>
+                    <td className="n">{rp(line.feeShare)}</td>
                     <td className="n"><span className={signedClass(line.profitProduk)}>{rp(line.profitProduk)}</span></td>
                   </tr>
                 ))}

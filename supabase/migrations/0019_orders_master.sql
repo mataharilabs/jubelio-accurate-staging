@@ -1,6 +1,8 @@
 -- Master Data Pesanan: line grain, payment status, geo/brand filters, and server-side sort.
--- One row per product line. Profit Produk is the line. Profit Pesanan is the whole order
--- and is repeated on every line. Percentages use the line revenue. Marketing is not subtracted.
+-- One row per product line. Profit Produk and Biaya Platform Produk are the line.
+-- Profit Pesanan and Total Biaya Platform are the whole order, repeated on every line.
+-- % Biaya Platform Produk = line fee / line revenue. % Biaya Platform = order fee / order revenue.
+-- % Profit = Profit Produk / line revenue. Marketing is not subtracted.
 -- Paid (ada selisih) only when sum(order_payments.amount_rp) differs from order revenue by more than Rp 1.
 -- Settlement-only orders (order_fees, no payments) are Paid. Tgl Pembayaran is max(paid_at),
 -- or the settlement import date when there is no manual payment.
@@ -58,16 +60,16 @@ as $$
       case
         when raw_key in (
           'noPesanan', 'day', 'channel', 'store', 'sku', 'qty', 'paymentStatus', 'paidAt', 'sync',
-          'syncedAt', 'dataStatus', 'status', 'revenue', 'hpp', 'fee', 'profitProduk', 'profit',
-          'pctHpp', 'pctFee', 'pctProfit', 'province', 'city'
+          'syncedAt', 'dataStatus', 'status', 'revenue', 'hpp', 'feeProduk', 'orderFee', 'profitProduk', 'profit',
+          'pctHpp', 'pctFeeProduk', 'pctFee', 'pctProfit', 'province', 'city'
         ) then raw_key
         else 'day'
       end as sort_key,
       case
         when raw_key in (
           'noPesanan', 'day', 'channel', 'store', 'sku', 'qty', 'paymentStatus', 'paidAt', 'sync',
-          'syncedAt', 'dataStatus', 'status', 'revenue', 'hpp', 'fee', 'profitProduk', 'profit',
-          'pctHpp', 'pctFee', 'pctProfit', 'province', 'city'
+          'syncedAt', 'dataStatus', 'status', 'revenue', 'hpp', 'feeProduk', 'orderFee', 'profitProduk', 'profit',
+          'pctHpp', 'pctFeeProduk', 'pctFee', 'pctProfit', 'province', 'city'
         ) then raw_desc
         else true
       end as sort_desc
@@ -216,6 +218,7 @@ as $$
       a.no_pesanan,
       sum(a.line_revenue) as net,
       sum(a.hpp_amt) as hpp,
+      coalesce(max(r.fee), 0) as order_fee,
       sum(a.line_revenue) - sum(a.hpp_amt) - coalesce(max(r.fee), 0) as profit,
       coalesce(bool_or(r.has_fee), false) as has_fee,
       max(pay.amount) as pay_amount,
@@ -257,13 +260,15 @@ as $$
       pr.*,
       os.profit as order_profit,
       os.net as order_revenue,
+      os.order_fee,
       os.payment_status,
       os.paid_on,
       os.paid_source,
       os.paid_via,
       pr.line_revenue - pr.hpp_amt - pr.line_fee as profit_produk,
       case when pr.line_revenue = 0 then null else pr.hpp_amt / pr.line_revenue * 100 end as pct_hpp,
-      case when pr.line_revenue = 0 then null else pr.line_fee / pr.line_revenue * 100 end as pct_fee,
+      case when pr.line_revenue = 0 then null else pr.line_fee / pr.line_revenue * 100 end as pct_fee_produk,
+      case when os.net = 0 then null else os.order_fee / os.net * 100 end as pct_fee,
       case when pr.line_revenue = 0 then null else (pr.line_revenue - pr.hpp_amt - pr.line_fee) / pr.line_revenue * 100 end as pct_profit,
       case
         when pr.data_status <> 'deleted' and (pr.synced_at is null or pr.content_updated_at > pr.synced_at) then 1
@@ -312,14 +317,18 @@ as $$
         case when b.sort_key = 'revenue' and b.sort_desc then f.line_revenue end desc nulls last,
         case when b.sort_key = 'hpp' and not b.sort_desc then f.hpp_amt end asc nulls last,
         case when b.sort_key = 'hpp' and b.sort_desc then f.hpp_amt end desc nulls last,
-        case when b.sort_key = 'fee' and not b.sort_desc then f.line_fee end asc nulls last,
-        case when b.sort_key = 'fee' and b.sort_desc then f.line_fee end desc nulls last,
+        case when b.sort_key = 'feeProduk' and not b.sort_desc then f.line_fee end asc nulls last,
+        case when b.sort_key = 'feeProduk' and b.sort_desc then f.line_fee end desc nulls last,
+        case when b.sort_key = 'orderFee' and not b.sort_desc then f.order_fee end asc nulls last,
+        case when b.sort_key = 'orderFee' and b.sort_desc then f.order_fee end desc nulls last,
         case when b.sort_key = 'profitProduk' and not b.sort_desc then f.profit_produk end asc nulls last,
         case when b.sort_key = 'profitProduk' and b.sort_desc then f.profit_produk end desc nulls last,
         case when b.sort_key = 'profit' and not b.sort_desc then f.order_profit end asc nulls last,
         case when b.sort_key = 'profit' and b.sort_desc then f.order_profit end desc nulls last,
         case when b.sort_key = 'pctHpp' and not b.sort_desc then f.pct_hpp end asc nulls last,
         case when b.sort_key = 'pctHpp' and b.sort_desc then f.pct_hpp end desc nulls last,
+        case when b.sort_key = 'pctFeeProduk' and not b.sort_desc then f.pct_fee_produk end asc nulls last,
+        case when b.sort_key = 'pctFeeProduk' and b.sort_desc then f.pct_fee_produk end desc nulls last,
         case when b.sort_key = 'pctFee' and not b.sort_desc then f.pct_fee end asc nulls last,
         case when b.sort_key = 'pctFee' and b.sort_desc then f.pct_fee end desc nulls last,
         case when b.sort_key = 'pctProfit' and not b.sort_desc then f.pct_profit end asc nulls last,
@@ -371,12 +380,15 @@ as $$
         'hppAmount', hpp_amt,
         'hppCarried', hpp_carried,
         'hppMissing', hpp_missing,
-        'fee', line_fee,
+        'feeProduk', line_fee,
+        'orderFee', order_fee,
+        'fee', order_fee,
         'profitProduk', profit_produk,
         'grossProfit', profit_produk,
         'profit', order_profit,
         'orderProfit', order_profit,
         'pctHpp', pct_hpp,
+        'pctFeeProduk', pct_fee_produk,
         'pctFee', pct_fee,
         'pctProfit', pct_profit,
         'paymentStatus', payment_status,

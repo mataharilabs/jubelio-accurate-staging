@@ -6,6 +6,7 @@ import {
   formatPct,
   linePercents,
   lineProfitProduk,
+  orderFeePercent,
   orderProfitAmount,
   pageOrderLines,
   parsePesananSearch,
@@ -106,12 +107,17 @@ describe("profit produk and profit pesanan", () => {
       expect.closeTo(8610.33, 2),
     ]);
     const first = linePercents(20633.33, 10417, 2373);
+    expect(page.rows.map((row) => row.feeProduk)).toEqual([2373, 2373, 2373]);
+    expect(page.rows.every((row) => row.orderFee === 7119)).toBe(true);
     expect(page.rows[0].pctHpp).toBeCloseTo(first.pctHpp ?? 0, 4);
-    expect(page.rows[0].pctFee).toBeCloseTo(first.pctFee ?? 0, 4);
+    expect(page.rows[0].pctFeeProduk).toBeCloseTo(first.pctFeeProduk ?? 0, 4);
+    expect(page.rows[0].pctFee).toBeCloseTo(orderFeePercent(20633.33 * 3, 7119) ?? 0, 4);
+    expect(new Set(page.rows.map((row) => row.pctFee?.toFixed(4))).size).toBe(1);
     expect(page.rows[0].pctProfit).toBeCloseTo(first.pctProfit ?? 0, 4);
     expect(page.rows[0].paymentStatus).toBe("paid");
     expect(page.rows[0].paidAtSource).toBe("settlement");
-    expect(linePercents(0, 10, 1)).toEqual({ pctHpp: null, pctFee: null, pctProfit: null });
+    expect(linePercents(0, 10, 1)).toEqual({ pctHpp: null, pctFeeProduk: null, pctProfit: null });
+    expect(orderFeePercent(0, 10)).toBeNull();
   });
 
   it("filters to one SKU without changing profit pesanan", () => {
@@ -123,6 +129,22 @@ describe("profit produk and profit pesanan", () => {
     expect(page.rows.map((row) => row.sku)).toEqual(["50001920"]);
     expect(page.rows[0].profitProduk).toBeCloseTo(-2572.67, 2);
     expect(page.rows[0].profit).toBeCloseTo(orderProfitAmount(20633.33 * 3, 40900, 7119), 2);
+  });
+
+  it("sorts the line fee and the repeated order fee independently", () => {
+    const cheap = line("A", 1000, 0, 40, { noPesanan: "A", lineId: "A" });
+    const dear = line("B", 1000, 0, 10, { noPesanan: "B", lineId: "B" });
+    const money = new Map<string, OrderMoneyFact>([
+      ["A", { fee: 40, hasFee: true, paymentSum: null, paidAt: null, paidAtSource: null }],
+      ["B", { fee: 90, hasFee: true, paymentSum: null, paidAt: null, paidAtSource: null }],
+    ]);
+    const byLine = pageOrderLines([dear, cheap], money, query({ sort: "feeProduk" }));
+    expect(byLine.rows.map((row) => row.noPesanan)).toEqual(["B", "A"]);
+    const byOrder = pageOrderLines([cheap, dear], money, query({ sort: "orderFee" }));
+    expect(byOrder.rows.map((row) => row.orderFee)).toEqual([40, 90]);
+    expect(byOrder.rows[1].feeProduk).toBe(10);
+    expect(byOrder.rows[1].pctFee).toBeCloseTo(9, 4);
+    expect(byOrder.rows[1].pctFeeProduk).toBeCloseTo(1, 4);
   });
 
   it("sorts profit produk on the server and marks payment selisih from the order revenue", () => {
@@ -221,6 +243,11 @@ describe("pesanan URL contract", () => {
     expect(readOrderColumns("sku,profit,nope", null)).toEqual(["sku", "profit"]);
     expect(readOrderColumns(null, JSON.stringify(["city", "province"]))).toEqual(["province", "city"]);
     expect(readOrderColumns(null, null)).toContain("profitProduk");
+    expect(readOrderColumns(null, null)).toContain("orderFee");
+    expect(readOrderColumns(null, null)).not.toContain("feeProduk");
+    expect(readOrderColumns(null, null)).not.toContain("pctFeeProduk");
+    expect(readOrderColumns("feeProduk,orderFee", null)).toEqual(["feeProduk", "orderFee"]);
+    expect(readOrderColumns("fee", null)).toEqual(["orderFee"]);
     expect(signedClass(12)).toBe("up");
     expect(signedClass(-1)).toBe("dn");
     expect(signedClass(0)).toBe("");
