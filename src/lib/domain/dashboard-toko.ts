@@ -43,18 +43,38 @@ export const DASHBOARD_UNPAID_LIMIT = 20;
 /** How many dimension rows a Top 10 card keeps in its scroller. The rest open in Master Pesanan. */
 export const DASHBOARD_LIST_PRELOAD = 40;
 
-/** Profit produk / profit pesanan. Marketing is not subtracted. */
+/** Profit produk / profit pesanan. Marketing is not subtracted: ads are not split onto a SKU or an order. */
 export function productProfit(net: number, hpp: number, fee: number): number {
   return net - hpp - fee;
 }
 
+/** Dashboard Profit: revenue bersih − HPP − biaya platform − marketing pada filter yang sama. */
+export function dashboardProfit(net: number, hpp: number, fee: number, marketing = 0): number {
+  return net - hpp - fee - marketing;
+}
+
+/**
+ * Marketing follows toko, channel, and period. It is the same total as the
+ * Marketing Spending card. A product filter has no SKU-level spend, so that
+ * view keeps Profit produk and says so.
+ */
+export function profitIncludesMarketing(mode: "toko" | "produk", skus: readonly string[]): boolean {
+  return mode === "toko" || skus.length === 0;
+}
+
 export function metricValue(
-  row: { gross?: number; net?: number; profit?: number; hpp?: number; fee?: number } | undefined,
+  row: { gross?: number; net?: number; profit?: number; hpp?: number; fee?: number; marketing?: number } | undefined,
   metric: DashboardMetric,
+  includeMarketing = false,
 ): number {
   if (!row) return 0;
   if (metric === "gross") return row.gross ?? 0;
-  if (metric === "profit") return row.profit ?? productProfit(row.net ?? 0, row.hpp ?? 0, row.fee ?? 0);
+  if (metric === "profit") {
+    if (includeMarketing && typeof row.marketing === "number") {
+      return dashboardProfit(row.net ?? 0, row.hpp ?? 0, row.fee ?? 0, row.marketing);
+    }
+    return row.profit ?? productProfit(row.net ?? 0, row.hpp ?? 0, row.fee ?? 0);
+  }
   return row.net ?? 0;
 }
 
@@ -64,15 +84,16 @@ export function metricSortParam(metric: DashboardMetric, direction: "best" | "wo
   return formatSort(field, direction === "best");
 }
 
-export function rankByMetric<T extends { gross?: number; net?: number; profit?: number; hpp?: number; fee?: number }>(
+export function rankByMetric<T extends { gross?: number; net?: number; profit?: number; hpp?: number; fee?: number; marketing?: number }>(
   rows: readonly T[],
   metric: DashboardMetric,
   direction: "best" | "worst" = "best",
   limit = DASHBOARD_LIST_PRELOAD,
+  includeMarketing = false,
 ): T[] {
   const sign = direction === "best" ? -1 : 1;
   return [...rows]
-    .sort((a, b) => (metricValue(a, metric) - metricValue(b, metric)) * sign)
+    .sort((a, b) => (metricValue(a, metric, includeMarketing) - metricValue(b, metric, includeMarketing)) * sign)
     .slice(0, limit);
 }
 
@@ -85,7 +106,7 @@ export function rankOrderSets(rows: readonly DashboardOrderRow[], limit = DASHBO
   const by = (metric: DashboardMetric, direction: "best" | "worst") =>
     [...rows]
       .sort((a, b) => {
-        const delta = metricValue(a, metric) - metricValue(b, metric);
+        const delta = metricValue(a, metric, false) - metricValue(b, metric, false);
         if (delta) return direction === "best" ? -delta : delta;
         return a.noPesanan.localeCompare(b.noPesanan, "id");
       })

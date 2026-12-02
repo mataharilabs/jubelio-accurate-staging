@@ -509,8 +509,8 @@ export class SupabaseStore implements DataStore {
         miss: Boolean(row.miss),
       })),
     };
-    // Produk stays on Profit Produk. Marketing is not folded into those rows.
-    if (query.scope === "produk") return report;
+    // Marketing is the Master Marketing Spending total for the same store, channel,
+    // and period. It is not written onto SKU, brand, or province rows.
     return attachMarketing(report, query);
   }
 

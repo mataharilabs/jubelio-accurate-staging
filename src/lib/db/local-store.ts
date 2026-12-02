@@ -173,8 +173,8 @@ export class LocalStore implements DataStore {
       names = new Map();
     }
     const report = reportOf(this.db.versions, query, names);
-    // Produk profit is the sales line. Marketing is not allocated onto those rows.
-    if (query.scope === "produk") return report;
+    // Marketing is the Master Marketing Spending total for the same store, channel,
+    // and period. It is not written onto SKU, brand, or province rows.
     return attachMarketing(report, query);
   }
 

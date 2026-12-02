@@ -3,7 +3,7 @@ import * as XLSX from "xlsx";
 import type { DashboardReport, OrderPageRow, SyncBatch, SyncBatchItem, SyncReviewRow } from "@/lib/db/types";
 import { dayLabel } from "@/lib/domain/aggregate";
 import { paymentStatusLabel } from "@/lib/domain/order-list";
-import { productProfit } from "@/lib/domain/dashboard-toko";
+import { dashboardProfit, productProfit } from "@/lib/domain/dashboard-toko";
 
 const COLS = [
   "Tanggal Pesanan",
@@ -69,10 +69,18 @@ export function ordersSheet(rows: OrderPageRow[]): Buffer {
   return XLSX.write(book, { type: "buffer", bookType: "xlsx" }) as Buffer;
 }
 
-export function dashboardSheet(report: DashboardReport, compare?: { label: string; report: DashboardReport }[], mode: "toko" | "produk" = "produk"): Buffer {
+export function dashboardSheet(
+  report: DashboardReport,
+  compare?: { label: string; report: DashboardReport }[],
+  mode: "toko" | "produk" = "produk",
+  includeMarketing = mode === "toko",
+): Buffer {
   const book = XLSX.utils.book_new();
   const kpi = report.kpis;
-  const marketing = mode === "toko" ? kpi.marketing : 0;
+  const marketing = kpi.marketing ?? 0;
+  const profit = includeMarketing
+    ? dashboardProfit(kpi.net, kpi.hpp, kpi.fee, marketing)
+    : productProfit(kpi.net, kpi.hpp, kpi.fee);
   XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet([
     { Metrik: "Penjualan kotor", Nilai: kpi.gross },
     { Metrik: "Diskon", Nilai: kpi.disc },
@@ -82,14 +90,26 @@ export function dashboardSheet(report: DashboardReport, compare?: { label: strin
     { Metrik: "AOV", Nilai: kpi.aov },
     { Metrik: "Biaya platform", Nilai: kpi.fee },
     { Metrik: "Marketing spending", Nilai: marketing },
-    { Metrik: mode === "toko" ? "Profit" : "Profit produk", Nilai: productProfit(kpi.net, kpi.hpp, kpi.fee) },
+    { Metrik: includeMarketing ? "Profit" : "Profit produk", Nilai: profit },
+    { Metrik: "Catatan profit", Nilai: includeMarketing
+      ? "Profit = revenue bersih − HPP − biaya platform − marketing. Margin = profit / revenue bersih."
+      : "Profit produk = revenue bersih − HPP − biaya platform. Marketing tidak dipecah per SKU, jadi tidak dipotong saat produk disaring." },
   ]), "KPI");
   const stores = report.stores.map((row) => ({
     ...row,
-    marketing: mode === "toko" ? row.marketing ?? 0 : 0,
-    profit: row.profit ?? productProfit(row.net ?? 0, row.hpp ?? 0, row.fee ?? 0),
+    marketing: row.marketing ?? 0,
+    profit: includeMarketing && typeof row.marketing === "number"
+      ? dashboardProfit(row.net ?? 0, row.hpp ?? 0, row.fee ?? 0, row.marketing)
+      : row.profit ?? productProfit(row.net ?? 0, row.hpp ?? 0, row.fee ?? 0),
   }));
-  XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(report.channels), "Channel");
+  const channels = report.channels.map((row) => ({
+    ...row,
+    marketing: row.marketing ?? 0,
+    profit: includeMarketing && typeof row.marketing === "number"
+      ? dashboardProfit(row.net ?? 0, row.hpp ?? 0, row.fee ?? 0, row.marketing)
+      : row.profit ?? productProfit(row.net ?? 0, row.hpp ?? 0, row.fee ?? 0),
+  }));
+  XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(channels), "Channel");
   XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(stores), "Toko");
   XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(report.products), "Produk");
   XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(report.provinces), "Provinsi");
@@ -103,6 +123,9 @@ export function dashboardSheet(report: DashboardReport, compare?: { label: strin
       Pesanan: item.report.kpis.orders,
       Qty: item.report.kpis.qty,
       AOV: item.report.kpis.aov,
+      Profit: includeMarketing
+        ? dashboardProfit(item.report.kpis.net, item.report.kpis.hpp, item.report.kpis.fee, item.report.kpis.marketing ?? 0)
+        : productProfit(item.report.kpis.net, item.report.kpis.hpp, item.report.kpis.fee),
     }))), "Perbandingan");
   }
   return XLSX.write(book, { type: "buffer", bookType: "xlsx" }) as Buffer;
