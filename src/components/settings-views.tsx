@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActionButton, reported, reportedOk, TableShell } from "@/components/ui/feedback";
 import { Pager, useClientPage } from "@/components/ui/pager";
-import { api } from "@/lib/api-client";
+import { api, track } from "@/lib/api-client";
 import { hasPermission } from "@/lib/auth/permissions";
 import { splitWeights, weightTotalError } from "@/lib/domain/bundle-weight";
 import { chunkDateRange, formatDayRange } from "@/lib/domain/pull-range";
@@ -87,11 +87,12 @@ function SelectAllBox({ checked, indeterminate, disabled, onChange, label }: { c
   return <input ref={ref} type="checkbox" checked={checked} disabled={disabled} aria-label={label} onChange={onChange} />;
 }
 
-type GeoRow = GeoPair & { orders?: number };
+type GeoRow = GeoPair & { orders?: number | null };
 
 function GeoMapping() {
   const [rows, setRows] = useState<GeoRow[]>([]);
   const [pending, setPending] = useState(0);
+  const [countsReady, setCountsReady] = useState(true);
   const [canViewOrders, setCanViewOrders] = useState(false);
   const [mapFilter, setMapFilter] = useState<"belum" | "sudah" | "semua">("belum");
   const [q, setQ] = useState("");
@@ -108,9 +109,10 @@ function GeoMapping() {
   async function refresh() {
     setLoading(true);
     try {
-      const result = await api<{ rows: GeoRow[]; pending: number }>("/api/mappings/geo");
+      const result = await api<{ rows: GeoRow[]; pending: number; countsReady?: boolean }>("/api/mappings/geo");
       setRows(result.rows);
       setPending(result.pending);
+      setCountsReady(result.countsReady !== false);
       setMapFilter((current) => current === "belum" && result.pending === 0 ? "semua" : current);
     } finally {
       setLoading(false);
@@ -299,6 +301,7 @@ function GeoMapping() {
         </div>
       </div>
       {pending ? <div className="pendbar"><b>{pending}</b> wilayah baru perlu di-mapping.</div> : <div className="note" style={{ marginBottom: 12 }}>Semua provinsi dan kota sudah termapping.</div>}
+      {countsReady ? null : <div className="warnbox" style={{ marginBottom: 12 }}>Jumlah pesanan belum bisa dihitung. Angka tidak ditampilkan sebagai 0. Mapping tetap bisa disimpan.</div>}
       {dirtyCount ? <div className="note" style={{ marginBottom: 12 }}>Ada {dirtyCount} baris yang diubah dan belum disimpan. Mengganti filter atau halaman tidak menghapus perubahan itu.</div> : null}
       {message ? <div className="note" style={{ marginBottom: 12 }}>{message}</div> : null}
       {failures.length ? <div className="warnbox" style={{ marginBottom: 12 }}><b>{failures.length} baris gagal disimpan dan tetap dicentang.</b><ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>{failures.map((row) => <li key={row.key}>{row.label}: {row.error}</li>)}</ul></div> : null}
@@ -348,7 +351,7 @@ function GeoMapping() {
                   {row.pending && row.citySuggestion && value.cityOfficial !== row.citySuggestion ? <div className="small mut">Saran: {row.citySuggestion}</div> : null}
                 </td>
                 <td data-label="Pesanan">
-                  <div>{row.orders ?? 0}</div>
+                  <div>{row.orders == null ? "—" : row.orders}</div>
                   {ordersHref && canViewOrders ? <a href={ordersHref}>Lihat pesanan</a> : null}
                   {/* splitList tidak bisa membawa nilai berkoma, jadi tautannya disembunyikan. */}
                   {!ordersHref ? <div className="small mut">—</div> : null}
@@ -683,7 +686,7 @@ export function BobotView() {
       return;
     }
     const bundleSku = draft.bundleSku.trim();
-    return api<{ affected?: BundleAffectedOrders }>("/api/weights", { method: "POST", body: JSON.stringify({ bundleSku, components }) })
+    return api<{ affected?: BundleAffectedOrders; reviewWarning?: string | null }>("/api/weights", { method: "POST", body: JSON.stringify({ bundleSku, components }) })
       .then((result) => {
         if (draft.originalSku && draft.originalSku !== bundleSku) {
           return api("/api/weights", { method: "POST", body: JSON.stringify({ deleteBundle: draft.originalSku }) }).then(() => result);
@@ -694,7 +697,8 @@ export function BobotView() {
         setDraft(null);
         setFailures([]);
         setAffected(result.affected ?? null);
-        setMessage(reportedOk("Paket disimpan. Pesanan lama tidak berubah."));
+        const review = result.reviewWarning ? " Review bobot lama belum tertutup. Simpan sekali lagi untuk mencoba menutupnya." : "";
+        setMessage(reportedOk(`Paket disimpan. Pesanan lama tidak berubah.${review}`));
         return load();
       })
       .catch((err: Error) => setMessage(reported(err, "Gagal menyimpan paket.")));
@@ -705,11 +709,12 @@ export function BobotView() {
     form.set("file", file);
     setLoading(true);
     try {
-      const result = await api<{ saved?: number; failed?: ImportFailure[]; skipped?: number; affected?: BundleAffectedOrders }>("/api/weights", { method: "POST", body: form });
+      const result = await api<{ saved?: number; failed?: ImportFailure[]; skipped?: number; affected?: BundleAffectedOrders; reviewWarnings?: ImportFailure[] }>("/api/weights", { method: "POST", body: form });
       const saved = result.saved ?? 0;
       const failed = result.failed ?? [];
       const skipped = result.skipped ?? 0;
-      const summary = `${saved} paket disimpan, ${failed.length} gagal${skipped ? `, ${skipped} dilewati` : ""}. Pesanan lama tidak berubah.`;
+      const reviewWarnings = result.reviewWarnings ?? [];
+      const summary = `${saved} paket disimpan, ${failed.length} gagal${skipped ? `, ${skipped} dilewati` : ""}${reviewWarnings.length ? `, ${reviewWarnings.length} review belum tertutup` : ""}. Pesanan lama tidak berubah.`;
       setFailures(failed);
       setAffected(saved > 0 ? result.affected ?? null : null);
       setMessage(saved > 0 ? reportedOk(summary) : reported(new Error(summary)));
@@ -730,13 +735,40 @@ export function BobotView() {
       return;
     }
     setPulling(true);
+    let busy = 0;
     try {
-      for (const part of parts) {
-        await api("/api/jubelio/pull", { method: "POST", body: JSON.stringify({ from: part.from, to: part.to }) });
+      for (let index = 0; index < parts.length; index += 1) {
+        const part = parts[index];
+        let response: Response;
+        try {
+          response = await track(fetch("/api/jubelio/pull", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ from: part.from, to: part.to }),
+          }));
+        } catch (error) {
+          const rest = parts.slice(index).map((item) => `${item.from}–${item.to}`).join(", ");
+          const message = error instanceof Error ? error.message : "Tarikan gagal.";
+          throw new Error(`${message} Belum terkirim: ${rest}.`);
+        }
+        if (response.status === 401) {
+          window.location.href = "/masuk";
+          return;
+        }
+        if (response.status === 409) {
+          busy += 1;
+          continue;
+        }
+        if (!response.ok) {
+          const body = await response.json().catch(() => ({})) as { error?: string };
+          const rest = parts.slice(index).map((item) => `${item.from}–${item.to}`).join(", ");
+          throw new Error(`${body.error || "Tarikan gagal."} Belum terkirim: ${rest}.`);
+        }
       }
+      const queued = busy ? ` ${busy} bagian masuk antrean karena tarikan lain sedang berjalan.` : "";
       setMessage(reportedOk(parts.length > 1
-        ? `Tarikan ulang dimulai dalam ${parts.length} bagian. Pesanan tidak dikirim otomatis ke Accurate.`
-        : "Tarikan ulang dimulai. Pesanan tidak dikirim otomatis ke Accurate."));
+        ? `Tarikan ulang dimulai dalam ${parts.length} bagian.${queued} Pesanan tidak dikirim otomatis ke Accurate.`
+        : `Tarikan ulang dimulai.${queued} Pesanan tidak dikirim otomatis ke Accurate.`));
     } catch (error) {
       setMessage(reported(error, "Gagal menarik ulang pesanan."));
     } finally {

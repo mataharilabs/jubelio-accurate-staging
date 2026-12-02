@@ -1327,10 +1327,10 @@ export class SupabaseStore implements DataStore {
     const { error } = await this.sb.from("review_items").update({ status: "resolved" }).eq("id", id);
     if (error) explain(error, "menutup review");
   }
-  async geoOrderCounts(): Promise<GeoOrderCount[]> {
+  async geoOrderCounts(): Promise<GeoOrderCount[] | null> {
     const { data, error } = await this.sb.rpc("geo_order_counts");
     if (error) {
-      if (missingRpc(error, "geo_order_counts")) return [];
+      if (missingRpc(error, "geo_order_counts")) return null;
       explain(error, "menghitung pesanan per wilayah");
     }
     if (!Array.isArray(data)) return [];

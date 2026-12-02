@@ -53,34 +53,70 @@ export function readBundleWeightWorkbook(buffer: Buffer): BundleWorkbook {
 export function selectLegacyBundles<T extends { bundleSku: string; components: { sku: string }[] }>(
   bundles: readonly T[],
   existing: ReadonlySet<string>,
-): { save: T[]; skipped: number } {
+): { save: T[]; skipped: number; skippedSkus: string[] } {
   const save: T[] = [];
-  let skipped = 0;
+  const skippedSkus: string[] = [];
   for (const bundle of bundles) {
     if (bundle.components.length === 1 && bundle.components[0]?.sku === bundle.bundleSku) continue;
     if (existing.has(bundle.bundleSku)) {
-      skipped += 1;
+      skippedSkus.push(bundle.bundleSku);
       continue;
     }
     save.push(bundle);
   }
-  return { save, skipped };
+  return { save, skipped: skippedSkus.length, skippedSkus };
 }
+
+const REQUIRED_FIELDS: Field[] = ["bundle", "component", "qty", "weight"];
+const FIELD_LABEL: Record<Field, string> = {
+  bundle: "sku_bundle",
+  component: "sku_komponen",
+  qty: "qty",
+  weight: "bobot_persen",
+};
 
 function findComponentSheet(book: XLSX.WorkBook): { matrix: unknown[][]; headerAt: number; columns: Map<Field, number> } | null {
   const preferred = book.SheetNames.find((name) => name.trim().toLowerCase() === "bobot bundle");
-  const names = preferred ? [preferred, ...book.SheetNames.filter((name) => name !== preferred)] : book.SheetNames;
-  for (const name of names) {
-    const sheet = book.Sheets[name];
-    if (!sheet) continue;
-    const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: null, raw: true, blankrows: false });
-    const limit = Math.min(matrix.length, 20);
-    for (let index = 0; index < limit; index += 1) {
-      const columns = headerMap(matrix[index] ?? []);
-      if (columns) return { matrix, headerAt: index, columns };
-    }
+  if (preferred) {
+    const located = locateHeaders(book.Sheets[preferred]);
+    if (located?.columns) return { matrix: located.matrix, headerAt: located.headerAt, columns: located.columns };
+    throw new WorkbookError(incompleteSheetMessage(located?.present));
+  }
+  for (const name of book.SheetNames) {
+    const located = locateHeaders(book.Sheets[name]);
+    if (located?.columns) return { matrix: located.matrix, headerAt: located.headerAt, columns: located.columns };
+    if (located?.present.has("component")) throw new WorkbookError(incompleteSheetMessage(located.present));
   }
   return null;
+}
+
+function locateHeaders(sheet: XLSX.WorkSheet | undefined): { matrix: unknown[][]; headerAt: number; columns: Map<Field, number> | null; present: Set<Field> } | null {
+  if (!sheet) return null;
+  const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: null, raw: true, blankrows: false });
+  const limit = Math.min(matrix.length, 20);
+  let present = new Set<Field>();
+  for (let index = 0; index < limit; index += 1) {
+    const found = presentFields(matrix[index] ?? []);
+    if (found.size > present.size) present = found;
+    if (REQUIRED_FIELDS.every((field) => found.has(field))) {
+      return { matrix, headerAt: index, columns: headerMap(matrix[index] ?? []), present: found };
+    }
+  }
+  return present.size ? { matrix, headerAt: 0, columns: null, present } : null;
+}
+
+function presentFields(row: unknown[]): Set<Field> {
+  const found = new Set<Field>();
+  for (const cell of row) {
+    const field = HEADER_FIELDS[bundleHeaderKey(cellText(cell))];
+    if (field) found.add(field);
+  }
+  return found;
+}
+
+function incompleteSheetMessage(present: Set<Field> | undefined): string {
+  const missing = REQUIRED_FIELDS.filter((field) => !present?.has(field)).map((field) => FIELD_LABEL[field]);
+  return `Lembar Bobot Bundle tidak lengkap. Kolom yang belum ada: ${missing.join(", ")}. Unduh template: /api/weights/template`;
 }
 
 function headerMap(row: unknown[]): Map<Field, number> | null {

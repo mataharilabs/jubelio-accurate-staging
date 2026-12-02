@@ -69,9 +69,11 @@ export function matchGeoOrderCount(pair: GeoPairNames, counts: readonly GeoCount
     const provinceOk = provinces.length
       ? provinces.some((item) => regionCountHit(item, row.province))
       : !row.province.trim();
+    // Tanpa kota, tautan /pesanan tidak mengirim cities, jadi daftarnya
+    // mencakup semua kota di provinsi itu. Hitungan mengikuti tautan itu.
     const cityOk = cities.length
       ? cities.some((item) => regionCountHit(item, row.city))
-      : !row.city.trim();
+      : true;
     if (provinceOk && cityOk) total += row.orders;
   }
   return total;

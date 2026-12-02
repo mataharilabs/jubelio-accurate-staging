@@ -875,7 +875,7 @@ export class LocalStore implements DataStore {
     if (row) row.status = "resolved";
     this.persist();
   }
-  async geoOrderCounts(): Promise<GeoOrderCount[]> {
+  async geoOrderCounts(): Promise<GeoOrderCount[] | null> {
     const map = new Map<string, GeoOrderCount>();
     for (const version of this.db.versions) {
       if (!version.isCurrent || (version.dataStatus ?? "active") !== "active") continue;

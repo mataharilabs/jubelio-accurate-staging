@@ -98,12 +98,12 @@ describe("geo order counts", () => {
     ])).toBe(1);
   });
 
-  it("does not add every city when the pair has no city", () => {
+  it("counts every city in the province when the pair has no city, matching a link without a city filter", () => {
     expect(matchGeoOrderCount({
       provinceRaw: "Jawa Timur",
       provinceOfficial: "",
       cityRaw: "",
       cityOfficial: "",
-    }, counts)).toBe(3);
+    }, counts)).toBe(9);
   });
 });

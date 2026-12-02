@@ -84,6 +84,13 @@ describe("bundle weight workbook", () => {
     ]);
   });
 
+  it("rejects a Bobot Bundle sheet that is missing a required column instead of reading it as the old format", () => {
+    expect(() => readBundleWeightWorkbook(sheet("Bobot Bundle", [
+      ["sku_komponen", "sku_bundle", "bobot_persen"],
+      ["A", "P", 100],
+    ]))).toThrow(/qty/);
+  });
+
   it("still reads the old Tabel Bundle sheet", () => {
     const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
     const parsed = readBundleWeightWorkbook(readFileSync(path.join(root, "samples/bobot-bundle.xlsx")));
@@ -117,6 +124,7 @@ describe("legacy bundle import", () => {
     expect(selectLegacyBundles(bundles, new Set(["SUDAH"]))).toEqual({
       save: [bundles[1]],
       skipped: 1,
+      skippedSkus: ["SUDAH"],
     });
   });
 });

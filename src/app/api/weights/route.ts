@@ -55,7 +55,8 @@ export async function POST(request: Request) {
         const existing = new Set((await store.listBundleComponents()).map((row) => row.bundleSku));
         const selected = selectLegacyBundles(legacy, existing);
         const outcome = await saveBundles(store, selected.save);
-        return NextResponse.json({ count, saved: outcome.saved, failed: outcome.failed, skipped: selected.skipped, affected: outcome.affected });
+        const reviewWarnings = [...outcome.reviewWarnings, ...await closeSavedReviews(store, selected.skippedSkus)];
+        return NextResponse.json({ count, saved: outcome.saved, failed: outcome.failed, skipped: selected.skipped, affected: outcome.affected, reviewWarnings });
       }
       const outcome = await saveBundles(store, parsed.bundles);
       return NextResponse.json({
@@ -63,6 +64,7 @@ export async function POST(request: Request) {
         failed: [...parsed.failed, ...outcome.failed],
         skipped: 0,
         affected: outcome.affected,
+        reviewWarnings: outcome.reviewWarnings,
       });
     }
     const body = (await request.json()) as {
@@ -98,9 +100,9 @@ export async function POST(request: Request) {
       if (error) throw new AppError(error);
       const bundleSku = body.bundleSku.trim();
       await store.saveBundle(bundleSku, components);
-      await resolveBundleBobotReviews(store, bundleSku);
+      const reviewWarning = await closeBobotReviews(store, bundleSku);
       const affected = await store.bundleAffectedOrders([bundleSku]).catch(() => EMPTY_AFFECTED);
-      return NextResponse.json({ ok: true, affected });
+      return NextResponse.json({ ok: true, affected, reviewWarning });
     }
     if (body.id) {
       const weight = await store.updateWeight(body.id, { bundleKey: body.bundleKey, bobot: body.bobot });
@@ -114,20 +116,38 @@ export async function POST(request: Request) {
   }
 }
 
+async function closeBobotReviews(store: DataStore, bundleSku: string): Promise<string | null> {
+  try {
+    await resolveBundleBobotReviews(store, bundleSku);
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : "Gagal menutup review.";
+  }
+}
+
+async function closeSavedReviews(store: DataStore, bundleSkus: string[]) {
+  const warnings: { bundleSku: string; error: string }[] = [];
+  for (const bundleSku of bundleSkus) {
+    const error = await closeBobotReviews(store, bundleSku);
+    if (error) warnings.push({ bundleSku, error });
+  }
+  return warnings;
+}
+
 async function saveBundles(store: DataStore, bundles: { bundleSku: string; components: WeightPart[] }[]) {
   const failed: { bundleSku: string; error: string }[] = [];
   const savedSkus: string[] = [];
   for (const bundle of bundles) {
     try {
       await store.saveBundle(bundle.bundleSku, bundle.components);
-      await resolveBundleBobotReviews(store, bundle.bundleSku);
       savedSkus.push(bundle.bundleSku);
     } catch (error) {
       failed.push({ bundleSku: bundle.bundleSku, error: error instanceof Error ? error.message : "Gagal menyimpan." });
     }
   }
+  const reviewWarnings = await closeSavedReviews(store, savedSkus);
   const affected = savedSkus.length
     ? await store.bundleAffectedOrders(savedSkus).catch(() => EMPTY_AFFECTED)
     : EMPTY_AFFECTED;
-  return { saved: savedSkus.length, failed, affected };
+  return { saved: savedSkus.length, failed, affected, reviewWarnings };
 }

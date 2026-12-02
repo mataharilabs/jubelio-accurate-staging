@@ -24,6 +24,6 @@ export async function GET(request: Request) {
 
 async function currentBundles() {
   const store = await getStore();
-  const components = await store.listBundleComponents().catch(() => []);
+  const components = await store.listBundleComponents();
   return groupBundles(components);
 }
