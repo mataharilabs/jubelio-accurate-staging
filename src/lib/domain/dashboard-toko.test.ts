@@ -9,8 +9,10 @@ import {
   TOKO_SECTIONS,
   marketingHref,
   metricSortParam,
+  dashboardProfit,
   metricValue,
   productProfit,
+  profitIncludesMarketing,
   rankByMetric,
   rankOrderSets,
   rankUnpaidOrders,
@@ -51,9 +53,15 @@ describe("dashboard toko contract", () => {
     ]);
   });
 
-  it("ranks by the selected metric and does not fold marketing into profit", () => {
+  it("ranks by the selected metric and subtracts marketing only where that slice has it", () => {
     expect(productProfit(1000, 400, 50)).toBe(550);
+    expect(dashboardProfit(1000, 400, 50, 100)).toBe(450);
     expect(metricValue({ net: 1000, hpp: 400, fee: 50, profit: 550 }, "profit")).toBe(550);
+    expect(metricValue({ net: 1000, hpp: 400, fee: 50, marketing: 100 }, "profit", true)).toBe(450);
+    expect(metricValue({ net: 1000, hpp: 400, fee: 50, profit: 550 }, "profit", true)).toBe(550);
+    expect(profitIncludesMarketing("toko", [])).toBe(true);
+    expect(profitIncludesMarketing("produk", [])).toBe(true);
+    expect(profitIncludesMarketing("produk", ["SKU-1"])).toBe(false);
     const rows = [
       { key: "a", gross: 10, net: 80, profit: -5 },
       { key: "b", gross: 90, net: 20, profit: 40 },

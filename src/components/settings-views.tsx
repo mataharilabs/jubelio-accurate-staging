@@ -4,10 +4,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ActionButton, reported, reportedOk, TableShell } from "@/components/ui/feedback";
 import { Pager, useClientPage } from "@/components/ui/pager";
 import { api, track } from "@/lib/api-client";
+import { hasPermission } from "@/lib/auth/permissions";
 import { splitWeights, weightTotalError } from "@/lib/domain/bundle-weight";
+import { chunkDateRange, formatDayRange } from "@/lib/domain/pull-range";
 import { isBundlePending, isMappingPending } from "@/lib/domain/phase3";
-import type { AppSettings, BundleDefinition, ChannelMapRow, CityMapRow, ProvinceMapRow, ReviewItem } from "@/lib/db/types";
+import type { AppSettings, BundleAffectedOrders, BundleDefinition, BundlePlaceholder, ChannelMapRow, CityMapRow, ProvinceMapRow, ReviewItem } from "@/lib/db/types";
 import { recommendationOf, type GeoPair } from "@/lib/region/pairs";
+import { geoOrdersHref } from "@/lib/region/order-link";
 import { citiesInProvince, OFFICIAL_CITIES, OFFICIAL_PROVINCES, suggestCity, suggestProvince, type NameSuggestion } from "@/lib/region/names";
 
 type AccurateInfo = {
@@ -84,9 +87,13 @@ function SelectAllBox({ checked, indeterminate, disabled, onChange, label }: { c
   return <input ref={ref} type="checkbox" checked={checked} disabled={disabled} aria-label={label} onChange={onChange} />;
 }
 
+type GeoRow = GeoPair & { orders?: number | null };
+
 function GeoMapping() {
-  const [rows, setRows] = useState<GeoPair[]>([]);
+  const [rows, setRows] = useState<GeoRow[]>([]);
   const [pending, setPending] = useState(0);
+  const [countsReady, setCountsReady] = useState(true);
+  const [canViewOrders, setCanViewOrders] = useState(false);
   const [mapFilter, setMapFilter] = useState<"belum" | "sudah" | "semua">("belum");
   const [q, setQ] = useState("");
   const [loading, setLoading] = useState(true);
@@ -102,15 +109,21 @@ function GeoMapping() {
   async function refresh() {
     setLoading(true);
     try {
-      const result = await api<{ rows: GeoPair[]; pending: number }>("/api/mappings/geo");
+      const result = await api<{ rows: GeoRow[]; pending: number; countsReady?: boolean }>("/api/mappings/geo");
       setRows(result.rows);
       setPending(result.pending);
+      setCountsReady(result.countsReady !== false);
       setMapFilter((current) => current === "belum" && result.pending === 0 ? "semua" : current);
     } finally {
       setLoading(false);
     }
   }
   useEffect(() => { refresh().catch((error: Error) => setMessage(error.message)); }, []);
+  useEffect(() => {
+    api<{ permissions?: string[] }>("/api/auth/me")
+      .then((me) => setCanViewOrders(hasPermission(me.permissions ?? [], "orders.view")))
+      .catch(() => setCanViewOrders(false));
+  }, []);
   useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(null), 4200);
@@ -288,6 +301,7 @@ function GeoMapping() {
         </div>
       </div>
       {pending ? <div className="pendbar"><b>{pending}</b> wilayah baru perlu di-mapping.</div> : <div className="note" style={{ marginBottom: 12 }}>Semua provinsi dan kota sudah termapping.</div>}
+      {countsReady ? null : <div className="warnbox" style={{ marginBottom: 12 }}>Jumlah pesanan belum bisa dihitung. Angka tidak ditampilkan sebagai 0. Mapping tetap bisa disimpan.</div>}
       {dirtyCount ? <div className="note" style={{ marginBottom: 12 }}>Ada {dirtyCount} baris yang diubah dan belum disimpan. Mengganti filter atau halaman tidak menghapus perubahan itu.</div> : null}
       {message ? <div className="note" style={{ marginBottom: 12 }}>{message}</div> : null}
       {failures.length ? <div className="warnbox" style={{ marginBottom: 12 }}><b>{failures.length} baris gagal disimpan dan tetap dicentang.</b><ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>{failures.map((row) => <li key={row.key}>{row.label}: {row.error}</li>)}</ul></div> : null}
@@ -313,7 +327,7 @@ function GeoMapping() {
         <div className="tscroll"><table className="cards small">
         <thead><tr>
           <th className="nowrap"><SelectAllBox checked={allPageChecked} indeterminate={somePageChecked} disabled={!shown.length || saving} onChange={toggleAll} label="Pilih semua baris di halaman ini" /></th>
-          <th>Provinsi (Jubelio)</th><th>Provinsi standar</th><th>Kota (Jubelio)</th><th>Kota standar</th><th>Tanggal mapping</th><th>Status</th><th>Aksi</th>
+          <th>Provinsi (Jubelio)</th><th>Provinsi standar</th><th>Kota (Jubelio)</th><th>Kota standar</th><th>Pesanan</th><th>Tanggal mapping</th><th>Status</th><th>Aksi</th>
         </tr></thead>
         <tbody>
           {shown.map((row, index) => {
@@ -321,6 +335,7 @@ function GeoMapping() {
             const cityOptions = value.provinceOfficial ? citiesInProvince(value.provinceOfficial) : OFFICIAL_CITIES.map((city) => city.name);
             const listId = `kota-geo-${index}`;
             const recommendation = recommendationOf(row);
+            const ordersHref = geoOrdersHref(row);
             return (
               <tr key={row.key}>
                 <td data-label="Pilih"><input type="checkbox" checked={checked.has(row.key)} disabled={saving} aria-label={`Pilih ${row.provinceRaw} ${row.cityRaw}`.trim()} onChange={() => toggleRow(row.key)} /></td>
@@ -334,6 +349,12 @@ function GeoMapping() {
                   <input list={listId} value={value.cityOfficial} placeholder={row.citySuggestion || "Pilih"} disabled={!row.cityRaw} onChange={(event) => changeOfficial(row, "cityOfficial", event.target.value)} />
                   <datalist id={listId}>{cityOptions.map((name) => <option key={name} value={name} />)}</datalist>
                   {row.pending && row.citySuggestion && value.cityOfficial !== row.citySuggestion ? <div className="small mut">Saran: {row.citySuggestion}</div> : null}
+                </td>
+                <td data-label="Pesanan">
+                  <div>{row.orders == null ? "—" : row.orders}</div>
+                  {ordersHref && canViewOrders ? <a href={ordersHref}>Lihat pesanan</a> : null}
+                  {/* splitList tidak bisa membawa nilai berkoma, jadi tautannya disembunyikan. */}
+                  {!ordersHref ? <div className="small mut">—</div> : null}
                 </td>
                 <td data-label="Tanggal mapping">{row.pending ? <span className="pill p-warn">Belum termapping</span> : dateText(row.mappedAt)}</td>
                 <td data-label="Status">{row.pending ? <span className="pill p-warn">Belum</span> : <span className="pill p-ok">Sudah</span>}</td>
@@ -549,34 +570,100 @@ export function MappingView({ scope = "channel" }: { scope?: "channel" | "geo" }
 }
 
 type DraftRow = { sku: string; qty: string; weight: string };
+type BobotFilter = "belum" | "sudah" | "semua" | "cek";
+type BundleDraft = {
+  bundleSku: string;
+  originalSku: string;
+  creating: boolean;
+  locked: boolean;
+  needsReview: boolean;
+  basis: BundleDefinition["weightBasis"];
+  rows: DraftRow[];
+};
+type ShownBundle = BundleDefinition & {
+  placeholder: boolean;
+  orders: number;
+  firstDay: string | null;
+  lastDay: string | null;
+  suggest: string[];
+};
+type ImportFailure = { bundleSku: string; error: string };
 
 function blankComponent(): DraftRow {
   return { sku: "", qty: "1", weight: "100" };
 }
 
-type BobotFilter = "belum" | "sudah" | "semua" | "cek";
+function bundleRows(bundles: BundleDefinition[], placeholders: BundlePlaceholder[]): ShownBundle[] {
+  const known = new Set(bundles.map((row) => row.bundleSku));
+  const rows: ShownBundle[] = bundles.map((row) => ({
+    ...row,
+    placeholder: false,
+    orders: 0,
+    firstDay: null,
+    lastDay: null,
+    suggest: [],
+  }));
+  for (const item of placeholders) {
+    if (known.has(item.bundleSku)) continue;
+    rows.push({
+      bundleSku: item.bundleSku,
+      confirmedAt: null,
+      updatedAt: null,
+      needsReview: false,
+      weightBasis: null,
+      components: [],
+      placeholder: true,
+      orders: item.orders,
+      firstDay: item.firstDay,
+      lastDay: item.lastDay,
+      suggest: item.componentSkus,
+    });
+  }
+  return rows.sort((a, b) => a.bundleSku.localeCompare(b.bundleSku, "id"));
+}
+
+function waitingCount(bundles: BundleDefinition[], placeholders: BundlePlaceholder[]): number {
+  return placeholders.length + bundles.filter((row) => isBundlePending(row) && !row.needsReview).length;
+}
+
+function TemplateNote({ text }: { text: string }) {
+  const marker = "/api/weights/template";
+  const index = text.indexOf(marker);
+  if (index < 0) return <>{text}</>;
+  return <>{text.slice(0, index)}<a href={marker}>{marker}</a>{text.slice(index + marker.length)}</>;
+}
 
 export function BobotView() {
   const [bundles, setBundles] = useState<BundleDefinition[]>([]);
-  const [reviews, setReviews] = useState<{ rawKey: string }[]>([]);
+  const [placeholders, setPlaceholders] = useState<BundlePlaceholder[]>([]);
   const [message, setMessage] = useState<string | null>(null);
+  const [failures, setFailures] = useState<ImportFailure[]>([]);
+  const [affected, setAffected] = useState<BundleAffectedOrders | null>(null);
   const [loading, setLoading] = useState(true);
+  const [pulling, setPulling] = useState(false);
+  const [canPull, setCanPull] = useState<boolean | null>(null);
   const [filter, setFilter] = useState<BobotFilter>("belum");
-  const [draft, setDraft] = useState<{ bundleSku: string; originalSku: string; creating: boolean; needsReview: boolean; basis: BundleDefinition["weightBasis"]; rows: DraftRow[] } | null>(null);
+  const [draft, setDraft] = useState<BundleDraft | null>(null);
 
   async function load() {
     setLoading(true);
     try {
-      const result = await api<{ bundles: BundleDefinition[]; reviews: { rawKey: string }[]; autoCount?: number }>("/api/weights");
+      const result = await api<{ bundles: BundleDefinition[]; placeholders?: BundlePlaceholder[] }>("/api/weights");
+      const nextPlaceholders = result.placeholders ?? [];
       setBundles(result.bundles);
-      setReviews(result.reviews);
-      const waiting = result.reviews.length + result.bundles.filter((row) => isBundlePending(row) && !row.needsReview).length;
+      setPlaceholders(nextPlaceholders);
+      const waiting = waitingCount(result.bundles, nextPlaceholders);
       setFilter((current) => current === "belum" && waiting === 0 ? "semua" : current);
     } finally {
       setLoading(false);
     }
   }
   useEffect(() => { load().catch((error: Error) => setMessage(error.message)); }, []);
+  useEffect(() => {
+    api<{ permissions?: string[] }>("/api/auth/me")
+      .then((me) => setCanPull(hasPermission(me.permissions ?? [], "import.pull")))
+      .catch(() => setCanPull(false));
+  }, []);
 
   function applySplit(mode: "qty" | "equal") {
     setDraft((current) => {
@@ -599,20 +686,100 @@ export function BobotView() {
       return;
     }
     const bundleSku = draft.bundleSku.trim();
-    return api("/api/weights", { method: "POST", body: JSON.stringify({ bundleSku, components }) })
-      .then(() => {
+    return api<{ affected?: BundleAffectedOrders; reviewWarning?: string | null }>("/api/weights", { method: "POST", body: JSON.stringify({ bundleSku, components }) })
+      .then((result) => {
         if (draft.originalSku && draft.originalSku !== bundleSku) {
-          return api("/api/weights", { method: "POST", body: JSON.stringify({ deleteBundle: draft.originalSku }) });
+          return api("/api/weights", { method: "POST", body: JSON.stringify({ deleteBundle: draft.originalSku }) }).then(() => result);
         }
-        return null;
+        return result;
       })
-      .then(() => { setDraft(null); setMessage(reportedOk("Paket disimpan.")); return load(); })
+      .then((result) => {
+        setDraft(null);
+        setFailures([]);
+        setAffected(result.affected ?? null);
+        const review = result.reviewWarning ? " Review bobot lama belum tertutup. Simpan sekali lagi untuk mencoba menutupnya." : "";
+        setMessage(reportedOk(`Paket disimpan. Pesanan lama tidak berubah.${review}`));
+        return load();
+      })
       .catch((err: Error) => setMessage(reported(err, "Gagal menyimpan paket.")));
   }
 
-  const pending = reviews.length + bundles.filter((row) => isBundlePending(row) && !row.needsReview).length;
+  async function importFile(file: File) {
+    const form = new FormData();
+    form.set("file", file);
+    setLoading(true);
+    try {
+      const result = await api<{ saved?: number; failed?: ImportFailure[]; skipped?: number; affected?: BundleAffectedOrders; reviewWarnings?: ImportFailure[] }>("/api/weights", { method: "POST", body: form });
+      const saved = result.saved ?? 0;
+      const failed = result.failed ?? [];
+      const skipped = result.skipped ?? 0;
+      const reviewWarnings = result.reviewWarnings ?? [];
+      const summary = `${saved} paket disimpan, ${failed.length} gagal${skipped ? `, ${skipped} dilewati` : ""}${reviewWarnings.length ? `, ${reviewWarnings.length} review belum tertutup` : ""}. Pesanan lama tidak berubah.`;
+      setFailures(failed);
+      setAffected(saved > 0 ? result.affected ?? null : null);
+      setMessage(saved > 0 ? reportedOk(summary) : reported(new Error(summary)));
+      await load();
+    } catch (error) {
+      setMessage(reported(error, "Impor gagal."));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function repull(from: string, to: string) {
+    const confirmed = window.confirm("Menarik ulang semua pesanan di rentang ini. Pesanan yang sudah sync ke Accurate akan berstatus Perlu sync dan TIDAK dikirim otomatis.");
+    if (!confirmed) return;
+    const parts = chunkDateRange(from, to);
+    if (!parts.length) {
+      setMessage("Rentang tanggal pesanan tidak valid.");
+      return;
+    }
+    setPulling(true);
+    let busy = 0;
+    try {
+      for (let index = 0; index < parts.length; index += 1) {
+        const part = parts[index];
+        let response: Response;
+        try {
+          response = await track(fetch("/api/jubelio/pull", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ from: part.from, to: part.to }),
+          }));
+        } catch (error) {
+          const rest = parts.slice(index).map((item) => `${item.from}–${item.to}`).join(", ");
+          const message = error instanceof Error ? error.message : "Tarikan gagal.";
+          throw new Error(`${message} Belum terkirim: ${rest}.`);
+        }
+        if (response.status === 401) {
+          window.location.href = "/masuk";
+          return;
+        }
+        if (response.status === 409) {
+          busy += 1;
+          continue;
+        }
+        if (!response.ok) {
+          const body = await response.json().catch(() => ({})) as { error?: string };
+          const rest = parts.slice(index).map((item) => `${item.from}–${item.to}`).join(", ");
+          throw new Error(`${body.error || "Tarikan gagal."} Belum terkirim: ${rest}.`);
+        }
+      }
+      const queued = busy ? ` ${busy} bagian masuk antrean karena tarikan lain sedang berjalan.` : "";
+      setMessage(reportedOk(parts.length > 1
+        ? `Tarikan ulang dimulai dalam ${parts.length} bagian.${queued} Pesanan tidak dikirim otomatis ke Accurate.`
+        : `Tarikan ulang dimulai.${queued} Pesanan tidak dikirim otomatis ke Accurate.`));
+    } catch (error) {
+      setMessage(reported(error, "Gagal menarik ulang pesanan."));
+    } finally {
+      setPulling(false);
+    }
+  }
+
+  const rows = bundleRows(bundles, placeholders);
+  const pending = rows.filter((row) => isBundlePending(row) && !row.needsReview).length;
   const autoCount = bundles.filter((row) => row.needsReview).length;
-  const filteredBundles = bundles.filter((row) => {
+  const filteredBundles = rows.filter((row) => {
     if (filter === "semua") return true;
     if (filter === "cek") return row.needsReview;
     if (filter === "belum") return isBundlePending(row) && !row.needsReview;
@@ -623,7 +790,7 @@ export function BobotView() {
   return (
     <div>
       <div className="pagehead">
-        <div className="desc">Setiap paket punya daftar SKU komponen, qty, dan bobot persen. Total bobot harus 100%. Revenue dan diskon dibagi menurut persen itu. HPP komponen tetap HPP satuan × qty. Paket baru dari Jubelio dibuat otomatis: bobot mengikuti harga katalog × qty bila setiap komponen punya harga, dan dibagi rata bila ada harga yang kosong. Baris yang sudah ada tidak ditimpa.</div>
+        <div className="desc">Setiap paket punya daftar SKU komponen, qty, dan bobot persen. Total bobot harus 100%. Revenue dan diskon dibagi menurut persen itu saat pesanan ditarik dari Jubelio, lalu disimpan di baris pesanan. Mengubah atau menambah bobot tidak menghitung ulang pesanan yang sudah masuk. Pesanan lama berubah hanya bila ditarik ulang; yang sudah sync ke Accurate menjadi Perlu sync dan tidak terkirim otomatis. HPP tetap biaya produk × qty dan tidak memakai bobot. Paket baru dari Jubelio dibuat otomatis: bobot mengikuti harga katalog × qty bila setiap komponen punya harga, dan dibagi rata bila ada harga yang kosong. Baris yang sudah ada tidak ditimpa. Paket yang belum punya komponen tampil sebagai baris kosong.</div>
         <div className="actions">
           <ActionButton className="btn" onClick={() => api<{ created: number }>("/api/weights", { method: "POST", body: JSON.stringify({ ensureAuto: true }) }).then((result) => {
             const count = result.created ?? 0;
@@ -632,7 +799,7 @@ export function BobotView() {
               : "Tidak ada paket baru. Bobot yang sudah ada tidak diubah."));
             return load();
           }).catch((error: Error) => setMessage(reported(error, "Gagal membuat bobot.")))}>Buat bobot untuk bundle baru</ActionButton>
-          <button className="btn pri" onClick={() => { setMessage(null); setDraft({ bundleSku: "", originalSku: "", creating: true, needsReview: false, basis: null, rows: [blankComponent()] }); }}>Tambah</button>
+          <button className="btn pri" onClick={() => { setMessage(null); setDraft({ bundleSku: "", originalSku: "", creating: true, locked: false, needsReview: false, basis: null, rows: [blankComponent()] }); }}>Tambah</button>
         </div>
       </div>
       {autoCount ? <div className="pendbar"><b>{autoCount}</b> paket baru dibuat otomatis dan perlu dicek. Pesanan yang sudah tersimpan tidak dihitung ulang. Untuk membagi ulang pesanan kemarin, gunakan tombol <a href="/pesanan">Sync H-1 di Pesanan</a>.</div> : null}
@@ -648,33 +815,44 @@ export function BobotView() {
         </div>
         <label className="btn">Impor Excel<input type="file" accept=".xlsx" hidden onChange={(event) => {
           const file = event.target.files?.[0];
+          event.target.value = "";
           if (!file) return;
-          const form = new FormData();
-          form.set("file", file);
-          track(fetch("/api/weights", { method: "POST", body: form })).then(async (response) => {
-            if (!response.ok) {
-              const body = await response.json().catch(() => ({})) as { error?: string };
-              throw new Error(body.error || "Impor gagal.");
-            }
-            setMessage(reportedOk("Impor bobot selesai."));
-            return load();
-          }).catch((error: Error) => setMessage(reported(error, "Impor gagal.")));
+          importFile(file).catch((error: Error) => setMessage(reported(error, "Impor gagal.")));
         }} /></label>
+        <a className="btn" href="/api/weights/template">Unduh template</a>
+        <a className="btn" href="/api/weights/template?data=1">Unduh bobot saat ini</a>
       </div>
-      {message ? <div className="note">{message}</div> : null}
-      {filter !== "sudah" && reviews.length ? <div className="warnbox">Bobot belum ada untuk: {reviews.map((row) => row.rawKey).join(", ")}.</div> : null}
+      {message ? <div className="note"><TemplateNote text={message} /></div> : null}
+      {failures.length ? <div className="warnbox" style={{ marginTop: 12 }}><b>{failures.length} paket gagal disimpan.</b><ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>{failures.map((row) => <li key={`${row.bundleSku}:${row.error}`}>{row.bundleSku}: {row.error}</li>)}</ul></div> : null}
+      {affected ? <div className="card mt">
+        <p>Pesanan yang sudah masuk tidak berubah otomatis. {affected.orders} pesanan memakai paket ini{affected.orders > 0 && affected.firstDay && affected.lastDay ? ` (tgl ${formatDayRange(affected.firstDay, affected.lastDay)})` : ""}.</p>
+        {affected.orders > 0 && affected.firstDay && affected.lastDay ? (
+          canPull ? <button className="btn sm" type="button" disabled={pulling} onClick={() => repull(affected.firstDay!, affected.lastDay!)}>{pulling ? "Menarik…" : "Tarik ulang pesanan terdampak"}</button> : canPull === false ? <div className="small mut">Butuh izin tarik pesanan untuk menarik ulang.</div> : null
+        ) : null}
+      </div> : null}
       <TableShell loading={loading} className="tablecard mt"><div className="tscroll"><table className="cards"><thead><tr><th>Paket</th><th>Komponen</th><th>Total</th><th>Tanggal updated</th><th></th></tr></thead><tbody>
         {bundlePage.shown.map((row) => {
           const sum = Math.round(row.components.reduce((value, item) => value + item.weightPct, 0) * 10000) / 10000;
+          const span = formatDayRange(row.firstDay, row.lastDay);
           return (
             <tr key={row.bundleSku}>
               <td data-label="Paket">{row.bundleSku}</td>
-              <td data-label="Komponen">{row.components.map((item) => `${item.sku} × ${item.qty} · ${item.weightPct}%`).join(", ") || "—"}</td>
-              <td data-label="Total">{sum}%</td>
-              <td data-label="Tanggal updated">{row.needsReview ? <><span className="pill p-warn">Perlu dicek</span><div className="small mut">{row.weightBasis === "price" ? "Otomatis · harga × qty" : "Otomatis · dibagi rata"}</div></> : isBundlePending(row) ? <span className="pill p-warn">Belum terupdate</span> : row.updatedAt ? new Date(row.updatedAt).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) : "—"}</td>
+              <td data-label="Komponen">{row.placeholder ? "— kosong (belum diisi)" : row.components.map((item) => `${item.sku} × ${item.qty} · ${item.weightPct}%`).join(", ") || "—"}</td>
+              <td data-label="Total">{row.placeholder ? "0%" : `${sum}%`}</td>
+              <td data-label="Tanggal updated">{row.placeholder ? <><span className="pill p-warn">Belum terupdate</span><div className="small mut">{row.orders} pesanan terdampak{span === "—" ? "" : ` (tgl ${span})`}</div></> : row.needsReview ? <><span className="pill p-warn">Perlu dicek</span><div className="small mut">{row.weightBasis === "price" ? "Otomatis · harga × qty" : "Otomatis · dibagi rata"}</div></> : isBundlePending(row) ? <span className="pill p-warn">Belum terupdate</span> : row.updatedAt ? new Date(row.updatedAt).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) : "—"}</td>
               <td>
-                <button className="btn sm" onClick={() => setDraft({ bundleSku: row.bundleSku, originalSku: row.bundleSku, creating: false, needsReview: row.needsReview, basis: row.weightBasis, rows: row.components.map((item) => ({ sku: item.sku, qty: String(item.qty), weight: String(item.weightPct) })) })}>Edit</button>
-                <ActionButton className="btn sm" onClick={() => api("/api/weights", { method: "POST", body: JSON.stringify({ deleteBundle: row.bundleSku }) }).then(() => { setMessage(reportedOk("Paket dihapus.")); return load(); }).catch((error: Error) => setMessage(reported(error, "Gagal menghapus paket.")))}>Hapus</ActionButton>
+                <button className="btn sm" onClick={() => setDraft({
+                  bundleSku: row.bundleSku,
+                  originalSku: row.bundleSku,
+                  creating: false,
+                  locked: row.placeholder,
+                  needsReview: row.needsReview,
+                  basis: row.weightBasis,
+                  rows: row.placeholder
+                    ? (row.suggest.length ? row.suggest.map((sku) => ({ sku, qty: "1", weight: "" })) : [{ sku: "", qty: "1", weight: "" }])
+                    : row.components.map((item) => ({ sku: item.sku, qty: String(item.qty), weight: String(item.weightPct) })),
+                })}>Edit</button>
+                {row.placeholder ? null : <ActionButton className="btn sm" onClick={() => api("/api/weights", { method: "POST", body: JSON.stringify({ deleteBundle: row.bundleSku }) }).then(() => { setMessage(reportedOk("Paket dihapus.")); return load(); }).catch((error: Error) => setMessage(reported(error, "Gagal menghapus paket.")))}>Hapus</ActionButton>}
               </td>
             </tr>
           );
@@ -685,7 +863,7 @@ export function BobotView() {
       {draft ? (
         <div className="modal-bg on"><div className="modal">
           <h2>{draft.creating ? "Tambah paket" : "Ubah paket"}</h2>
-          <div className="f"><label>SKU paket</label><input value={draft.bundleSku} onChange={(event) => setDraft({ ...draft, bundleSku: event.target.value })} /></div>
+          <div className="f"><label>SKU paket</label><input value={draft.bundleSku} disabled={draft.locked} onChange={(event) => setDraft({ ...draft, bundleSku: event.target.value })} /></div>
           <div className="note mt">Bobot dibagi rata atau mengikuti qty. Komponen terakhir menampung selisih pembulatan supaya total 100%.</div>
           {draft.needsReview ? <div className="note mt">Nilai ini dibuat otomatis{draft.basis === "price" ? " dari harga katalog × qty" : " dengan pembagian rata"}. Simpan setelah dicek. Pesanan lama tidak berubah sampai ditarik ulang.</div> : null}
           {draft.rows.map((row, index) => (

@@ -118,7 +118,9 @@ export async function POST(request: Request) {
         })))
         : undefined;
       const subtitle = `${base.from ?? "awal"} s/d ${base.to ?? "akhir"} · ${body.metric === "gross" ? "Penjualan kotor" : "Revenue bersih"}`;
-      buffer = format === "pdf" ? await pdfDashboard(report, subtitle, body.metric === "gross" ? "gross" : "net") : dashboardSheet(report, compare, body.mode === "toko" ? "toko" : "produk");
+      const dashboardMode = body.mode === "toko" ? "toko" : "produk";
+      const includeMarketing = dashboardMode === "toko" || !base.skus.length;
+      buffer = format === "pdf" ? await pdfDashboard(report, subtitle, body.metric === "gross" ? "gross" : "net") : dashboardSheet(report, compare, dashboardMode, includeMarketing);
       filename = "dashboard";
     }
     const type = format === "pdf"

@@ -4,21 +4,37 @@ import { getStore } from "@/lib/db";
 import { AppError } from "@/lib/errors";
 import { fail, requirePermission } from "@/lib/http";
 import { buildGeoPairs, countPendingGeo } from "@/lib/region/pairs";
+import { matchGeoOrderCount } from "@/lib/region/order-link";
 import { commitGeoRows, geoAuditEntry, isGeoBulkBody } from "@/lib/region/save-geo";
+import type { GeoOrderCount } from "@/lib/db/types";
 
 export async function GET() {
   try {
     await requirePermission("mappings.manage");
     const store = await getStore();
-    const [provinces, cities, reviews] = await Promise.all([
+    const [provinces, cities, reviews, counts] = await Promise.all([
       store.listProvinceMaps(),
       store.listCityMaps(),
       store.listReviews(),
+      loadGeoCounts(store),
     ]);
-    const rows = buildGeoPairs({ provinces, cities, reviews });
-    return NextResponse.json({ rows, pending: countPendingGeo(rows) });
+    const rows = buildGeoPairs({ provinces, cities, reviews }).map((row) => ({
+      ...row,
+      orders: counts.ready && counts.rows ? matchGeoOrderCount(row, counts.rows) : null,
+    }));
+    return NextResponse.json({ rows, pending: countPendingGeo(rows), counts: counts.rows, countsReady: counts.ready });
   } catch (error) {
     return fail(error);
+  }
+}
+
+async function loadGeoCounts(store: Awaited<ReturnType<typeof getStore>>): Promise<{ rows: GeoOrderCount[] | null; ready: boolean }> {
+  try {
+    const rows = await store.geoOrderCounts();
+    if (!rows) return { rows: null, ready: false };
+    return { rows, ready: true };
+  } catch {
+    return { rows: null, ready: false };
   }
 }
 

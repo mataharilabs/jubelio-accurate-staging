@@ -15,8 +15,11 @@ import type {
   AccurateTokens,
   AppMeta,
   AppSettings,
+  BundleAffectedOrders,
   BundleComponent,
+  BundlePlaceholder,
   BundleWeight,
+  GeoOrderCount,
   ChannelMapRow,
   CityMapRow,
   DashboardQuery,
@@ -104,6 +107,20 @@ function explain(error: { message?: string; code?: string } | null, action: stri
     throw new AppError("Tabel baru belum ada di Supabase. Jalankan supabase/migrations/0002_ecommerce.sql di SQL Editor.");
   }
   throw new AppError(error?.message || `Gagal ${action}.`);
+}
+
+function missingRpc(error: { message?: string; code?: string } | null, name: string): boolean {
+  if (!error) return false;
+  const code = error.code ?? "";
+  if (code === "PGRST202" || code === "42883") return true;
+  const message = error.message ?? "";
+  return new RegExp(name, "i").test(message) && /does not exist|could not find|schema cache/i.test(message);
+}
+
+function dayText(value: unknown): string | null {
+  if (value == null || value === "") return null;
+  const text = value instanceof Date ? value.toISOString().slice(0, 10) : String(value).slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : null;
 }
 
 function missingProdukRpc(error: { message?: string; code?: string }): boolean {
@@ -492,8 +509,8 @@ export class SupabaseStore implements DataStore {
         miss: Boolean(row.miss),
       })),
     };
-    // Produk stays on Profit Produk. Marketing is not folded into those rows.
-    if (query.scope === "produk") return report;
+    // Marketing is the Master Marketing Spending total for the same store, channel,
+    // and period. It is not written onto SKU, brand, or province rows.
     return attachMarketing(report, query);
   }
 
@@ -1309,6 +1326,52 @@ export class SupabaseStore implements DataStore {
   async resolveReview(id: string) {
     const { error } = await this.sb.from("review_items").update({ status: "resolved" }).eq("id", id);
     if (error) explain(error, "menutup review");
+  }
+  async geoOrderCounts(): Promise<GeoOrderCount[] | null> {
+    const { data, error } = await this.sb.rpc("geo_order_counts");
+    if (error) {
+      if (missingRpc(error, "geo_order_counts")) return null;
+      explain(error, "menghitung pesanan per wilayah");
+    }
+    if (!Array.isArray(data)) return [];
+    return data.map((row) => {
+      const item = row as Row;
+      return { province: str(item.province), city: str(item.city), orders: num(item.orders) };
+    });
+  }
+  async listBundlePlaceholders(): Promise<BundlePlaceholder[]> {
+    const { data, error } = await this.sb.rpc("bundle_missing_summary");
+    if (error) {
+      if (missingRpc(error, "bundle_missing_summary")) return [];
+      explainBundle(error, "membaca paket tanpa bobot");
+    }
+    if (!Array.isArray(data)) return [];
+    return data
+      .map((row) => {
+        const item = row as Row;
+        const skus = Array.isArray(item.component_skus) ? item.component_skus.map((sku) => String(sku).trim()).filter(Boolean) : [];
+        return {
+          bundleSku: str(item.bundle_sku).trim(),
+          componentSkus: skus.sort((a, b) => a.localeCompare(b, "id")),
+          orders: num(item.orders),
+          firstDay: dayText(item.first_day),
+          lastDay: dayText(item.last_day),
+        };
+      })
+      .filter((row) => row.bundleSku)
+      .sort((a, b) => a.bundleSku.localeCompare(b.bundleSku, "id"));
+  }
+  async bundleAffectedOrders(bundleSkus: string[]): Promise<BundleAffectedOrders> {
+    const bundles = [...new Set(bundleSkus.map((sku) => sku.trim()).filter(Boolean))];
+    if (!bundles.length) return { orders: 0, firstDay: null, lastDay: null };
+    const { data, error } = await this.sb.rpc("bundle_affected_orders", { p_bundles: bundles });
+    if (error) {
+      if (missingRpc(error, "bundle_affected_orders")) return { orders: 0, firstDay: null, lastDay: null };
+      explainBundle(error, "menghitung pesanan terdampak");
+    }
+    const row = (Array.isArray(data) ? data[0] : data) as Row | null | undefined;
+    if (!row) return { orders: 0, firstDay: null, lastDay: null };
+    return { orders: num(row.orders), firstDay: dayText(row.first_day), lastDay: dayText(row.last_day) };
   }
   async getSettings(): Promise<AppSettings> {
     const data = await must(this.sb.from("app_settings").select("data").eq("id", 1).maybeSingle(), "membaca pengaturan");

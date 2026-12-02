@@ -18,8 +18,9 @@ import {
   TOKO_SECTIONS,
   marketingHref,
   metricSortParam,
+  dashboardProfit,
   metricValue,
-  productProfit,
+  profitIncludesMarketing,
   rankByMetric,
   type DashboardMetric,
 } from "@/lib/domain/dashboard-toko";
@@ -49,8 +50,8 @@ type DimRow = {
   mpCovered?: number;
 };
 
-function trendValue(row: { gross?: number; net?: number; profit?: number; hpp?: number; fee?: number } | undefined, metric: Metric): number {
-  return metricValue(row, metric);
+function trendValue(row: { gross?: number; net?: number; profit?: number; hpp?: number; fee?: number; marketing?: number } | undefined, metric: Metric, includeMarketing: boolean): number {
+  return metricValue(row, metric, includeMarketing);
 }
 
 function rowNotes(row: { miss?: boolean; mpNet?: number; mpCovered?: number }, kind: string): string | undefined {
@@ -199,8 +200,9 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
 
   const A = report?.kpis;
   const C = previous?.kpis;
-  const headline = A ? productProfit(A.net, A.hpp, A.fee) : 0;
-  const priorHeadline = C ? productProfit(C.net, C.hpp, C.fee) : undefined;
+  const marketingInProfit = profitIncludesMarketing(mode, skus);
+  const headline = A ? dashboardProfit(A.net, A.hpp, A.fee, marketingInProfit ? A.marketing : 0) : 0;
+  const priorHeadline = C ? dashboardProfit(C.net, C.hpp, C.fee, marketingInProfit ? C.marketing : 0) : undefined;
   const contribution = A ? A.net - A.fee : 0;
   const priorContribution = C ? C.net - C.fee : undefined;
 
@@ -222,7 +224,14 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
     });
   }
 
-  const metricHint = `urut ${METRIC_LABEL[metric]} · profit = revenue − HPP − biaya platform, tanpa marketing`;
+  const metricHint = metric === "profit"
+    ? (marketingInProfit
+      ? "urut Profit · revenue − HPP − biaya platform − marketing"
+      : "urut Profit · revenue − HPP − biaya platform · marketing tidak dipecah per SKU")
+    : `urut ${METRIC_LABEL[metric]}`;
+  const rowHint = metric === "profit"
+    ? `${metricHint} · baris SKU, wilayah, brand, dan pesanan tidak memotong marketing`
+    : metricHint;
   const productScope = mode === "produk" && skus.length ? `${numId(skus.length)} produk terpilih` : "semua produk";
   const ordersReady = report?.topOrders != null && report?.worstOrders != null;
   const trendColor = metric === "profit" ? "#16a34a" : metric === "gross" ? "#4f46e5" : "#0284c7";
@@ -255,15 +264,15 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
   }
 
   function dimItems(rows: DimRow[], kind: DimKind): RankItem[] {
-    return rankByMetric(rows, metric, "best", DASHBOARD_LIST_PRELOAD).map((row) => {
+    return rankByMetric(rows, metric, "best", DASHBOARD_LIST_PRELOAD, marketingInProfit).map((row) => {
       const key = kind === "sku" ? (row.sku || row.key) : row.key;
       return {
         key: `${kind}:${key || "kosong"}`,
         href: dimHref(kind, key),
         title: kind === "sku" ? (row.name || key || "—") : (key || "—"),
         meta: kind === "sku" && row.name ? `${key} · ${numId(row.orders)} pesanan` : `${numId(row.orders)} pesanan · ${numId(row.qty ?? 0)} pcs`,
-        value: metricValue(row, metric),
-        profit: row.profit ?? productProfit(row.net ?? 0, row.hpp ?? 0, row.fee ?? 0),
+        value: metricValue(row, metric, marketingInProfit),
+        profit: metricValue(row, "profit", marketingInProfit),
         valueIsProfit: metric === "profit",
         warn: rowNotes(row, kind),
       };
@@ -276,7 +285,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
       return {
         key: key || "kosong",
         label: kind === "sku" ? (row.name || key || "—") : (key || "—"),
-        value: metricValue(row, metric),
+        value: metricValue(row, metric, marketingInProfit),
         href: dimHref(kind, key),
       };
     });
@@ -302,7 +311,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
       href: orderHref({ q: row.noPesanan, sort }),
       title: row.noPesanan || "—",
       meta: [row.storeName, row.channel, row.day].filter(Boolean).join(" · "),
-      value: metricValue(row, metric),
+      value: metricValue(row, metric, false),
       profit: row.profit,
       valueIsProfit: metric === "profit",
       warn: row.miss ? "HPP belum lengkap" : undefined,
@@ -337,7 +346,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
       {error ? <div className="warnbox">{error}</div> : null}
       <div className="pagehead">
         <div className="desc">
-          <b>Profit</b> = Revenue − HPP − Biaya platform. Marketing tidak dipotong. <b>Kontribusi sebelum HPP</b> = Revenue − Biaya platform. Batal tidak dihitung. Retur tampil terpisah dan {includeReturns ? "sedang ikut di angka" : "tidak masuk angka utama"}.
+          <b>Profit</b> = Revenue − HPP − Biaya platform − Marketing. Marketing dari Master Marketing Spending, filter toko, channel, dan periode yang sama. <b>Kontribusi sebelum HPP</b> = Revenue − Biaya platform. Batal tidak dihitung. Retur tampil terpisah dan {includeReturns ? "sedang ikut di angka" : "tidak masuk angka utama"}.
           {mode === "produk" ? " Angka produk dihitung dari baris penjualan per SKU, sesudah paket dipecah." : ""}
         </div>
         <div className="actions">
@@ -401,9 +410,9 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
             <Kpi label="Revenue Bersih" value={rpCompact(A.net)} hint="kotor − diskon" current={A.net} prior={C?.net} compare={compare} />
             <Kpi label="Total HPP" value={rpCompact(A.hpp)} hint={A.missingSkus ? `${A.missingSkus} SKU belum ada HPP (dihitung 0)` : "DPP × 1,11 (inkl. PPN)"} current={A.hpp} prior={C?.hpp} compare={compare} invert />
             <Kpi label="Total Biaya Platform" value={rpCompact(A.fee)} hint="dari impor pembayaran · pajak tidak dipotong" current={A.fee} prior={C?.fee} compare={compare} invert />
-            <Kpi label="Total Marketing Spending" value={rpCompact(mode === "toko" ? A.marketing : 0)} hint={mode === "toko" ? "dari Master Marketing Spending · apa adanya dari report" : "tidak dipotong dari profit produk"} current={mode === "toko" ? A.marketing : 0} prior={mode === "toko" ? C?.marketing : 0} compare={compare && mode === "toko"} invert />
+            <Kpi label="Total Marketing Spending" value={rpCompact(A.marketing)} hint={marketingInProfit ? "dari Master Marketing Spending · filter toko, channel, dan periode yang sama" : "dari Master Marketing Spending · tidak dipecah per SKU, tidak dipotong saat produk disaring"} current={A.marketing} prior={C?.marketing} compare={compare} invert />
             <Kpi label="Kontribusi sebelum HPP" value={rpCompact(contribution)} hint="revenue − biaya platform" current={contribution} prior={priorContribution} compare={compare} />
-            <Kpi label="Profit" value={rpCompact(headline)} hint={A.net ? `margin ${((headline / A.net) * 100).toFixed(1).replace(".", ",")}% · tanpa marketing` : "revenue − HPP − biaya platform"} current={headline} prior={priorHeadline} compare={compare} tone={headline > 0 ? "ok" : headline < 0 ? "bad" : undefined} />
+            <Kpi label="Profit" value={rpCompact(headline)} hint={A.net ? `margin ${((headline / A.net) * 100).toFixed(1).replace(".", ",")}% · ${marketingInProfit ? "setelah marketing" : "marketing tidak dipecah per SKU"}` : "revenue − HPP − biaya platform − marketing"} current={headline} prior={priorHeadline} compare={compare} tone={headline > 0 ? "ok" : headline < 0 ? "bad" : undefined} />
             <Kpi label="Retur (info)" value={A.returnsOrders == null ? "—" : numId(A.returnsOrders)} hint={A.returnsNet == null ? "menunggu migrasi 0018" : rp(A.returnsNet)} current={A.returnsOrders ?? 0} prior={C?.returnsOrders} compare={compare && A.returnsOrders != null} money={false} />
             <Kpi label="Jumlah Pesanan" value={numId(A.orders)} hint="tanpa batal, tanpa retur kecuali dinyalakan" current={A.orders} prior={C?.orders} compare={compare} money={false} />
             <Kpi label="Qty Terjual" value={`${numId(A.qty)} pcs`} hint="" current={A.qty} prior={C?.qty} compare={compare} money={false} />
@@ -413,14 +422,14 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
             <div className="warnbox mt"><b>{A.missingSkus} SKU belum punya HPP</b> di periode ini — dihitung <b>Rp0</b>, sehingga Profit terlihat lebih besar dari seharusnya.{A.missingSkuSample?.length ? ` Contoh: ${A.missingSkuSample.join(", ")}.` : ""} <a href="/produk/hpp">Lengkapi di Master Data › HPP</a></div>
           ) : null}
           <CompletenessBanner mpNet={A.mpNet} mpCovered={A.mpCovered} marketingThrough={report?.marketingThrough} periodTo={to} returnsOrders={A.returnsOrders} returnsNet={A.returnsNet} includeReturns={includeReturns} />
-          <div className="formula"><b>Profit</b> = Revenue <b>{rp(A.net)}</b> − HPP <b>{rp(A.hpp)}</b> − Biaya platform <b>{rp(A.fee)}</b> = <b className={headline > 0 ? "up" : headline < 0 ? "dn" : undefined}>{rp(headline)}</b>. Kontribusi sebelum HPP = <b>{rp(contribution)}</b>. Marketing <b>{rp(mode === "toko" ? A.marketing : 0)}</b> tidak masuk profit.</div>
+          <div className="formula">{marketingInProfit ? <><b>Profit</b> = Revenue <b>{rp(A.net)}</b> − HPP <b>{rp(A.hpp)}</b> − Biaya platform <b>{rp(A.fee)}</b> − Marketing <b>{rp(A.marketing)}</b> = <b className={headline > 0 ? "up" : headline < 0 ? "dn" : undefined}>{rp(headline)}</b>. Margin = Profit / Revenue Bersih.</> : <><b>Profit</b> = Revenue <b>{rp(A.net)}</b> − HPP <b>{rp(A.hpp)}</b> − Biaya platform <b>{rp(A.fee)}</b> = <b className={headline > 0 ? "up" : headline < 0 ? "dn" : undefined}>{rp(headline)}</b>. Marketing <b>{rp(A.marketing)}</b> tidak dipecah per SKU, jadi tidak dipotong saat produk disaring.</>} Kontribusi sebelum HPP = <b>{rp(contribution)}</b>.</div>
           <div className="card mt">
             <h3>{mode === "toko" ? TOKO_SECTIONS[0] : PRODUK_SECTIONS[0]} <small>{METRIC_LABEL[metric]} per hari{mode === "produk" ? ` · ${productScope}` : ""}</small></h3>
             <BarChart
               labels={(report?.trend ?? []).map((row) => dayShort(row.bucket))}
               series={[
-                ...(compare && previous ? [{ name: "Pembanding", values: align(previous.trend, report?.trend ?? []).map((row) => trendValue(row, metric)), color: "#c9cde0" }] : []),
-                { name: METRIC_LABEL[metric], values: (report?.trend ?? []).map((row) => trendValue(row, metric)), color: trendColor },
+                ...(compare && previous ? [{ name: "Pembanding", values: align(previous.trend, report?.trend ?? []).map((row) => trendValue(row, metric, marketingInProfit)), color: "#c9cde0" }] : []),
+                { name: METRIC_LABEL[metric], values: (report?.trend ?? []).map((row) => trendValue(row, metric, marketingInProfit)), color: trendColor },
               ]}
             />
           </div>
@@ -433,7 +442,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
                   <ScrollRank
                     key={title}
                     title={title}
-                    hint={metricHint}
+                    hint={rowHint}
                     moreHref={allHref}
                     loading={loading}
                     empty="Tidak ada wilayah pada periode ini."
@@ -447,10 +456,10 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
                     )}
                   />
                 );
-                if (title === "Top 10 Produk") return <ScrollRank key={title} title={title} hint={metricHint} moreHref={allHref} loading={loading} empty="Tidak ada produk pada periode ini." rows={dimItems(report?.products ?? [], "sku")} />;
-                if (title === "Top 10 Brand") return <ScrollRank key={title} title={title} hint={metricHint} moreHref={allHref} loading={loading} empty="Tidak ada brand pada periode ini." rows={dimItems((report?.brands ?? []).filter((row) => row.key), "brand")} chart={contributionChart((report?.brands ?? []).filter((row) => row.key), "brand", allHref)} />;
-                if (title === "Top 10 Pesanan Terbaik") return <ScrollRank key={title} title={title} hint={ordersReady ? `${metricHint} · terbaik di atas` : "Menunggu migrasi 0020"} moreHref={orderHref({ sort: metricSortParam(metric, "best") })} loading={loading} empty={ordersReady ? "Tidak ada pesanan pada periode ini." : "Daftar pesanan belum tersedia."} rows={orderItems(report?.topOrders?.[metric], "best")} />;
-                if (title === "Top 10 Pesanan Terburuk") return <ScrollRank key={title} title={title} hint={ordersReady ? `paling rendah menurut ${METRIC_LABEL[metric]} · profit tanpa marketing` : "Menunggu migrasi 0020"} moreHref={orderHref({ sort: metricSortParam(metric, "worst") })} loading={loading} empty={ordersReady ? "Tidak ada pesanan pada periode ini." : "Daftar pesanan belum tersedia."} rows={orderItems(report?.worstOrders?.[metric], "worst")} />;
+                if (title === "Top 10 Produk") return <ScrollRank key={title} title={title} hint={rowHint} moreHref={allHref} loading={loading} empty="Tidak ada produk pada periode ini." rows={dimItems(report?.products ?? [], "sku")} />;
+                if (title === "Top 10 Brand") return <ScrollRank key={title} title={title} hint={rowHint} moreHref={allHref} loading={loading} empty="Tidak ada brand pada periode ini." rows={dimItems((report?.brands ?? []).filter((row) => row.key), "brand")} chart={contributionChart((report?.brands ?? []).filter((row) => row.key), "brand", allHref)} />;
+                if (title === "Top 10 Pesanan Terbaik") return <ScrollRank key={title} title={title} hint={ordersReady ? `${rowHint} · terbaik di atas` : "Menunggu migrasi 0020"} moreHref={orderHref({ sort: metricSortParam(metric, "best") })} loading={loading} empty={ordersReady ? "Tidak ada pesanan pada periode ini." : "Daftar pesanan belum tersedia."} rows={orderItems(report?.topOrders?.[metric], "best")} />;
+                if (title === "Top 10 Pesanan Terburuk") return <ScrollRank key={title} title={title} hint={ordersReady ? `paling rendah menurut ${METRIC_LABEL[metric]} · profit pesanan tanpa marketing` : "Menunggu migrasi 0020"} moreHref={orderHref({ sort: metricSortParam(metric, "worst") })} loading={loading} empty={ordersReady ? "Tidak ada pesanan pada periode ini." : "Daftar pesanan belum tersedia."} rows={orderItems(report?.worstOrders?.[metric], "worst")} />;
                 if (title === "Top 10 Marketing Spending") return <ScrollRank key={title} title={title} hint="pengeluaran iklan terbesar pada periode ini" moreHref={marketingHref({ from: linked?.from ?? from, to: linked?.to ?? to, store: (linked?.store ?? store) || undefined })} moreLabel="Buka marketing" loading={loading} empty="Tidak ada marketing pada periode ini." rows={marketingRows} />;
                 if (title === "Pesanan Belum Terbayarkan") return (
                   <ScrollRank
@@ -468,10 +477,10 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
             </>
           ) : (
             <>
-              <ScrollRank title={PRODUK_SECTIONS[1]} hint={`${metricHint} · ${productScope}`} moreHref={allHref} loading={loading} empty="Tidak ada produk pada periode ini." rows={dimItems(report?.products ?? [], "sku")} chart={contributionChart(report?.products ?? [], "sku", allHref)} />
+              <ScrollRank title={PRODUK_SECTIONS[1]} hint={`${rowHint} · ${productScope}`} moreHref={allHref} loading={loading} empty="Tidak ada produk pada periode ini." rows={dimItems(report?.products ?? [], "sku")} chart={contributionChart(report?.products ?? [], "sku", allHref)} />
               <ScrollRank
                 title={PRODUK_SECTIONS[2]}
-                hint={`${metricHint} · ${productScope}`}
+                hint={`${rowHint} · ${productScope}`}
                 moreHref={allHref}
                 loading={loading}
                 empty="Tidak ada wilayah pada periode ini."
@@ -491,11 +500,11 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
           <div className="note mt">
             <b>Catatan perhitungan</b>
             <ul>
-              <li><b>Profit</b> = Revenue − HPP − Biaya platform. Marketing tidak dipotong, di toko maupun di produk. <b>Kontribusi sebelum HPP</b> = Revenue − Biaya platform. HPP yang belum ada dihitung 0 dan ditandai HPP belum lengkap.</li>
+              <li><b>Profit</b> = Revenue bersih − HPP − biaya platform − marketing. Margin = Profit / Revenue bersih. Marketing memakai Master Marketing Spending dengan filter toko, channel, dan periode yang sama dengan kartu Total Marketing Spending. <b>Kontribusi sebelum HPP</b> = Revenue − Biaya platform. HPP yang belum ada dihitung 0 dan ditandai HPP belum lengkap.</li>
               <li><b>Penjualan Kotor</b> = jumlah sub total. <b>Revenue</b> = jumlah line revenue setelah diskon baris. Angka hijau berarti profit positif, angka merah berarti profit negatif.</li>
               <li><b>Produk</b> dihitung dari baris penjualan per SKU. Paket yang sudah dipecah ikut sebagai SKU komponen, sama dengan Profit Produk. Filter produk kosong berarti semua SKU.</li>
               <li><b>Biaya platform</b> dari impor pembayaran. PPh dicatat tetapi tidak mengurangi profit. Biaya iklan GMV Max dan Voucher GMV Max dicatat tetapi tidak dipotong di sini.</li>
-              <li><b>Marketing</b> tampil sendiri di Dashboard Toko. TikTok Ads dibagi ke TikTok dan Tokopedia menurut revenue toko itu. Shopee Ads, CPAS, dan Meta Ads masuk ke Shopee. Filter channel hanya memotong iklan channel itu.</li>
+              <li><b>Marketing</b> dipotong di kartu Profit, tren, toko, dan channel. Iklan tidak punya SKU, jadi baris produk, wilayah, brand, dan pesanan tetap revenue − HPP − biaya platform. Saat Dashboard Produk menyaring SKU, marketing tidak dipotong dari Profit karena tidak bisa dipecah ke SKU itu. TikTok Ads dibagi ke TikTok dan Tokopedia menurut revenue toko itu. Shopee Ads, CPAS, dan Meta Ads masuk ke Shopee. Filter channel hanya memotong iklan channel itu.</li>
               <li>Pesanan <b>batal</b> tidak dihitung. <b>Retur</b> tetap ada di data dan ditampilkan sebagai angka info. Angka utama mengikutkannya hanya bila Sertakan retur nyala. Pesanan Dihapus tidak dihitung. Pesanan -R (harga 0) ikut sebagai biaya promosi bila revenue-nya nol.</li>
               <li>Profit bertanda <b>Sementara</b> bila biaya platform belum menutup 100% revenue marketplace. Irisan diagram memakai nilai positif; baris negatif tetap di daftar.</li>
             </ul>

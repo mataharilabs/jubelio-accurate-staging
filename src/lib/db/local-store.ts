@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { CleanLine } from "@/lib/cleanup/rapikan";
 import { sanitizeSettings } from "@/lib/db/defaults";
+import { affectedBundleOrders, summarizeMissingBundles } from "@/lib/domain/bundle-missing";
 import { coveredByLegacyWeight, prepareAutoBundles } from "@/lib/domain/bundle-weight";
 import { planCancels, planImport } from "@/lib/domain/plan";
 import { shouldPersistImport } from "@/lib/jubelio/schedule";
@@ -19,8 +20,11 @@ import type {
   AccurateTokens,
   AppMeta,
   AppSettings,
+  BundleAffectedOrders,
   BundleComponent,
+  BundlePlaceholder,
   BundleWeight,
+  GeoOrderCount,
   ChannelMapRow,
   CityMapRow,
   DashboardQuery,
@@ -169,8 +173,8 @@ export class LocalStore implements DataStore {
       names = new Map();
     }
     const report = reportOf(this.db.versions, query, names);
-    // Produk profit is the sales line. Marketing is not allocated onto those rows.
-    if (query.scope === "produk") return report;
+    // Marketing is the Master Marketing Spending total for the same store, channel,
+    // and period. It is not written onto SKU, brand, or province rows.
     return attachMarketing(report, query);
   }
 
@@ -870,6 +874,42 @@ export class LocalStore implements DataStore {
     const row = this.db.reviews.find((item) => item.id === id);
     if (row) row.status = "resolved";
     this.persist();
+  }
+  async geoOrderCounts(): Promise<GeoOrderCount[] | null> {
+    const map = new Map<string, GeoOrderCount>();
+    for (const version of this.db.versions) {
+      if (!version.isCurrent || (version.dataStatus ?? "active") !== "active") continue;
+      const province = version.province ?? "";
+      const city = version.city ?? "";
+      const key = `${province}\u0000${city}`;
+      const row = map.get(key) ?? { province, city, orders: 0 };
+      row.orders += 1;
+      map.set(key, row);
+    }
+    return [...map.values()];
+  }
+  async listBundlePlaceholders(): Promise<BundlePlaceholder[]> {
+    const existing = new Set((this.db.bundleComponents ?? []).map((row) => row.bundleSku));
+    return summarizeMissingBundles(this.currentBundleLines(), existing);
+  }
+  async bundleAffectedOrders(bundleSkus: string[]): Promise<BundleAffectedOrders> {
+    return affectedBundleOrders(this.currentBundleLines(), bundleSkus);
+  }
+  private currentBundleLines() {
+    const lines: { bundleKey: string | null; sku: string; missingWeight: boolean; versionId: string; day: string | null }[] = [];
+    for (const version of this.db.versions) {
+      if (!version.isCurrent) continue;
+      for (const line of version.lines) {
+        lines.push({
+          bundleKey: line.bundleKey,
+          sku: line.sku,
+          missingWeight: line.missingWeight,
+          versionId: version.id,
+          day: version.day || null,
+        });
+      }
+    }
+    return lines;
   }
   async getSettings() { return this.db.settings; }
   async saveSettings(settings: AppSettings) {
