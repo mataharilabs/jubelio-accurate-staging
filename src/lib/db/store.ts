@@ -17,6 +17,9 @@ import type {
   OrderDetail,
   OrderPage,
   OrderQuery,
+  BundleAffectedOrders,
+  BundlePlaceholder,
+  GeoOrderCount,
   OrderVersion,
   ProvinceMapRow,
   ReviewItem,
@@ -109,6 +112,12 @@ export interface DataStore {
   listOrderedSkus(): Promise<string[]>;
   listReviews(): Promise<ReviewItem[]>;
   resolveReview(id: string): Promise<void>;
+  /** Current active orders grouped by the province and city stored on the version. */
+  geoOrderCounts(): Promise<GeoOrderCount[]>;
+  /** Paket on current lines with missing_weight that have no bundle_components row yet. */
+  listBundlePlaceholders(): Promise<BundlePlaceholder[]>;
+  /** Current orders whose bundle_key starts with one of the paket SKUs. */
+  bundleAffectedOrders(bundleSkus: string[]): Promise<BundleAffectedOrders>;
   getSettings(): Promise<AppSettings>;
   saveSettings(settings: AppSettings): Promise<AppSettings>;
   getTokens(): Promise<AccurateTokens | null>;

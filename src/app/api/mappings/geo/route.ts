@@ -4,19 +4,24 @@ import { getStore } from "@/lib/db";
 import { AppError } from "@/lib/errors";
 import { fail, requirePermission } from "@/lib/http";
 import { buildGeoPairs, countPendingGeo } from "@/lib/region/pairs";
+import { matchGeoOrderCount } from "@/lib/region/order-link";
 import { commitGeoRows, geoAuditEntry, isGeoBulkBody } from "@/lib/region/save-geo";
 
 export async function GET() {
   try {
     await requirePermission("mappings.manage");
     const store = await getStore();
-    const [provinces, cities, reviews] = await Promise.all([
+    const [provinces, cities, reviews, counts] = await Promise.all([
       store.listProvinceMaps(),
       store.listCityMaps(),
       store.listReviews(),
+      store.geoOrderCounts().catch(() => []),
     ]);
-    const rows = buildGeoPairs({ provinces, cities, reviews });
-    return NextResponse.json({ rows, pending: countPendingGeo(rows) });
+    const rows = buildGeoPairs({ provinces, cities, reviews }).map((row) => ({
+      ...row,
+      orders: matchGeoOrderCount(row, counts),
+    }));
+    return NextResponse.json({ rows, pending: countPendingGeo(rows), counts });
   } catch (error) {
     return fail(error);
   }

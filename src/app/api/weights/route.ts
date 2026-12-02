@@ -1,29 +1,36 @@
 import { NextResponse } from "next/server";
-import { readWeightWorkbook } from "@/lib/cleanup/read-xlsx";
-import { getStore } from "@/lib/db";
-import { bundlesFromLegacyWeights, groupBundles, weightTotalError } from "@/lib/domain/bundle-weight";
+import { getStore, type DataStore } from "@/lib/db";
+import type { BundleAffectedOrders } from "@/lib/db/types";
+import { bundlesFromLegacyWeights, groupBundles, weightTotalError, type WeightPart } from "@/lib/domain/bundle-weight";
+import { openBobotReviewsWithoutComponents, resolveBundleBobotReviews } from "@/lib/domain/bundle-reviews";
+import { readBundleWeightWorkbook, selectLegacyBundles } from "@/lib/domain/bundle-workbook";
 import { AppError } from "@/lib/errors";
 import { fail, requirePermission } from "@/lib/http";
 import { createMissingBundleWeights } from "@/lib/jubelio/auto-weights";
 import { listProducts } from "@/lib/products/service";
 
+const EMPTY_AFFECTED: BundleAffectedOrders = { orders: 0, firstDay: null, lastDay: null };
+
 export async function GET() {
   try {
     await requirePermission("weights.manage");
     const store = await getStore();
-    const [components, reviews] = await Promise.all([
+    const [components, reviews, placeholders] = await Promise.all([
       store.listBundleComponents().catch((error: unknown) => {
         const message = error instanceof Error ? error.message : "";
         if (/0011_product_names_bundle_weights/i.test(message)) return [];
         throw error;
       }),
       store.listReviews(),
+      store.listBundlePlaceholders().catch(() => []),
     ]);
     const bundles = groupBundles(components);
+    const known = new Set(bundles.map((row) => row.bundleSku));
     return NextResponse.json({
       bundles,
       autoCount: bundles.filter((row) => row.needsReview).length,
-      reviews: reviews.filter((row) => row.kind === "bobot" && row.status === "open"),
+      reviews: openBobotReviewsWithoutComponents(reviews, known),
+      placeholders: placeholders.filter((row) => !known.has(row.bundleSku)),
     });
   } catch (error) {
     return fail(error);
@@ -39,17 +46,24 @@ export async function POST(request: Request) {
       const form = await request.formData();
       const file = form.get("file");
       if (!(file instanceof File)) throw new AppError("Pilih berkas bobot.");
-      const parsed = readWeightWorkbook(Buffer.from(await file.arrayBuffer()));
-      const replace = form.get("replace") === "1";
-      const count = await store.upsertWeights(parsed, replace);
-      const products = await listProducts({ active: "all" }).catch(() => []);
-      const bundles = bundlesFromLegacyWeights(parsed, products.map((row) => row.sku));
-      if (replace) await store.clearBundleComponents();
-      for (const bundle of bundles) {
-        if (bundle.components.length === 1 && bundle.components[0]?.sku === bundle.bundleSku) continue;
-        await store.saveBundle(bundle.bundleSku, bundle.components);
+      const parsed = readBundleWeightWorkbook(Buffer.from(await file.arrayBuffer()));
+      if (parsed.format === "legacy") {
+        const replace = form.get("replace") === "1";
+        const count = await store.upsertWeights(parsed.rows, replace);
+        const products = await listProducts({ active: "all" }).catch(() => []);
+        const legacy = bundlesFromLegacyWeights(parsed.rows, products.map((row) => row.sku));
+        const existing = new Set((await store.listBundleComponents()).map((row) => row.bundleSku));
+        const selected = selectLegacyBundles(legacy, existing);
+        const outcome = await saveBundles(store, selected.save);
+        return NextResponse.json({ count, saved: outcome.saved, failed: outcome.failed, skipped: selected.skipped, affected: outcome.affected });
       }
-      return NextResponse.json({ count });
+      const outcome = await saveBundles(store, parsed.bundles);
+      return NextResponse.json({
+        saved: outcome.saved,
+        failed: [...parsed.failed, ...outcome.failed],
+        skipped: 0,
+        affected: outcome.affected,
+      });
     }
     const body = (await request.json()) as {
       id?: string;
@@ -82,8 +96,11 @@ export async function POST(request: Request) {
       const error = weightTotalError(components);
       if (!body.bundleSku?.trim()) throw new AppError("SKU paket wajib diisi.");
       if (error) throw new AppError(error);
-      await store.saveBundle(body.bundleSku, components);
-      return NextResponse.json({ ok: true });
+      const bundleSku = body.bundleSku.trim();
+      await store.saveBundle(bundleSku, components);
+      await resolveBundleBobotReviews(store, bundleSku);
+      const affected = await store.bundleAffectedOrders([bundleSku]).catch(() => EMPTY_AFFECTED);
+      return NextResponse.json({ ok: true, affected });
     }
     if (body.id) {
       const weight = await store.updateWeight(body.id, { bundleKey: body.bundleKey, bobot: body.bobot });
@@ -95,4 +112,22 @@ export async function POST(request: Request) {
   } catch (error) {
     return fail(error);
   }
+}
+
+async function saveBundles(store: DataStore, bundles: { bundleSku: string; components: WeightPart[] }[]) {
+  const failed: { bundleSku: string; error: string }[] = [];
+  const savedSkus: string[] = [];
+  for (const bundle of bundles) {
+    try {
+      await store.saveBundle(bundle.bundleSku, bundle.components);
+      await resolveBundleBobotReviews(store, bundle.bundleSku);
+      savedSkus.push(bundle.bundleSku);
+    } catch (error) {
+      failed.push({ bundleSku: bundle.bundleSku, error: error instanceof Error ? error.message : "Gagal menyimpan." });
+    }
+  }
+  const affected = savedSkus.length
+    ? await store.bundleAffectedOrders(savedSkus).catch(() => EMPTY_AFFECTED)
+    : EMPTY_AFFECTED;
+  return { saved: savedSkus.length, failed, affected };
 }

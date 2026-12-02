@@ -14,15 +14,18 @@ export async function GET() {
   try {
     await requireSession();
     const store = await getStore();
-    const [channels, provinces, cities, weights, reviews, components] = await Promise.all([
+    const [channels, provinces, cities, weights, reviews, components, placeholders] = await Promise.all([
       store.listChannelMaps(),
       store.listProvinceMaps(),
       store.listCityMaps(),
       store.listWeights(),
       store.listReviews(),
       store.listBundleComponents().catch(() => []),
+      store.listBundlePlaceholders().catch(() => []),
     ]);
     const autoBundles = new Set(components.filter((row) => row.needsReview).map((row) => row.bundleSku)).size;
+    const knownBundles = new Set(components.map((row) => row.bundleSku));
+    const missingBundles = placeholders.filter((row) => !knownBundles.has(row.bundleSku)).length;
     let hpp = 0;
     try {
       const products = await listProducts();
@@ -45,7 +48,7 @@ export async function GET() {
     return NextResponse.json({
       channel: channels.filter((row) => isMappingPending(row)).length,
       geo: countPendingGeo(buildGeoPairs({ provinces, cities, reviews })),
-      bundle: reviews.filter((row) => row.kind === "bobot" && row.status === "open").length + weights.filter((row) => isBundlePending(row)).length + autoBundles,
+      bundle: missingBundles + autoBundles + weights.filter((row) => isBundlePending(row)).length,
       hpp,
       orders,
     });

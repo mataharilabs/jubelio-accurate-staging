@@ -149,6 +149,28 @@ export type BundleDefinition = {
   components: { sku: string; qty: number; weightPct: number }[];
 };
 
+/** Paket yang masih missing_weight pada pesanan aktif dan belum punya baris komponen. */
+export type BundlePlaceholder = {
+  bundleSku: string;
+  componentSkus: string[];
+  orders: number;
+  firstDay: string | null;
+  lastDay: string | null;
+};
+
+/** Rentang pesanan current yang memakai satu atau beberapa paket. */
+export type BundleAffectedOrders = {
+  orders: number;
+  firstDay: string | null;
+  lastDay: string | null;
+};
+
+export type GeoOrderCount = {
+  province: string;
+  city: string;
+  orders: number;
+};
+
 export type ChannelMapRow = {
   id: string;
   channelRaw: string;
