@@ -10,6 +10,7 @@ import {
   channelKey,
   defaultCalculatorInput,
   defaultChannelFees,
+  formatDeduction,
   simulateCalculator,
   type AmountMode,
   type CalculatorHistory,
@@ -37,10 +38,13 @@ type FormState = {
   platformPct: string;
   sellerPct: string;
   affiliate: string;
+  packing: string;
   qty: string;
   target: string;
   channels: ChannelForm[];
 };
+
+const REVENUE_HINT = "Revenue = nilai penjualan / jumlah unit. Nilai penjualan = (harga jual − diskon jual) × unit − diskon voucher, dan voucher hanya mengurangi bila berlaku.";
 
 function parseNum(value: string): number {
   if (!value.trim()) return 0;
@@ -98,6 +102,7 @@ function blankForm(): FormState {
     platformPct: "0",
     sellerPct: "100",
     affiliate: "",
+    packing: "",
     qty: "1",
     target: "10",
     channels: channelForms(base.channels),
@@ -119,6 +124,7 @@ function formFromInput(value: CalculatorInput): FormState {
     platformPct: text(value.voucher.platformPct),
     sellerPct: text(value.voucher.sellerPct),
     affiliate: text(value.affiliatePct),
+    packing: text(value.packingPerOrder),
     qty: text(value.quantity),
     target: text(value.targetMarginPct),
     channels: channelForms(value.channels),
@@ -139,6 +145,7 @@ function toInput(form: FormState): CalculatorInput {
       sellerPct: parseNum(form.sellerPct),
     },
     affiliatePct: parseNum(form.affiliate),
+    packingPerOrder: parseNum(form.packing),
     channels: form.channels.map((row) => ({
       channel: row.channel,
       adminPct: parseNum(row.admin),
@@ -180,28 +187,56 @@ export function CalculatorView() {
   const [historyWarnings, setHistoryWarnings] = useState<string[]>([]);
   const [feeSources, setFeeSources] = useState<HistoryChannel[]>([]);
   const [scenarioName, setScenarioName] = useState("");
+  const [scenarioQuery, setScenarioQuery] = useState("");
+  const [scenarioQueryDebounced, setScenarioQueryDebounced] = useState("");
   const [scenarios, setScenarios] = useState<ScenarioRow[]>([]);
   const [scenarioTotal, setScenarioTotal] = useState(0);
   const [scenarioPage, setScenarioPage] = useState(0);
+  const [listVersion, setListVersion] = useState(0);
   const [scenarioLoading, setScenarioLoading] = useState(true);
   const [scenarioError, setScenarioError] = useState("");
+  const [picked, setPicked] = useState<Record<string, ScenarioRow>>({});
   const [pageSize, setPageSize, hydrated] = usePageSize("calculator-scenarios", 25);
   const [historyBusy, setHistoryBusy] = useState(false);
   const historyToken = useRef(0);
+  const scenarioToken = useRef(0);
 
   const model = useMemo(() => toInput(form), [form]);
   const results = useMemo(() => simulateCalculator(model), [model]);
   const paged = useClientPage(results, "calculator-results", 10);
+  const pickedCount = Object.keys(picked).length;
+  const shownScenarios = useMemo(() => {
+    const term = scenarioQueryDebounced.toLowerCase();
+    if (!term) return scenarios;
+    return scenarios.filter((row) => row.name.toLowerCase().includes(term));
+  }, [scenarios, scenarioQueryDebounced]);
+  const visibleIds = shownScenarios.map((row) => row.id);
+  const allVisiblePicked = visibleIds.length > 0 && visibleIds.every((id) => picked[id]);
 
-  async function loadScenarios(page: number, size: number) {
+  async function loadScenarios(page: number, size: number, q: string) {
+    const token = scenarioToken.current + 1;
+    scenarioToken.current = token;
     setScenarioLoading(true);
     try {
-      const result = await api<{ rows: ScenarioRow[]; total: number }>("/api/calculator/scenarios?page=" + page + "&pageSize=" + size);
+      const result = await api<{ rows: ScenarioRow[]; total: number }>("/api/calculator/scenarios?page=" + page + "&pageSize=" + size + "&q=" + encodeURIComponent(q));
+      if (token !== scenarioToken.current) return;
       setScenarios(result.rows);
       setScenarioTotal(result.total);
       setScenarioError("");
       setAllowed(true);
+      setPicked((current) => {
+        let changed = false;
+        const next = { ...current };
+        for (const row of result.rows) {
+          if (next[row.id]) {
+            next[row.id] = row;
+            changed = true;
+          }
+        }
+        return changed ? next : current;
+      });
     } catch (error) {
+      if (token !== scenarioToken.current) return;
       const message = error instanceof Error ? error.message : "Gagal memuat skenario.";
       if (/izin/i.test(message)) {
         setAllowed(false);
@@ -211,14 +246,28 @@ export function CalculatorView() {
       reported(error, "Gagal memuat skenario.");
       setAllowed(true);
     } finally {
+      if (token !== scenarioToken.current) return;
       setScenarioLoading(false);
     }
   }
 
+  const scenarioQuerySeen = useRef("");
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const next = scenarioQuery.trim().slice(0, 80);
+      setScenarioQueryDebounced(next);
+      if (scenarioQuerySeen.current !== next) {
+        scenarioQuerySeen.current = next;
+        setScenarioPage(0);
+      }
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [scenarioQuery]);
+
   useEffect(() => {
     if (!hydrated) return;
-    void loadScenarios(scenarioPage, pageSize);
-  }, [hydrated, scenarioPage, pageSize]);
+    void loadScenarios(scenarioPage, pageSize, scenarioQueryDebounced);
+  }, [hydrated, scenarioPage, pageSize, scenarioQueryDebounced, listVersion]);
 
   useEffect(() => {
     const term = query.trim();
@@ -286,6 +335,27 @@ export function CalculatorView() {
     }));
   }
 
+  function toggleScenario(row: ScenarioRow) {
+    setPicked((current) => {
+      const next = { ...current };
+      if (next[row.id]) delete next[row.id];
+      else next[row.id] = row;
+      return next;
+    });
+  }
+
+  function toggleVisible() {
+    setPicked((current) => {
+      const next = { ...current };
+      if (allVisiblePicked) {
+        for (const id of visibleIds) delete next[id];
+      } else {
+        for (const row of shownScenarios) next[row.id] = row;
+      }
+      return next;
+    });
+  }
+
   async function saveScenario() {
     try {
       await api("/api/calculator/scenarios", {
@@ -294,7 +364,7 @@ export function CalculatorView() {
       });
       setScenarioName("");
       setScenarioPage(0);
-      await loadScenarios(0, pageSize);
+      setListVersion((version) => version + 1);
       reportedOk("Skenario disimpan.");
     } catch (error) {
       reported(error, "Gagal menyimpan skenario.");
@@ -304,10 +374,50 @@ export function CalculatorView() {
   async function removeScenario(id: string) {
     if (!window.confirm("Hapus skenario ini?")) return;
     await api("/api/calculator/scenarios", { method: "DELETE", body: JSON.stringify({ id }) });
+    setPicked((current) => {
+      if (!current[id]) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
     const nextPage = scenarios.length === 1 && scenarioPage > 0 ? scenarioPage - 1 : scenarioPage;
     setScenarioPage(nextPage);
-    await loadScenarios(nextPage, pageSize);
+    setListVersion((version) => version + 1);
     reportedOk("Skenario dihapus.");
+  }
+
+  async function exportScenarios() {
+    const rows = Object.values(picked);
+    if (!rows.length) return;
+    if (rows.length > 200) {
+      reported(new Error("Maksimal 200 skenario per export. Kurangi centang lalu coba lagi."));
+      return;
+    }
+    try {
+      const response = await fetch("/api/calculator/scenarios/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          rows: rows.map((row) => ({ name: row.name, sku: row.sku, payload: row.payload })),
+        }),
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({ error: "Gagal mengekspor." }));
+        throw new Error(payload.error || "Gagal mengekspor.");
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "skenario-kalkulator.xlsx";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      reportedOk("Excel skenario diunduh.");
+    } catch (error) {
+      reported(error, "Gagal mengekspor skenario.");
+    }
   }
 
   if (allowed === null) return <div className="note"><Spinner /> Memuat…</div>;
@@ -318,10 +428,73 @@ export function CalculatorView() {
   return (
     <div className="grid">
       <div className="note">
-        Perkiraan laba sebelum ikut kampanye atau meluncurkan produk. Harga bersih = harga jual − diskon penjual − bagian voucher yang ditanggung penjual.
-        Laba = harga bersih − HPP inkl. PPN − biaya platform − komisi afiliasi − marketing. Margin = laba / harga bersih.
-        Laba produk di dashboard tidak memasukkan marketing; kalkulator ini memasukkannya karena marketing adalah biaya kampanye.
+        Perkiraan laba sebelum ikut kampanye atau meluncurkan produk. Nilai penjualan = (harga jual − diskon jual) × unit − diskon voucher co-funded bila voucher berlaku.
+        Yang dibayar pembeli sama dengan nilai penjualan. Profit penjual mengurangi HPP, bagian voucher yang ditanggung penjual, biaya platform, biaya packing, marketing, dan komisi afiliasi.
+        Subsidi platform tidak mengurangi profit. Laba produk di dashboard tidak memasukkan marketing; kalkulator ini memasukkannya karena marketing adalah biaya kampanye.
       </div>
+
+      <section className="card">
+        <h3>Skenario tersimpan</h3>
+        <div className="filters">
+          <div className="f" style={{ minWidth: 220, flex: 1 }}><label htmlFor="calc-name">Nama skenario</label><input id="calc-name" maxLength={160} value={scenarioName} onChange={(event) => setScenarioName(event.target.value)} /></div>
+          <ActionButton className="btn pri" disabled={!scenarioName.trim()} onClick={saveScenario}>Simpan</ActionButton>
+        </div>
+        <div className="filters mt">
+          <div className="f" style={{ minWidth: 220, flex: 1 }}>
+            <label htmlFor="calc-scenario-q">Cari nama skenario</label>
+            <input id="calc-scenario-q" maxLength={80} value={scenarioQuery} placeholder="Filter nama, tidak peduli huruf besar" onChange={(event) => setScenarioQuery(event.target.value)} />
+          </div>
+          <ActionButton className="btn" disabled={!pickedCount} onClick={exportScenarios}>Export Excel</ActionButton>
+          {pickedCount ? <span className="small mut">{pickedCount} dipilih</span> : null}
+        </div>
+        {scenarioError ? <div className="badbox mt">{scenarioError}</div> : null}
+        <TableShell className="tablecard mt" loading={scenarioLoading}>
+          <div className="tscroll">
+            <table className="cards">
+              <thead>
+                <tr>
+                  <th>
+                    <input
+                      type="checkbox"
+                      aria-label="Pilih semua yang terlihat"
+                      checked={allVisiblePicked}
+                      onChange={toggleVisible}
+                    />
+                  </th>
+                  <th>Nama</th>
+                  <th>SKU</th>
+                  <th>Diperbarui</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {!scenarioLoading && !shownScenarios.length ? <tr><td colSpan={5} className="mut">{scenarioQueryDebounced ? "Tidak ada skenario dengan nama itu." : "Belum ada skenario."}</td></tr> : null}
+                {shownScenarios.map((row) => (
+                  <tr key={row.id}>
+                    <td data-label="Pilih">
+                      <input
+                        type="checkbox"
+                        aria-label={`Pilih ${row.name}`}
+                        checked={Boolean(picked[row.id])}
+                        onChange={() => toggleScenario(row)}
+                      />
+                    </td>
+                    <td data-label="Nama">{row.name}</td>
+                    <td data-label="SKU">{row.sku || "Produk baru"}</td>
+                    <td data-label="Diperbarui">{formatDateTime(row.updatedAt)}</td>
+                    <td data-label="">
+                      <button type="button" className="btn sm" onClick={() => { setForm(formFromInput(row.payload)); setSku(row.sku ?? ""); setProductName(""); setHistoryNote(row.sku ? "" : "Simulasi produk baru."); setHistoryWarnings([]); setFeeSources([]); setScenarioName(row.name); }}>Muat</button>
+                      {row.canDelete === false ? null : <button type="button" className="btn sm danger" onClick={() => void removeScenario(row.id).catch((error) => reported(error))}>Hapus</button>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="small mut" style={{ padding: "8px 12px" }}>Centang header untuk pilih semua yang terlihat. Export memakai skenario yang dicentang, termasuk dari halaman lain.</div>
+          <Pager page={scenarioPage} pageSize={pageSize} total={scenarioTotal} shown={shownScenarios.length} onPage={setScenarioPage} onPageSize={(size) => { setPageSize(size); setScenarioPage(0); }} />
+        </TableShell>
+      </section>
 
       <section className="card">
         <h3>Produk <small>kosongkan untuk simulasi produk baru</small></h3>
@@ -369,7 +542,7 @@ export function CalculatorView() {
           <div className="f"><label htmlFor="calc-hpp">Perkiraan HPP inkl. PPN</label><input id="calc-hpp" type="number" min="0" step="1" value={form.hpp} onChange={(event) => setForm({ ...form, hpp: event.target.value })} /></div>
           <div className="f"><label htmlFor="calc-price">Perkiraan harga jual</label><input id="calc-price" type="number" min="0" step="1" value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })} /></div>
           <div className="f">
-            <label htmlFor="calc-mkt">{form.marketingMode === "percent" ? "Marketing (% dari harga jual)" : "Marketing (Rp per unit)"}</label>
+            <label htmlFor="calc-mkt">{form.marketingMode === "percent" ? "Marketing (% dari nilai penjualan)" : "Marketing (Rp per unit)"}</label>
             <div className="seg">
               <button type="button" className={form.marketingMode === "percent" ? "on" : ""} onClick={() => setForm({ ...form, marketingMode: "percent" })}>%</button>
               <button type="button" className={form.marketingMode === "nominal" ? "on" : ""} onClick={() => setForm({ ...form, marketingMode: "nominal" })}>Rp</button>
@@ -385,37 +558,19 @@ export function CalculatorView() {
             <input id="calc-disc" type="number" min="0" step="0.01" value={form.discount} onChange={(event) => setForm({ ...form, discount: event.target.value })} />
           </div>
           <div className="f"><label htmlFor="calc-aff">Komisi afiliasi (%)</label><input id="calc-aff" type="number" min="0" step="0.01" value={form.affiliate} onChange={(event) => setForm({ ...form, affiliate: event.target.value })} /></div>
-          <div className="f"><label htmlFor="calc-qty">Jumlah unit</label><input id="calc-qty" type="number" min="0" step="1" value={form.qty} onChange={(event) => setForm({ ...form, qty: event.target.value })} /></div>
+          <div className="f"><label htmlFor="calc-pack">Biaya packing (Rp per pesanan)</label><input id="calc-pack" type="number" min="0" step="1" value={form.packing} onChange={(event) => setForm({ ...form, packing: event.target.value })} /></div>
           <div className="f"><label htmlFor="calc-target">Target margin (%)</label><input id="calc-target" type="number" step="0.1" value={form.target} onChange={(event) => setForm({ ...form, target: event.target.value })} /></div>
         </div>
-      </section>
-
-      <section className="card">
-        <h3>Voucher co-funded <small>bagian penjual dihitung sebagai biaya</small></h3>
-        <div className="filters">
-          <div className="f">
-            <label htmlFor="calc-voucher">Diskon pembeli</label>
-            <div className="seg">
-              <button type="button" className={form.voucherMode === "percent" ? "on" : ""} onClick={() => setForm({ ...form, voucherMode: "percent" })}>%</button>
-              <button type="button" className={form.voucherMode === "nominal" ? "on" : ""} onClick={() => setForm({ ...form, voucherMode: "nominal" })}>Rp</button>
-            </div>
-            <input id="calc-voucher" type="number" min="0" step="0.01" value={form.voucher} onChange={(event) => setForm({ ...form, voucher: event.target.value })} />
-          </div>
-          <div className="f"><label htmlFor="calc-max">Maks. diskon (Rp)</label><input id="calc-max" type="number" min="0" step="1" placeholder="Tanpa batas" value={form.voucherMax} onChange={(event) => setForm({ ...form, voucherMax: event.target.value })} /></div>
-          <div className="f"><label htmlFor="calc-min">Min. belanja setelah diskon (Rp)</label><input id="calc-min" type="number" min="0" step="1" placeholder="Tanpa minimum" value={form.voucherMin} onChange={(event) => setForm({ ...form, voucherMin: event.target.value })} /></div>
-          <div className="f"><label htmlFor="calc-plat">Ditanggung platform (%)</label><input id="calc-plat" type="number" min="0" step="0.01" value={form.platformPct} onChange={(event) => setForm({ ...form, ...applyShare(form.sellerPct, event.target.value, "platform") })} /></div>
-          <div className="f"><label htmlFor="calc-seller">Ditanggung penjual (%)</label><input id="calc-seller" type="number" min="0" step="0.01" value={form.sellerPct} onChange={(event) => setForm({ ...form, ...applyShare(form.platformPct, event.target.value, "seller") })} /></div>
-        </div>
-        {shareSum > 100 ? <div className="small mut mt">Jumlah bagian {formatNumber(shareSum, 2)}%. Keduanya diskalakan agar tetap 100%.</div> : null}
+        <p className="small mut mt">Biaya packing tetap per pesanan, seperti biaya tetap platform. Tidak dikali jumlah unit, dan mengurangi profit penjual.</p>
       </section>
 
       <section className="card">
         <div className="th3">
           <b>Biaya platform per channel</b>
           <span className="sp" style={{ flex: 1 }} />
-          <ActionButton className="btn" disabled={!sku || historyBusy} title={sku ? "Timpa tabel dari rata-rata histori" : "Pilih produk dulu"} onClick={() => applyHistory("fees", sku)}>Isi dari data histori</ActionButton>
+          <ActionButton className="btn" disabled={!sku || historyBusy} title={sku ? "Timpa tabel dari settlement 3 bulan terakhir" : "Pilih produk dulu"} onClick={() => applyHistory("fees", sku)}>Isi dari data histori</ActionButton>
         </div>
-        <p className="small mut">Persen biaya dihitung dari harga bersih. Tetap adalah rupiah per pesanan: jumlah unit 1 membebankan penuh, jumlah di atas 1 membagi biaya itu sekali ke seluruh unit. Histori memakai bulan settlement terbaru dalam 6 bulan yang menutupi minimal setengah pesanan. Bulan tanpa settlement tidak menimpa angka yang sudah ada. Tetap histori = biaya proses + ongkir ditanggung penjual. Pajak dan iklan GMV Max tidak masuk.</p>
+        <p className="small mut">Persen biaya dihitung dari nilai penjualan. Tetap adalah rupiah sekali per pesanan, termasuk ongkir yang ditanggung penjual. Histori mengisi harga jual, diskon, dan marketing masing-masing dari bulan dengan nilai tertinggi dalam 3 bulan kalender penuh sebelum bulan berjalan. Catatan di atas menyebut bulan tiap isian, misalnya Harga: Okt, Diskon: Nov, Marketing: Sep. Biaya platform memakai bulan settlement terbaru dalam jendela itu yang menutupi minimal setengah pesanan, bukan bulan dengan fee tertinggi. Bulan tanpa settlement tidak menimpa angka yang sudah ada. Pajak dan iklan GMV Max tidak masuk.</p>
         <TableShell loading={historyBusy}>
           <div className="tscroll">
             <table className="cards">
@@ -445,7 +600,8 @@ export function CalculatorView() {
       </section>
 
       <section className="card">
-        <h3>Hasil per channel <small>target margin {formatNumber(model.targetMarginPct, 2)}%</small></h3>
+        <h3>Perkiraan profit per channel <small>target margin {formatNumber(model.targetMarginPct, 2)}%</small></h3>
+        <p className="small mut">Angka ini memakai rumus yang sama dengan Simulasi lengkap. <span title={REVENUE_HINT}>{REVENUE_HINT}</span></p>
         <TableShell>
           <div className="tscroll">
             <table className="cards">
@@ -453,9 +609,10 @@ export function CalculatorView() {
                 <tr>
                   <th>Channel</th>
                   <th>Status</th>
-                  <th className="n">Harga bersih</th>
+                  <th>Voucher</th>
+                  <th className="n">Nilai penjualan</th>
                   <th className="n">Laba / unit</th>
-                  <th className="n">Margin</th>
+                  <th className="n" title={REVENUE_HINT}>% dari revenue</th>
                   <th className="n">Laba total</th>
                   <th className="n">Harga impas</th>
                 </tr>
@@ -465,9 +622,10 @@ export function CalculatorView() {
                   <tr key={row.channel}>
                     <td data-label="Channel">{row.channel}</td>
                     <td data-label="Status"><span className="pill" style={{ background: row.feasible ? "var(--okb)" : "var(--badb)", color: row.feasible ? "var(--ok)" : "var(--bad)" }}>{row.verdict}</span></td>
-                    <td className="n" data-label="Harga bersih">{rp(row.netPrice)}</td>
+                    <td data-label="Voucher"><VoucherPill applies={row.voucherApplies} /></td>
+                    <td className="n" data-label="Nilai penjualan">{rp(row.nilaiPenjualan)}</td>
                     <td className={`n ${moneyClass(row.profitPerUnit)}`} data-label="Laba / unit">{rp(row.profitPerUnit)}</td>
-                    <td className={`n ${row.marginPct == null ? "" : moneyClass(row.marginPct)}`} data-label="Margin">{row.marginPct == null ? "—" : `${formatNumber(row.marginPct, 2)}%`}</td>
+                    <td className={`n ${row.marginPct == null ? "" : moneyClass(row.marginPct)}`} data-label="% dari revenue" title={REVENUE_HINT}>{row.marginPct == null ? "—" : `${formatNumber(row.marginPct, 2)}%`}</td>
                     <td className={`n ${moneyClass(row.totalProfit)}`} data-label="Laba total">{rp(row.totalProfit)}</td>
                     <td className="n" data-label="Harga impas">{row.breakEvenPrice == null ? "Tidak tercapai" : rp(row.breakEvenPrice)}</td>
                   </tr>
@@ -477,75 +635,100 @@ export function CalculatorView() {
           </div>
           <Pager page={paged.page} pageSize={paged.pageSize} total={paged.total} shown={paged.shown.length} onPage={paged.setPage} onPageSize={paged.setPageSize} />
         </TableShell>
-        <div className="grid mt">
-          {paged.shown.map((row) => <Breakdown key={row.channel} row={row} />)}
+      </section>
+
+      <section className="card">
+        <h3>Voucher co-funded <small>bagian penjual dihitung sebagai biaya</small></h3>
+        <div className="filters">
+          <div className="f">
+            <label htmlFor="calc-voucher">Diskon pembeli</label>
+            <div className="seg">
+              <button type="button" className={form.voucherMode === "percent" ? "on" : ""} onClick={() => setForm({ ...form, voucherMode: "percent" })}>%</button>
+              <button type="button" className={form.voucherMode === "nominal" ? "on" : ""} onClick={() => setForm({ ...form, voucherMode: "nominal" })}>Rp</button>
+            </div>
+            <input id="calc-voucher" type="number" min="0" step="0.01" value={form.voucher} onChange={(event) => setForm({ ...form, voucher: event.target.value })} />
+          </div>
+          <div className="f"><label htmlFor="calc-max">Maks. diskon (Rp)</label><input id="calc-max" type="number" min="0" step="1" placeholder="Tanpa batas" value={form.voucherMax} onChange={(event) => setForm({ ...form, voucherMax: event.target.value })} /></div>
+          <div className="f"><label htmlFor="calc-min">Min. belanja setelah diskon (Rp)</label><input id="calc-min" type="number" min="0" step="1" placeholder="Tanpa minimum" value={form.voucherMin} onChange={(event) => setForm({ ...form, voucherMin: event.target.value })} /></div>
+          <div className="f"><label htmlFor="calc-plat">Ditanggung platform (%)</label><input id="calc-plat" type="number" min="0" step="0.01" value={form.platformPct} onChange={(event) => setForm({ ...form, ...applyShare(form.sellerPct, event.target.value, "platform") })} /></div>
+          <div className="f"><label htmlFor="calc-seller">Ditanggung penjual (%)</label><input id="calc-seller" type="number" min="0" step="0.01" value={form.sellerPct} onChange={(event) => setForm({ ...form, ...applyShare(form.platformPct, event.target.value, "seller") })} /></div>
+        </div>
+        {shareSum <= 0 ? <div className="badbox mt">Bagian platform dan penjual masih 0%. Voucher tidak dibebankan ke siapa pun sampai jumlahnya diisi.</div> : null}
+        {shareSum > 0 && Math.abs(shareSum - 100) > 0.001 ? <div className="badbox mt">Jumlah bagian {formatNumber(shareSum, 2)}%, belum 100%. Perhitungan menskalakan keduanya: penjual {formatNumber(parseNum(form.sellerPct) / shareSum * 100, 2)}%, platform {formatNumber(parseNum(form.platformPct) / shareSum * 100, 2)}%.</div> : null}
+        <p className="small mut mt">Diskon voucher dihitung sekali per pesanan dari nilai pembelian, lalu dipotong maks. diskon. Pembeli mendapat diskon penuh. Penjual hanya menanggung persentase “Ditanggung penjual”.</p>
+      </section>
+
+      <section className="card">
+        <h3>Jumlah unit <small>memengaruhi syarat voucher co-funded</small></h3>
+        <p className="small mut">Voucher berlaku bila (harga jual − diskon jual) × jumlah unit ≥ min. belanja setelah diskon. Biaya packing dan biaya tetap platform dikenakan sekali untuk pesanan ini.</p>
+        <div className="filters">
+          <div className="f"><label htmlFor="calc-qty">Jumlah unit</label><input id="calc-qty" type="number" min="0" step="1" value={form.qty} onChange={(event) => setForm({ ...form, qty: event.target.value })} /></div>
         </div>
       </section>
 
       <section className="card">
-        <h3>Skenario tersimpan</h3>
-        <div className="filters">
-          <div className="f" style={{ minWidth: 220, flex: 1 }}><label htmlFor="calc-name">Nama skenario</label><input id="calc-name" maxLength={160} value={scenarioName} onChange={(event) => setScenarioName(event.target.value)} /></div>
-          <ActionButton className="btn pri" disabled={!scenarioName.trim()} onClick={saveScenario}>Simpan</ActionButton>
+        <h3>Simulasi lengkap per Channel</h3>
+        <p className="small mut" title={REVENUE_HINT}>{REVENUE_HINT} Laba per unit = profit pesanan / jumlah unit.</p>
+        <div className="grid mt">
+          {results.map((row) => <Breakdown key={row.channel} row={row} />)}
         </div>
-        {scenarioError ? <div className="badbox mt">{scenarioError}</div> : null}
-        <TableShell className="tablecard mt" loading={scenarioLoading}>
-          <div className="tscroll">
-            <table className="cards">
-              <thead><tr><th>Nama</th><th>SKU</th><th>Diperbarui</th><th></th></tr></thead>
-              <tbody>
-                {!scenarioLoading && !scenarios.length ? <tr><td colSpan={4} className="mut">Belum ada skenario.</td></tr> : null}
-                {scenarios.map((row) => (
-                  <tr key={row.id}>
-                    <td data-label="Nama">{row.name}</td>
-                    <td data-label="SKU">{row.sku || "Produk baru"}</td>
-                    <td data-label="Diperbarui">{formatDateTime(row.updatedAt)}</td>
-                    <td data-label="">
-                      <button type="button" className="btn sm" onClick={() => { setForm(formFromInput(row.payload)); setSku(row.sku ?? ""); setProductName(""); setHistoryNote(row.sku ? "" : "Simulasi produk baru."); setHistoryWarnings([]); setFeeSources([]); setScenarioName(row.name); }}>Muat</button>
-                      {row.canDelete === false ? null : <button type="button" className="btn sm danger" onClick={() => void removeScenario(row.id).catch((error) => reported(error))}>Hapus</button>}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <Pager page={scenarioPage} pageSize={pageSize} total={scenarioTotal} shown={scenarios.length} onPage={setScenarioPage} onPageSize={(size) => { setPageSize(size); setScenarioPage(0); }} />
-        </TableShell>
       </section>
     </div>
   );
 }
 
+function VoucherPill({ applies }: { applies: boolean }) {
+  return (
+    <span className="pill" style={{ background: applies ? "var(--okb)" : "var(--badb)", color: applies ? "var(--ok)" : "var(--bad)" }}>
+      {applies ? "Voucher berlaku" : "Voucher tidak berlaku"}
+    </span>
+  );
+}
+
+function MoneyLine({ label, value, tone }: { label: string; value: string; tone?: string }) {
+  return (
+    <div style={{ display: "flex", justifyContent: "space-between", gap: 12, padding: "2px 0" }}>
+      <span className="mut">{label}</span>
+      <span className={tone || ""}>{value}</span>
+    </div>
+  );
+}
+
 function Breakdown({ row }: { row: ChannelSimulation }) {
-  const lines: [string, string, string?][] = [
-    ["Harga jual", rp(row.sellingPrice)],
-    ["Diskon penjual", rp(row.sellerDiscount)],
-    ["Harga setelah diskon", rp(row.priceAfterDiscount)],
-    ["Voucher pembeli", rp(row.voucherDiscount)],
-    ["Subsidi platform", rp(row.platformVoucher)],
-    ["Bagian voucher penjual", rp(row.sellerVoucher)],
-    ["Harga pembeli", rp(row.buyerPays)],
-    ["Harga bersih", rp(row.netPrice)],
-    ["HPP", rp(row.hpp)],
-    ["Admin", rp(row.adminFee)],
-    ["Pembayaran", rp(row.paymentFee)],
-    ["Layanan/program", rp(row.serviceFee)],
-    ["Tetap per pesanan", rp(row.fixedFee)],
-    ["Biaya platform", rp(row.platformFee)],
-    ["Komisi afiliasi", rp(row.affiliateFee)],
-    ["Marketing", rp(row.marketing)],
-    ["Laba per unit", rp(row.profitPerUnit), moneyClass(row.profitPerUnit)],
-  ];
+  const margin = row.marginPct == null ? "—" : `${formatNumber(row.marginPct, 2)}% dari revenue`;
   return (
     <div className="card" style={{ padding: 12 }}>
-      <b>{row.channel}</b>
-      <div className="small" style={{ marginTop: 8 }}>
-        {lines.map(([label, value, tone]) => (
-          <div key={label} style={{ display: "flex", justifyContent: "space-between", gap: 12, padding: "2px 0" }}>
-            <span className="mut">{label}</span>
-            <span className={tone || ""}>{value}</span>
-          </div>
-        ))}
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        <b>{row.channel}</b>
+        <VoucherPill applies={row.voucherApplies} />
+      </div>
+      <div className="small" style={{ marginTop: 8, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 16 }}>
+        <div>
+          <b>Sisi pembeli</b>
+          <MoneyLine label="Harga jual / unit" value={rp(row.sellingPrice)} />
+          <MoneyLine label="Diskon jual / unit" value={formatDeduction(row.sellerDiscount)} />
+          <MoneyLine label="Harga setelah diskon / unit" value={rp(row.priceAfterDiscount)} />
+          <MoneyLine label="Jumlah unit" value={formatNumber(row.quantity, 0)} />
+          <MoneyLine label="Nilai pembelian" value={rp(row.purchaseValue)} />
+          <MoneyLine label="Diskon voucher co-funded" value={formatDeduction(row.voucherDiscount)} />
+          <MoneyLine label="Yang dibayar pembeli" value={rp(row.buyerPays)} tone="up" />
+        </div>
+        <div>
+          <b>Sisi penjual</b>
+          <MoneyLine label="Nilai pembelian" value={rp(row.purchaseValue)} />
+          <MoneyLine label="HPP" value={formatDeduction(row.hppTotal)} />
+          <MoneyLine label="Bagian voucher ditanggung penjual" value={formatDeduction(row.sellerVoucher)} />
+          <MoneyLine label="Admin" value={formatDeduction(row.adminFee)} />
+          <MoneyLine label="Pembayaran" value={formatDeduction(row.paymentFee)} />
+          <MoneyLine label="Layanan/program" value={formatDeduction(row.serviceFee)} />
+          <MoneyLine label="Tetap per pesanan (ongkir ditanggung penjual)" value={formatDeduction(row.fixedFee)} />
+          <MoneyLine label="Biaya packing" value={formatDeduction(row.packingFee)} />
+          <MoneyLine label="Marketing" value={formatDeduction(row.marketing)} />
+          <MoneyLine label="Komisi afiliasi" value={formatDeduction(row.affiliateFee)} />
+          <MoneyLine label="Subsidi platform (tidak mengurangi profit)" value={rp(row.platformVoucher)} />
+          <MoneyLine label="Profit diterima penjual" value={rp(row.totalProfit)} tone={moneyClass(row.totalProfit)} />
+          <MoneyLine label="Laba per unit" value={`${rp(row.profitPerUnit)} · ${margin}`} tone={moneyClass(row.profitPerUnit)} />
+        </div>
       </div>
     </div>
   );

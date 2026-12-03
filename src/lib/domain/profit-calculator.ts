@@ -1,14 +1,24 @@
 import { round2 } from "@/lib/fees/money";
 
 /**
- * Campaign / new-product profit simulation.
+ * Campaign / new-product profit simulation. One order, one formula for the
+ * summary and the full simulation.
  *
- * Harga bersih (revenue simulasi) = harga jual − diskon penjual − bagian voucher yang ditanggung penjual.
- * Subsidi platform tidak mengurangi harga bersih.
- * Biaya % (admin, pembayaran, layanan, afiliasi) dihitung dari harga bersih.
- * Biaya tetap adalah per pesanan. Jumlah unit 1 memakai biaya itu per unit; jumlah di atas 1 membaginya ke unit (satu pesanan).
- * Marketing persen dihitung dari harga jual. Laba produk di dashboard tidak memasukkan marketing.
- * Margin = laba per unit / harga bersih. Layak bila margin ≥ target (bawaan 10%).
+ * Nilai pembelian = (harga jual − diskon jual) × jumlah unit.
+ * Voucher co-funded berlaku hanya bila nilai pembelian ≥ min. belanja
+ * (kosong atau 0 = tanpa minimum). Diskon voucher dihitung sekali per pesanan
+ * dari nilai pembelian, lalu dipotong maks. diskon.
+ * Nilai penjualan = nilai pembelian − diskon voucher bila berlaku, selain itu
+ * nilai pembelian utuh. Yang dibayar pembeli = nilai penjualan.
+ *
+ * Biaya persen (admin, pembayaran, layanan, afiliasi, dan marketing persen)
+ * dihitung dari nilai penjualan. Marketing nominal tetap rupiah per unit.
+ * Biaya tetap platform dan biaya packing masing-masing sekali per pesanan.
+ *
+ * Profit penjual = nilai pembelian − HPP × unit − bagian voucher yang
+ * ditanggung penjual − biaya platform − biaya packing − marketing − afiliasi.
+ * Subsidi platform tidak mengurangi profit. Revenue per unit = nilai penjualan
+ * / unit. Margin = profit / nilai penjualan. Layak bila margin ≥ target.
  */
 
 export const CALCULATOR_CHANNELS = ["Shopee", "TikTok Shop", "Tokopedia", "Lazada", "Blibli"] as const;
@@ -18,7 +28,7 @@ export const DEFAULT_TARGET_MARGIN_PCT = 10;
 /** A fee month is usable when settlement rows cover at least this share of orders. */
 export const FEE_COVERAGE_MIN = 0.5;
 
-export const FEE_LOOKBACK_MONTHS = 6;
+export const FEE_LOOKBACK_MONTHS = 3;
 
 export type AmountMode = "percent" | "nominal";
 
@@ -49,6 +59,8 @@ export type CalculatorInput = {
   discount: AmountInput;
   voucher: VoucherInput;
   affiliatePct: number;
+  /** Rupiah once per order. Missing on older saved scenarios, treated as 0. */
+  packingPerOrder: number;
   channels: ChannelFeeInput[];
   quantity: number;
   targetMarginPct: number;
@@ -59,22 +71,35 @@ export type ChannelSimulation = {
   sellingPrice: number;
   sellerDiscount: number;
   priceAfterDiscount: number;
+  quantity: number;
+  /** (harga jual − diskon jual) × unit. */
+  purchaseValue: number;
+  voucherApplies: boolean;
+  /** Order-level buyer voucher. Zero when the minimum spend is not met. */
   voucherDiscount: number;
+  /** Seller share of the voucher. This is the seller-borne voucher cost. */
   sellerVoucher: number;
   platformVoucher: number;
+  /** Order total the buyer pays. Equal to nilai penjualan. */
   buyerPays: number;
+  nilaiPenjualan: number;
+  /** nilai penjualan / unit. The revenue base for margin. */
+  revenuePerUnit: number;
+  /** Same as revenuePerUnit. */
   netPrice: number;
   hpp: number;
+  hppTotal: number;
   adminFee: number;
   paymentFee: number;
   serviceFee: number;
+  /** Fixed platform fee once per order, including ongkir ditanggung penjual. */
   fixedFee: number;
   platformFee: number;
+  packingFee: number;
   affiliateFee: number;
   marketing: number;
   profitPerUnit: number;
   marginPct: number | null;
-  quantity: number;
   totalProfit: number;
   breakEvenPrice: number | null;
   targetMarginPct: number;
@@ -96,6 +121,27 @@ export type HistoryChannel = {
   /** Share of orders that have a settlement/fee row, 0–1. */
   coverage?: number | null;
   ordersWithFees?: number;
+};
+
+/** One calendar month of this SKU inside the history window. */
+export type HistorySalesMonth = {
+  month: string;
+  qty: number;
+  orders: number;
+  net: number;
+  gross: number;
+  priceBase: number;
+  /** Null when that month has no marketing rows. Zero is a real spend of zero. */
+  marketingSpend: number | null;
+};
+
+export type HistoryFieldPick = {
+  sellingPrice: number | null;
+  sellingMonth: string | null;
+  discountPct: number | null;
+  discountMonth: string | null;
+  marketingPct: number | null;
+  marketingMonth: string | null;
 };
 
 /** One channel-month of raw fee totals. The picker, not SQL, decides which month is used. */
@@ -122,6 +168,10 @@ export type CalculatorHistory = {
   avgSellingPrice: number | null;
   avgDiscountPct: number | null;
   avgMarketingPct: number | null;
+  /** Month of the highest selling price, when history is picked per field. */
+  priceMonth: string | null;
+  discountMonth: string | null;
+  marketingMonth: string | null;
   affiliatePct: number | null;
   windowFrom: string | null;
   windowTo: string | null;
@@ -135,7 +185,9 @@ export type CalculatorHistory = {
 
 type Econ = {
   hpp: number;
-  fixed: number;
+  quantity: number;
+  fixedOrder: number;
+  packingOrder: number;
   feeRate: number;
   affiliateRate: number;
   marketingPerPrice: number;
@@ -155,6 +207,12 @@ type Econ = {
 function money(value: number): number {
   const rounded = round2(value);
   return rounded === 0 ? 0 : rounded;
+}
+
+/** A cost line, always with a minus so a reduction is obvious. Zero stays "- Rp 0". */
+export function formatDeduction(value: number): string {
+  const amount = Math.abs(Math.round(Number.isFinite(value) ? value : 0)).toLocaleString("id-ID");
+  return `- Rp ${amount}`;
 }
 
 function nonneg(value: number): number {
@@ -196,6 +254,7 @@ export function defaultCalculatorInput(): CalculatorInput {
       sellerPct: 100,
     },
     affiliatePct: 0,
+    packingPerOrder: 0,
     channels: defaultChannelFees(),
     quantity: 1,
     targetMarginPct: DEFAULT_TARGET_MARGIN_PCT,
@@ -203,15 +262,11 @@ export function defaultCalculatorInput(): CalculatorInput {
 }
 
 export function voucherShares(voucher: VoucherInput): { seller: number; platform: number } {
-  let seller = nonneg(voucher.sellerPct);
-  let platform = nonneg(voucher.platformPct);
+  const seller = nonneg(voucher.sellerPct);
+  const platform = nonneg(voucher.platformPct);
   const sum = seller + platform;
   if (sum <= 0) return { seller: 0, platform: 0 };
-  if (sum > 100) {
-    seller = (seller / sum) * 100;
-    platform = (platform / sum) * 100;
-  }
-  return { seller: seller / 100, platform: platform / 100 };
+  return { seller: seller / sum, platform: platform / sum };
 }
 
 function econFor(input: CalculatorInput, channel: ChannelFeeInput): Econ {
@@ -225,7 +280,9 @@ function econFor(input: CalculatorInput, channel: ChannelFeeInput): Econ {
   const feeRate = (nonneg(channel.adminPct) + nonneg(channel.paymentPct) + nonneg(channel.servicePct)) / 100 + affiliateRate;
   return {
     hpp: nonneg(input.hpp),
-    fixed: fixedPerUnit(channel.fixedPerOrder, input.quantity),
+    quantity: nonneg(input.quantity),
+    fixedOrder: nonneg(channel.fixedPerOrder),
+    packingOrder: nonneg(input.packingPerOrder),
     feeRate,
     affiliateRate,
     marketingPerPrice: marketing.mode === "percent" ? nonneg(marketing.value) / 100 : 0,
@@ -250,16 +307,24 @@ function afterDiscount(e: Econ, price: number): number {
   return selling * e.keep;
 }
 
-function marketingAmount(e: Econ, price: number): number {
-  return nonneg(price) * e.marketingPerPrice + e.marketingFixed;
+function grossOf(e: Econ, price: number): number {
+  return afterDiscount(e, nonneg(price)) * e.quantity;
 }
 
-/** Fixed platform fee is once per order. More than one unit shares that one charge. */
-export function fixedPerUnit(fixedPerOrder: number, quantity: number): number {
-  const fixed = nonneg(fixedPerOrder);
-  const qty = nonneg(quantity);
-  if (qty > 1) return fixed / qty;
-  return fixed;
+/** Gross where a percent or nominal voucher stops growing and stays at its cap. */
+function voucherFlatGross(e: Econ): number | null {
+  if (e.voucherMode === "nominal") {
+    const cap = e.maxDiscount == null ? e.voucherNominal : Math.min(e.voucherNominal, e.maxDiscount);
+    return cap > 0 ? cap : null;
+  }
+  if (e.voucherPct <= 0 || e.maxDiscount == null || e.maxDiscount <= 0) return null;
+  if (e.voucherPct >= 1) return e.maxDiscount;
+  return e.maxDiscount / e.voucherPct;
+}
+
+function flatVoucherAmount(e: Econ): number {
+  if (e.voucherMode === "nominal") return voucherFlatGross(e) ?? 0;
+  return e.maxDiscount != null && e.maxDiscount > 0 ? e.maxDiscount : 0;
 }
 
 export function feeCoverageRatio(orders: number, ordersWithFees: number): number {
@@ -280,61 +345,70 @@ export function marketingPercentOfSellingPrice(spend: number | null, priceBase: 
 
 function roundedQuote(e: Econ, price: number) {
   const selling = money(nonneg(price));
+  const qty = e.quantity;
   const sellerDiscount = e.discountMode === "nominal"
     ? money(Math.min(e.discountNominal, selling))
     : money(Math.min(selling, selling * (1 - e.keep)));
   const priceAfterDiscount = money(Math.max(0, selling - sellerDiscount));
+  const purchaseValue = money(priceAfterDiscount * qty);
   let voucher = 0;
-  if (!(e.minSpend > 0 && priceAfterDiscount + 1e-9 < e.minSpend)) {
-    const raw = e.voucherMode === "nominal" ? e.voucherNominal : priceAfterDiscount * e.voucherPct;
-    voucher = raw;
-    if (e.maxDiscount != null) voucher = Math.min(voucher, e.maxDiscount);
-    voucher = money(Math.min(Math.max(0, voucher), priceAfterDiscount));
+  if (qty > 0 && !(e.minSpend > 0 && purchaseValue + 1e-9 < e.minSpend)) {
+    const raw = e.voucherMode === "nominal" ? e.voucherNominal : purchaseValue * e.voucherPct;
+    voucher = e.maxDiscount == null ? raw : Math.min(raw, e.maxDiscount);
+    voucher = money(Math.min(Math.max(0, voucher), purchaseValue));
   }
   const sellerVoucher = money(voucher * e.sellerFrac);
   const platformVoucher = money(voucher * e.platformFrac);
-  const buyerPays = money(Math.max(0, priceAfterDiscount - voucher));
-  const netPrice = money(Math.max(0, priceAfterDiscount - sellerVoucher));
-  return { selling, sellerDiscount, priceAfterDiscount, voucher, sellerVoucher, platformVoucher, buyerPays, netPrice };
+  const nilaiPenjualan = money(Math.max(0, purchaseValue - voucher));
+  const revenuePerUnit = qty > 0 ? money(nilaiPenjualan / qty) : 0;
+  return {
+    selling,
+    sellerDiscount,
+    priceAfterDiscount,
+    purchaseValue,
+    voucher,
+    voucherApplies: voucher > 0,
+    sellerVoucher,
+    platformVoucher,
+    buyerPays: nilaiPenjualan,
+    nilaiPenjualan,
+    revenuePerUnit,
+    netPrice: revenuePerUnit,
+  };
 }
 
-function feeParts(e: Econ, channel: ChannelFeeInput, netPrice: number, price: number) {
-  const adminFee = money(netPrice * nonneg(channel.adminPct) / 100);
-  const paymentFee = money(netPrice * nonneg(channel.paymentPct) / 100);
-  const serviceFee = money(netPrice * nonneg(channel.servicePct) / 100);
-  const fixedFee = money(e.fixed);
-  const affiliateFee = money(netPrice * e.affiliateRate);
-  const marketing = money(marketingAmount(e, price));
-  return { adminFee, paymentFee, serviceFee, fixedFee, affiliateFee, marketing };
+function feeParts(e: Econ, channel: ChannelFeeInput, nilaiPenjualan: number) {
+  const open = e.quantity > 0;
+  const adminFee = money(nilaiPenjualan * nonneg(channel.adminPct) / 100);
+  const paymentFee = money(nilaiPenjualan * nonneg(channel.paymentPct) / 100);
+  const serviceFee = money(nilaiPenjualan * nonneg(channel.servicePct) / 100);
+  const fixedFee = open ? money(e.fixedOrder) : 0;
+  const packingFee = open ? money(e.packingOrder) : 0;
+  const affiliateFee = money(nilaiPenjualan * e.affiliateRate);
+  const marketing = open ? money(nilaiPenjualan * e.marketingPerPrice + e.marketingFixed * e.quantity) : 0;
+  return { adminFee, paymentFee, serviceFee, fixedFee, packingFee, affiliateFee, marketing };
 }
 
 function simulateAt(input: CalculatorInput, channel: ChannelFeeInput, price: number) {
-  const e = econFor(input, channel);
+  const e = econFor({ ...input, sellingPrice: price }, channel);
   const quote = roundedQuote(e, price);
-  const parts = feeParts(e, channel, quote.netPrice, quote.selling);
+  const parts = feeParts(e, channel, quote.nilaiPenjualan);
   const platformFee = money(parts.adminFee + parts.paymentFee + parts.serviceFee + parts.fixedFee);
-  const profitPerUnit = money(quote.netPrice - e.hpp - platformFee - parts.affiliateFee - parts.marketing);
-  return { e, quote, parts, platformFee, profitPerUnit };
+  const hppTotal = money(e.hpp * e.quantity);
+  const totalProfit = money(quote.purchaseValue - hppTotal - quote.sellerVoucher - platformFee - parts.packingFee - parts.affiliateFee - parts.marketing);
+  const profitPerUnit = e.quantity > 0 ? money(totalProfit / e.quantity) : 0;
+  return { e, quote, parts, platformFee, hppTotal, totalProfit, profitPerUnit };
 }
 
 function roundedProfit(input: CalculatorInput, channel: ChannelFeeInput, price: number): number {
-  return simulateAt(input, channel, price).profitPerUnit;
+  return simulateAt(input, channel, price).totalProfit;
 }
 
-function voucherFlatAfter(e: Econ): number | null {
-  if (e.voucherMode === "nominal") {
-    const cap = e.maxDiscount == null ? e.voucherNominal : Math.min(e.voucherNominal, e.maxDiscount);
-    return cap > 0 ? cap : null;
-  }
-  if (e.voucherPct <= 0 || e.maxDiscount == null) return null;
-  if (e.voucherPct >= 1) return e.maxDiscount > 0 ? e.maxDiscount : null;
-  return e.maxDiscount / e.voucherPct;
-}
-
-function priceForAfter(e: Econ, after: number): number | null {
-  if (e.discountMode === "nominal") return e.discountNominal + after;
+function priceForGross(e: Econ, gross: number): number | null {
+  if (!(e.quantity > 0) || !Number.isFinite(gross) || gross < 0) return null;
+  if (e.discountMode === "nominal") return e.discountNominal + gross / e.quantity;
   if (e.keep <= 0) return null;
-  return after / e.keep;
+  return gross / (e.keep * e.quantity);
 }
 
 type Region = {
@@ -344,10 +418,10 @@ type Region = {
 };
 
 function regions(e: Econ): Region[] {
-  if (e.discountMode === "percent" && e.keep <= 0) return [{ start: 0, end: null, kind: "dead" }];
-  const minPrice = e.minSpend > 0 ? priceForAfter(e, e.minSpend) : null;
-  const flatAfter = voucherFlatAfter(e);
-  const flatPrice = flatAfter != null ? priceForAfter(e, flatAfter) : null;
+  if (!(e.quantity > 0) || (e.discountMode === "percent" && e.keep <= 0)) return [{ start: 0, end: null, kind: "dead" }];
+  const minPrice = e.minSpend > 0 ? priceForGross(e, e.minSpend) : null;
+  const flatGross = voucherFlatGross(e);
+  const flatPrice = flatGross != null ? priceForGross(e, flatGross) : null;
   const nominalStart = e.discountMode === "nominal" ? e.discountNominal : 0;
   const cuts = [0, nominalStart, minPrice ?? 0, flatPrice ?? 0].filter((value) => Number.isFinite(value) && value > 0);
   const points = [0, ...new Set(cuts.map((value) => Math.round(value * 1e8) / 1e8))].sort((a, b) => a - b);
@@ -362,46 +436,42 @@ function regions(e: Econ): Region[] {
 
 function regionKind(e: Econ, start: number, end: number | null): Region["kind"] {
   const probe = end == null ? start + 1 : start + (end - start) / 2;
-  const after = afterDiscount(e, Math.max(probe, 0));
-  if (after <= 1e-9) return "dead";
-  if (e.minSpend > 0 && after + 1e-9 < e.minSpend) return "off";
-  const flatAfter = voucherFlatAfter(e);
-  if (flatAfter != null && after + 1e-9 >= flatAfter) return "flat";
+  const gross = grossOf(e, Math.max(probe, 0));
+  if (gross <= 1e-9) return "dead";
+  if (e.minSpend > 0 && gross + 1e-9 < e.minSpend) return "off";
+  if (e.maxDiscount === 0) return "off";
+  const configured = e.voucherMode === "nominal" ? e.voucherNominal > 0 : e.voucherPct > 0;
+  if (!configured) return "off";
+  const flatGross = voucherFlatGross(e);
+  if (flatGross != null && gross + 1e-9 >= flatGross) return "flat";
   return "variable";
 }
 
 function solveLinear(e: Econ, region: Region): number | null {
-  const m = e.marketingPerPrice;
-  const constant = e.hpp + e.fixed + e.marketingFixed;
+  const quantity = e.quantity;
+  const marketingRate = e.marketingPerPrice;
+  const constant = e.hpp * quantity + e.fixedOrder + e.packingOrder + e.marketingFixed * quantity;
   if (region.kind === "dead") {
-    return constant === 0 && m === 0 ? 0 : null;
+    return constant === 0 && marketingRate === 0 ? 0 : null;
   }
-  const vRate = region.kind === "off" ? 0 : region.kind === "flat" ? 0 : e.voucherMode === "nominal" ? 1 : e.voucherPct;
-  const sellerOnVariable = region.kind === "variable" ? vRate * e.sellerFrac : 0;
-  const flatSeller = region.kind === "flat" ? (voucherFlatAfter(e) ?? 0) * e.sellerFrac : 0;
-  let numerator = constant + flatSeller * (1 - e.feeRate);
-  let slope = 0;
-  if (e.discountMode === "percent") {
-    const netPerPrice = e.keep * (1 - sellerOnVariable);
-    if (region.kind === "flat") {
-      slope = e.keep * (1 - e.feeRate) - m;
-      numerator = constant + flatSeller * (1 - e.feeRate);
-    } else {
-      slope = netPerPrice * (1 - e.feeRate) - m;
-    }
-  } else {
-    const shift = e.discountNominal + flatSeller;
-    if (region.kind === "flat") {
-      slope = 1 - e.feeRate - m;
-      numerator = constant + shift * (1 - e.feeRate);
-    } else {
-      const netFactor = 1 - sellerOnVariable;
-      slope = netFactor * (1 - e.feeRate) - m;
-      numerator = constant + e.discountNominal * netFactor * (1 - e.feeRate);
-    }
+  if (!(quantity > 0)) return null;
+  const grossFactor = 1 - e.feeRate - marketingRate;
+  const voucherWeight = e.sellerFrac - e.feeRate - marketingRate;
+  let grossConstant = 0;
+  let grossSlope = 0;
+  if (e.discountMode === "percent") grossSlope = e.keep * quantity;
+  else {
+    grossConstant = -e.discountNominal * quantity;
+    grossSlope = quantity;
   }
+  let voucherConstant = 0;
+  let voucherSlope = 0;
+  if (region.kind === "flat") voucherConstant = flatVoucherAmount(e);
+  else if (region.kind === "variable") voucherSlope = e.voucherMode === "nominal" ? 1 : e.voucherPct;
+  const perGross = grossFactor - voucherSlope * voucherWeight;
+  const slope = grossSlope * perGross;
   if (slope <= 1e-12) return null;
-  const root = numerator / slope;
+  const root = (constant + voucherConstant * voucherWeight - grossConstant * perGross) / slope;
   if (!Number.isFinite(root) || root < 0) return null;
   const lo = region.start;
   const hi = region.end;
@@ -425,7 +495,10 @@ export function breakEvenPrice(input: CalculatorInput, channel: ChannelFeeInput)
   const found: number[] = [];
   for (const region of regions(e)) {
     const edge = region.start;
-    if (edge > 0 && roundedProfit(input, channel, edge) >= 0) found.push(edge);
+    if (edge > 0) {
+      const atEdge = realize(input, channel, edge);
+      if (atEdge != null) found.push(atEdge);
+    }
     const justAbove = region.kind === "dead" ? 0 : round2(region.start + 0.01);
     if (region.start === 0 && roundedProfit(input, channel, justAbove) >= 0) found.push(justAbove);
     const root = solveLinear(e, region);
@@ -441,9 +514,8 @@ export function breakEvenPrice(input: CalculatorInput, channel: ChannelFeeInput)
 
 export function simulateChannel(input: CalculatorInput, channel: ChannelFeeInput): ChannelSimulation {
   const price = nonneg(input.sellingPrice);
-  const { e, quote, parts, platformFee, profitPerUnit } = simulateAt(input, channel, price);
-  const quantity = nonneg(input.quantity);
-  const marginPct = quote.netPrice > 0 ? money((profitPerUnit / quote.netPrice) * 100) : null;
+  const { e, quote, parts, platformFee, hppTotal, totalProfit, profitPerUnit } = simulateAt(input, channel, price);
+  const marginPct = quote.nilaiPenjualan > 0 ? money((totalProfit / quote.nilaiPenjualan) * 100) : null;
   const target = Number.isFinite(input.targetMarginPct) ? input.targetMarginPct : DEFAULT_TARGET_MARGIN_PCT;
   const feasible = marginPct != null && marginPct >= target;
   return {
@@ -451,23 +523,29 @@ export function simulateChannel(input: CalculatorInput, channel: ChannelFeeInput
     sellingPrice: quote.selling,
     sellerDiscount: quote.sellerDiscount,
     priceAfterDiscount: quote.priceAfterDiscount,
+    quantity: e.quantity,
+    purchaseValue: quote.purchaseValue,
+    voucherApplies: quote.voucherApplies,
     voucherDiscount: quote.voucher,
     sellerVoucher: quote.sellerVoucher,
     platformVoucher: quote.platformVoucher,
     buyerPays: quote.buyerPays,
+    nilaiPenjualan: quote.nilaiPenjualan,
+    revenuePerUnit: quote.revenuePerUnit,
     netPrice: quote.netPrice,
     hpp: e.hpp,
+    hppTotal,
     adminFee: parts.adminFee,
     paymentFee: parts.paymentFee,
     serviceFee: parts.serviceFee,
     fixedFee: parts.fixedFee,
     platformFee,
+    packingFee: parts.packingFee,
     affiliateFee: parts.affiliateFee,
     marketing: parts.marketing,
     profitPerUnit,
     marginPct,
-    quantity,
-    totalProfit: money(profitPerUnit * quantity),
+    totalProfit,
     breakEvenPrice: breakEvenPrice(input, channel),
     targetMarginPct: target,
     feasible,
@@ -495,6 +573,45 @@ function monthKey(value: string | null | undefined): string {
 
 function round4(value: number): number {
   return Math.round(value * 10000) / 10000;
+}
+
+function monthUnitPrice(row: HistorySalesMonth): number | null {
+  if (row.qty > 0 && row.priceBase > 0) return row.priceBase / row.qty;
+  if (row.qty > 0 && row.gross > 0) return row.gross / row.qty;
+  return null;
+}
+
+function monthDiscountPct(row: HistorySalesMonth): number | null {
+  if (!(row.gross > 0)) return null;
+  return Math.max(0, (row.gross - row.net) / row.gross * 100);
+}
+
+/**
+ * Highest selling price, discount, and marketing, each from its own month.
+ * A tie keeps the newer month.
+ */
+export function pickHighestHistoryFields(rows: HistorySalesMonth[]): HistoryFieldPick {
+  const ordered = [...rows].filter((row) => row.month).sort((a, b) => monthKey(b.month).localeCompare(monthKey(a.month)));
+  let selling: { value: number; month: string } | null = null;
+  let discount: { value: number; month: string } | null = null;
+  let marketing: { value: number; month: string } | null = null;
+  for (const row of ordered) {
+    const price = monthUnitPrice(row);
+    if (price != null && (selling == null || price > selling.value)) selling = { value: price, month: row.month };
+    const disc = monthDiscountPct(row);
+    if (disc != null && (discount == null || disc > discount.value)) discount = { value: disc, month: row.month };
+    const priceBase = row.priceBase > 0 ? row.priceBase : row.gross > 0 ? row.gross : null;
+    const spend = marketingPercentOfSellingPrice(row.marketingSpend, priceBase);
+    if (spend != null && (marketing == null || spend > marketing.value)) marketing = { value: spend, month: row.month };
+  }
+  return {
+    sellingPrice: selling ? money(selling.value) : null,
+    sellingMonth: selling?.month ?? null,
+    discountPct: discount ? round4(discount.value) : null,
+    discountMonth: discount?.month ?? null,
+    marketingPct: marketing?.value ?? null,
+    marketingMonth: marketing?.month ?? null,
+  };
 }
 
 export function pickCoveredFeeMonths(input: {
@@ -642,15 +759,21 @@ export function parseCalculatorHistory(raw: unknown): CalculatorHistory {
     const parsed = parseFeeMonth(item);
     return parsed ? [parsed] : [];
   }) : [];
-  const picked = feeMonths.length ? pickCoveredFeeMonths({ salesMonth: from, rows: feeMonths }) : null;
-  const channels = picked?.channels ?? (Array.isArray(row.channels) ? row.channels.flatMap((item) => {
+  const salesMonths = Array.isArray(row.salesMonths) ? row.salesMonths.flatMap((item) => {
+    const parsed = parseSalesMonth(item);
+    return parsed ? [parsed] : [];
+  }) : [];
+  const picks = salesMonths.length ? pickHighestHistoryFields(salesMonths) : null;
+  const perField = row.historyRule === "highest-per-field-3m" || picks != null;
+  const priceBase = finiteOrNull(row.marketingPriceBase);
+  const spend = finiteOrNull(row.marketingSpend);
+  const fromPriceBase = picks ? picks.marketingPct : marketingPercentOfSellingPrice(spend, priceBase);
+  const feePick = feeMonths.length ? pickCoveredFeeMonths({ salesMonth: perField ? null : from, rows: feeMonths }) : null;
+  const channels = feePick?.channels ?? (Array.isArray(row.channels) ? row.channels.flatMap((item) => {
     const parsed = parseHistoryChannel(item);
     return parsed ? [parsed] : [];
   }) : []);
   const extraWarnings = Array.isArray(row.warnings) ? row.warnings.filter((item): item is string => typeof item === "string" && item.trim() !== "") : [];
-  const priceBase = finiteOrNull(row.marketingPriceBase);
-  const spend = finiteOrNull(row.marketingSpend);
-  const fromPriceBase = marketingPercentOfSellingPrice(spend, priceBase);
   return {
     sku: typeof row.sku === "string" ? row.sku : "",
     name: typeof row.name === "string" ? row.name : "",
@@ -658,18 +781,48 @@ export function parseCalculatorHistory(raw: unknown): CalculatorHistory {
     dpp: finiteOrNull(row.dpp),
     hppPeriod: typeof row.hppPeriod === "string" && row.hppPeriod ? row.hppPeriod : null,
     hppCarried: row.hppCarried === true,
-    avgSellingPrice: finiteOrNull(row.avgSellingPrice),
-    avgDiscountPct: finiteOrNull(row.avgDiscountPct),
-    avgMarketingPct: fromPriceBase ?? finiteOrNull(row.avgMarketingPct),
-    affiliatePct: picked ? picked.affiliatePct : finiteOrNull(row.affiliatePct),
+    avgSellingPrice: picks ? picks.sellingPrice : finiteOrNull(row.avgSellingPrice),
+    avgDiscountPct: picks ? picks.discountPct : finiteOrNull(row.avgDiscountPct),
+    avgMarketingPct: fromPriceBase ?? (picks ? null : finiteOrNull(row.avgMarketingPct)),
+    priceMonth: picks?.sellingMonth ?? null,
+    discountMonth: picks?.discountMonth ?? null,
+    marketingMonth: picks?.marketingMonth ?? null,
+    affiliatePct: feePick ? feePick.affiliatePct : finiteOrNull(row.affiliatePct),
     windowFrom: from,
     windowTo: to,
     windowFallback: fallback,
     qty,
     orders,
     channels,
-    warnings: [...(picked?.warnings ?? []), ...extraWarnings],
-    note: historyNote({ from, to, fallback, orders, qty, hpp: finiteOrNull(row.hpp) }),
+    warnings: [...(feePick?.warnings ?? []), ...extraWarnings],
+    note: historyNote({
+      from,
+      to,
+      fallback,
+      orders,
+      qty,
+      hpp: finiteOrNull(row.hpp),
+      highest: perField,
+      priceMonth: picks?.sellingMonth ?? null,
+      discountMonth: picks?.discountMonth ?? null,
+      marketingMonth: picks?.marketingMonth ?? null,
+    }),
+  };
+}
+
+function parseSalesMonth(item: unknown): HistorySalesMonth | null {
+  if (!item || typeof item !== "object") return null;
+  const row = item as Record<string, unknown>;
+  const month = typeof row.month === "string" ? row.month : "";
+  if (!month) return null;
+  return {
+    month,
+    qty: nonneg(finiteOr(row.qty, 0)),
+    orders: nonneg(finiteOr(row.orders, 0)),
+    net: finiteOr(row.net, 0),
+    gross: finiteOr(row.gross, 0),
+    priceBase: finiteOr(row.priceBase, 0),
+    marketingSpend: row.marketingSpend == null ? null : finiteOr(row.marketingSpend, 0),
   };
 }
 
@@ -680,7 +833,26 @@ export function historyNote(input: {
   orders: number;
   qty: number;
   hpp: number | null;
+  /** True when history is the highest value of each field inside 3 complete months. */
+  highest?: boolean;
+  priceMonth?: string | null;
+  discountMonth?: string | null;
+  marketingMonth?: string | null;
 }): string {
+  if (input.highest) {
+    const parts = [
+      input.priceMonth ? `Harga: ${formatHistoryMonthShort(input.priceMonth)}` : "",
+      input.discountMonth ? `Diskon: ${formatHistoryMonthShort(input.discountMonth)}` : "",
+      input.marketingMonth ? `Marketing: ${formatHistoryMonthShort(input.marketingMonth)}` : "",
+    ].filter(Boolean);
+    if (!input.from && !parts.length) {
+      return input.hpp == null
+        ? "Tidak ada penjualan dalam 3 bulan terakhir, dan tidak ada HPP untuk SKU ini."
+        : "Tidak ada penjualan dalam 3 bulan terakhir. HPP diisi dari master.";
+    }
+    const where = parts.length ? ` ${parts.join(". ")}.` : "";
+    return `Nilai tertinggi per isian dalam 3 bulan terakhir.${where}`;
+  }
   if (!input.from) {
     return input.hpp == null
       ? "Tidak ada penjualan atau HPP untuk SKU ini."
@@ -696,6 +868,12 @@ export function formatHistoryMonth(day: string): string {
   const [year, month] = day.split("-").map(Number);
   if (!year || !month) return day;
   return new Intl.DateTimeFormat("id-ID", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(Date.UTC(year, month - 1, 1)));
+}
+
+export function formatHistoryMonthShort(day: string): string {
+  const [year, month] = day.split("-").map(Number);
+  if (!year || !month) return day;
+  return new Intl.DateTimeFormat("id-ID", { month: "short", timeZone: "UTC" }).format(new Date(Date.UTC(year, month - 1, 1))).replace(/\.$/, "");
 }
 
 export function applyHistoryPrefill(
@@ -778,6 +956,7 @@ export function calculatorInputFromUnknown(value: unknown): CalculatorInput | nu
       sellerPct: nonneg(finiteOr(voucher.sellerPct, base.voucher.sellerPct)),
     },
     affiliatePct: nonneg(finiteOr(row.affiliatePct, 0)),
+    packingPerOrder: nonneg(finiteOr(row.packingPerOrder, 0)),
     channels: channels.length ? channels : base.channels,
     quantity: nonneg(finiteOr(row.quantity, 1)),
     targetMarginPct: finiteOr(row.targetMarginPct, DEFAULT_TARGET_MARGIN_PCT),

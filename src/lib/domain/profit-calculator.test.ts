@@ -4,9 +4,11 @@ import {
   breakEvenPrice,
   calculatorInputFromUnknown,
   defaultCalculatorInput,
+  formatDeduction,
   marketingPercentOfSellingPrice,
   parseCalculatorHistory,
   pickCoveredFeeMonths,
+  pickHighestHistoryFields,
   simulateCalculator,
   voucherShares,
   type CalculatorInput,
@@ -42,7 +44,10 @@ describe("simulateCalculator", () => {
   it("keeps the full price when nothing is deducted", () => {
     const row = one({ sellingPrice: 100_000, hpp: 40_000, quantity: 3 });
     expect(row.netPrice).toBe(100_000);
-    expect(row.buyerPays).toBe(100_000);
+    expect(row.revenuePerUnit).toBe(100_000);
+    expect(row.purchaseValue).toBe(300_000);
+    expect(row.buyerPays).toBe(300_000);
+    expect(row.nilaiPenjualan).toBe(300_000);
     expect(row.profitPerUnit).toBe(60_000);
     expect(row.marginPct).toBe(60);
     expect(row.totalProfit).toBe(180_000);
@@ -67,21 +72,24 @@ describe("simulateCalculator", () => {
     }, { adminPct: 5, paymentPct: 2, servicePct: 1, fixedPerOrder: 1_000 });
     expect(row.sellerDiscount).toBe(10_000);
     expect(row.priceAfterDiscount).toBe(90_000);
+    expect(row.voucherApplies).toBe(true);
     expect(row.voucherDiscount).toBe(18_000);
     expect(row.sellerVoucher).toBe(9_000);
     expect(row.platformVoucher).toBe(9_000);
     expect(row.buyerPays).toBe(72_000);
-    expect(row.netPrice).toBe(81_000);
-    expect(row.adminFee).toBe(4_050);
-    expect(row.paymentFee).toBe(1_620);
-    expect(row.serviceFee).toBe(810);
+    expect(row.nilaiPenjualan).toBe(72_000);
+    expect(row.netPrice).toBe(72_000);
+    expect(row.adminFee).toBe(3_600);
+    expect(row.paymentFee).toBe(1_440);
+    expect(row.serviceFee).toBe(720);
     expect(row.fixedFee).toBe(1_000);
-    expect(row.platformFee).toBe(7_480);
-    expect(row.affiliateFee).toBe(2_430);
-    expect(row.marketing).toBe(4_000);
-    expect(row.profitPerUnit).toBe(27_090);
-    expect(row.marginPct).toBe(33.44);
-    expect(row.netPrice - row.hpp - row.platformFee - row.affiliateFee - row.marketing).toBe(row.profitPerUnit);
+    expect(row.platformFee).toBe(6_760);
+    expect(row.affiliateFee).toBe(2_160);
+    expect(row.marketing).toBe(2_880);
+    expect(row.packingFee).toBe(0);
+    expect(row.profitPerUnit).toBe(29_200);
+    expect(row.marginPct).toBe(40.56);
+    expect(row.purchaseValue - row.hppTotal - row.sellerVoucher - row.platformFee - row.packingFee - row.affiliateFee - row.marketing).toBe(row.totalProfit);
   });
 
   it("ignores a voucher below the minimum spend and caps the buyer discount", () => {
@@ -90,17 +98,21 @@ describe("simulateCalculator", () => {
       discount: { mode: "percent", value: 10 },
       voucher: { discount: { mode: "percent", value: 20 }, maxDiscount: null, minSpend: 200_000, platformPct: 0, sellerPct: 100 },
     });
+    expect(below.voucherApplies).toBe(false);
     expect(below.voucherDiscount).toBe(0);
     expect(below.netPrice).toBe(90_000);
+    expect(below.buyerPays).toBe(90_000);
 
     const capped = one({
       sellingPrice: 100_000,
       discount: { mode: "percent", value: 10 },
       voucher: { discount: { mode: "percent", value: 20 }, maxDiscount: 5_000, minSpend: null, platformPct: 50, sellerPct: 50 },
     });
+    expect(capped.voucherApplies).toBe(true);
     expect(capped.voucherDiscount).toBe(5_000);
     expect(capped.sellerVoucher).toBe(2_500);
-    expect(capped.netPrice).toBe(87_500);
+    expect(capped.nilaiPenjualan).toBe(85_000);
+    expect(capped.netPrice).toBe(85_000);
   });
 
   it("caps a nominal discount at the selling price and treats a nominal marketing budget as per unit", () => {
@@ -119,13 +131,17 @@ describe("simulateCalculator", () => {
 
   it("scales seller and platform shares when they add up to more than 100%", () => {
     expect(voucherShares({ discount: { mode: "percent", value: 0 }, maxDiscount: null, minSpend: null, sellerPct: 150, platformPct: 50 })).toEqual({ seller: 0.75, platform: 0.25 });
+    expect(voucherShares({ discount: { mode: "percent", value: 0 }, maxDiscount: null, minSpend: null, sellerPct: 30, platformPct: 30 })).toEqual({ seller: 0.5, platform: 0.5 });
+    expect(voucherShares({ discount: { mode: "percent", value: 0 }, maxDiscount: null, minSpend: null, sellerPct: 0, platformPct: 0 })).toEqual({ seller: 0, platform: 0 });
     const row = one({
       sellingPrice: 10_000,
       voucher: { discount: { mode: "nominal", value: 4_000 }, maxDiscount: null, minSpend: null, sellerPct: 150, platformPct: 50 },
     });
     expect(row.sellerVoucher).toBe(3_000);
     expect(row.platformVoucher).toBe(1_000);
-    expect(row.netPrice).toBe(7_000);
+    expect(row.buyerPays).toBe(6_000);
+    expect(row.netPrice).toBe(6_000);
+    expect(row.totalProfit).toBe(7_000);
   });
 
   it("marks the target margin exactly as layak and a lower margin as tidak layak", () => {
@@ -207,9 +223,26 @@ describe("breakEvenPrice", () => {
     expect(breakEvenPrice(input(), input().channels[0])).toBe(0);
   });
 
+  it("crosses zero on the first cent after a minimum-spend cut", () => {
+    const voucher = { discount: { mode: "percent" as const, value: 100 }, maxDiscount: null, minSpend: 100, platformPct: 100, sellerPct: 0 };
+    const fees = { adminPct: 20 };
+    const row = one({ quantity: 3, packingPerOrder: 90, hpp: 0, voucher }, fees);
+    expect(row.breakEvenPrice).toBe(33.34);
+    expect(one({ sellingPrice: 33.33, quantity: 3, packingPerOrder: 90, hpp: 0, voucher }, fees).totalProfit).toBeLessThan(0);
+    expect(one({ sellingPrice: 33.34, quantity: 3, packingPerOrder: 90, hpp: 0, voucher }, fees).totalProfit).toBeGreaterThanOrEqual(0);
+  });
+
+  it("treats a zero voucher cap as inactive when finding break-even", () => {
+    const voucher = { discount: { mode: "percent" as const, value: 100 }, maxDiscount: 0, minSpend: null, platformPct: 0, sellerPct: 100 };
+    const row = one({ quantity: 2, packingPerOrder: 100, hpp: 0, voucher });
+    expect(row.voucherApplies).toBe(false);
+    expect(row.voucherDiscount).toBe(0);
+    expect(row.breakEvenPrice).toBe(50);
+  });
+
   it("charges a fixed fee once per order when quantity is more than one", () => {
     const row = one({ sellingPrice: 10_000, quantity: 10 }, { fixedPerOrder: 1_000 });
-    expect(row.fixedFee).toBe(100);
+    expect(row.fixedFee).toBe(1_000);
     expect(row.profitPerUnit).toBe(9_900);
     expect(row.totalProfit).toBe(99_000);
     expect(row.breakEvenPrice).toBe(100);
@@ -243,6 +276,27 @@ describe("history prefill", () => {
     expect(history.channels[0].adminPct).toBe(6.5);
     expect(history.note).toContain("November 2026");
     expect(history.note).toContain("4 pesanan");
+    expect(history.note).toContain("Rata-rata penjualan");
+    const highest = parseCalculatorHistory({
+      sku: "SKU-1",
+      windowFrom: "2026-09-01",
+      windowTo: "2026-11-30",
+      qty: 30,
+      orders: 6,
+      historyRule: "highest-per-field-3m",
+      salesMonths: [
+        { month: "2026-09-01", qty: 10, orders: 2, net: 95_000, gross: 100_000, priceBase: 100_000, marketingSpend: 4_000 },
+        { month: "2026-10-01", qty: 10, orders: 2, net: 140_000, gross: 150_000, priceBase: 150_000, marketingSpend: 1_500 },
+        { month: "2026-11-01", qty: 10, orders: 2, net: 110_400, gross: 120_000, priceBase: 120_000, marketingSpend: 2_400 },
+      ],
+    });
+    expect(highest.avgSellingPrice).toBe(15_000);
+    expect(highest.priceMonth).toBe("2026-10-01");
+    expect(highest.avgDiscountPct).toBe(8);
+    expect(highest.discountMonth).toBe("2026-11-01");
+    expect(highest.avgMarketingPct).toBe(4);
+    expect(highest.marketingMonth).toBe("2026-09-01");
+    expect(highest.note).toBe("Nilai tertinggi per isian dalam 3 bulan terakhir. Harga: Okt. Diskon: Nov. Marketing: Sep.");
   });
 
   it("fills price inputs from history and leaves the voucher and target alone", () => {
@@ -351,7 +405,7 @@ describe("history prefill", () => {
     expect(history.avgMarketingPct).toBe(10);
   });
 
-  it("applies a marketing percent to harga jual, not to net revenue", () => {
+  it("keeps the history percent as spend divided by harga jual, then applies it to nilai penjualan", () => {
     expect(marketingPercentOfSellingPrice(1_000, 10_000)).toBe(10);
     expect(marketingPercentOfSellingPrice(1_000, 8_000)).toBe(12.5);
     expect(marketingPercentOfSellingPrice(1_000, 0)).toBeNull();
@@ -361,7 +415,119 @@ describe("history prefill", () => {
       discount: { mode: "percent", value: 20 },
       marketing: { mode: "percent", value: pct ?? 0 },
     });
-    expect(row.netPrice).toBe(8_000);
-    expect(row.marketing).toBe(1_000);
+    expect(row.nilaiPenjualan).toBe(8_000);
+    expect(row.marketing).toBe(800);
+  });
+});
+
+describe("pickHighestHistoryFields", () => {
+  it("takes each field from the month where that field is highest, and keeps the newer month on a tie", () => {
+    const picked = pickHighestHistoryFields([
+      { month: "2026-09-01", qty: 4, orders: 2, net: 80_000, gross: 100_000, priceBase: 100_000, marketingSpend: 1_000 },
+      { month: "2026-10-01", qty: 4, orders: 2, net: 90_000, gross: 100_000, priceBase: 160_000, marketingSpend: null },
+      { month: "2026-11-01", qty: 2, orders: 1, net: 50_000, gross: 60_000, priceBase: 60_000, marketingSpend: 3_000 },
+    ]);
+    expect(picked.sellingPrice).toBe(40_000);
+    expect(picked.sellingMonth).toBe("2026-10-01");
+    expect(picked.discountPct).toBe(20);
+    expect(picked.discountMonth).toBe("2026-09-01");
+    expect(picked.marketingPct).toBe(5);
+    expect(picked.marketingMonth).toBe("2026-11-01");
+
+    const tie = pickHighestHistoryFields([
+      { month: "2026-10-01", qty: 1, orders: 1, net: 100, gross: 100, priceBase: 100, marketingSpend: 10 },
+      { month: "2026-11-01", qty: 1, orders: 1, net: 100, gross: 100, priceBase: 100, marketingSpend: 10 },
+    ]);
+    expect(tie.sellingMonth).toBe("2026-11-01");
+    expect(tie.discountMonth).toBe("2026-11-01");
+    expect(tie.marketingMonth).toBe("2026-11-01");
+  });
+});
+
+describe("order-level voucher, packing, and deductions", () => {
+  it("applies a co-funded voucher only when the order after the seller discount meets the minimum", () => {
+    const voucher = {
+      discount: { mode: "percent" as const, value: 10 },
+      maxDiscount: null,
+      minSpend: 150_000,
+      platformPct: 40,
+      sellerPct: 60,
+    };
+    const blocked = one({ sellingPrice: 100_000, quantity: 1, hpp: 20_000, voucher });
+    expect(blocked.purchaseValue).toBe(100_000);
+    expect(blocked.voucherApplies).toBe(false);
+    expect(blocked.voucherDiscount).toBe(0);
+    expect(blocked.sellerVoucher).toBe(0);
+    expect(blocked.buyerPays).toBe(100_000);
+    expect(blocked.totalProfit).toBe(80_000);
+
+    const open = one({ sellingPrice: 100_000, quantity: 2, hpp: 20_000, voucher });
+    expect(open.purchaseValue).toBe(200_000);
+    expect(open.voucherApplies).toBe(true);
+    expect(open.voucherDiscount).toBe(20_000);
+    expect(open.sellerVoucher).toBe(12_000);
+    expect(open.platformVoucher).toBe(8_000);
+    expect(open.buyerPays).toBe(180_000);
+    expect(open.nilaiPenjualan).toBe(180_000);
+    expect(open.totalProfit).toBe(148_000);
+    expect(open.profitPerUnit).toBe(74_000);
+    expect(open.revenuePerUnit).toBe(90_000);
+    expect(open.marginPct).toBe(82.22);
+  });
+
+  it("caps the voucher once per order and bases percent fees on nilai penjualan", () => {
+    const row = one({
+      sellingPrice: 100_000,
+      quantity: 2,
+      hpp: 40_000,
+      discount: { mode: "percent", value: 0 },
+      marketing: { mode: "percent", value: 5 },
+      affiliatePct: 2,
+      voucher: { discount: { mode: "percent", value: 20 }, maxDiscount: 5_000, minSpend: null, platformPct: 0, sellerPct: 100 },
+    }, { adminPct: 10, fixedPerOrder: 1_000 });
+    expect(row.purchaseValue).toBe(200_000);
+    expect(row.voucherDiscount).toBe(5_000);
+    expect(row.nilaiPenjualan).toBe(195_000);
+    expect(row.adminFee).toBe(19_500);
+    expect(row.affiliateFee).toBe(3_900);
+    expect(row.marketing).toBe(9_750);
+    expect(row.fixedFee).toBe(1_000);
+    expect(row.sellerVoucher).toBe(5_000);
+    expect(row.totalProfit).toBe(200_000 - 80_000 - 5_000 - 19_500 - 1_000 - 3_900 - 9_750);
+  });
+
+  it("subtracts packing once per order and leaves an older scenario without the field at zero", () => {
+    const row = one({ sellingPrice: 20_000, quantity: 4, packingPerOrder: 8_000 });
+    expect(row.packingFee).toBe(8_000);
+    expect(row.totalProfit).toBe(72_000);
+    expect(row.profitPerUnit).toBe(18_000);
+    expect(one({ sellingPrice: 20_000, quantity: 4, packingPerOrder: 8_000 }).breakEvenPrice).toBe(2_000);
+
+    const legacy = calculatorInputFromUnknown({ sellingPrice: 20_000, quantity: 4, hpp: 5_000 });
+    expect(legacy?.packingPerOrder).toBe(0);
+    const restored = simulateCalculator(legacy ?? defaultCalculatorInput())[0];
+    expect(restored.packingFee).toBe(0);
+    expect(restored.totalProfit).toBe(60_000);
+
+    const kept = applyHistoryPrefill(
+      { ...defaultCalculatorInput(), packingPerOrder: 4_500, sellingPrice: 10_000 },
+      parseCalculatorHistory({ hpp: 1, avgSellingPrice: 2, channels: [] }),
+      "all",
+    );
+    expect(kept.packingPerOrder).toBe(4_500);
+    expect(formatDeduction(5_000)).toBe("- Rp 5.000");
+    expect(formatDeduction(0)).toBe("- Rp 0");
+  });
+
+  it("scales a voucher split below 100% before charging the seller", () => {
+    const row = one({
+      sellingPrice: 100_000,
+      quantity: 1,
+      voucher: { discount: { mode: "nominal", value: 10_000 }, maxDiscount: null, minSpend: null, platformPct: 30, sellerPct: 30 },
+    });
+    expect(row.voucherDiscount).toBe(10_000);
+    expect(row.sellerVoucher).toBe(5_000);
+    expect(row.platformVoucher).toBe(5_000);
+    expect(row.totalProfit).toBe(95_000);
   });
 });
