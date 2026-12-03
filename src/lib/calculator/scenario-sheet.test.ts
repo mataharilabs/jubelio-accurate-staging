@@ -50,6 +50,22 @@ describe("scenarioWorkbook", () => {
     expect(notes).toContain("Bagian voucher penjual");
   });
 
+  it("uses each duplicate channel's own rates", () => {
+    const payload = {
+      ...defaultCalculatorInput(),
+      sellingPrice: 100_000,
+      quantity: 1,
+      channels: [
+        { channel: "Shopee", adminPct: 10, paymentPct: 0, servicePct: 0, fixedPerOrder: 0 },
+        { channel: "Shopee", adminPct: 25, paymentPct: 0, servicePct: 0, fixedPerOrder: 0 },
+      ],
+    };
+    const book = scenarioWorkbook([{ name: "Kembar", sku: "A", payload }]);
+    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(book.Sheets.Skenario);
+    expect(rows.map((row) => row["Admin %"])).toEqual([10, 25]);
+    expect(rows.map((row) => row["Biaya admin"])).toEqual([-10_000, -25_000]);
+  });
+
   it("rejects an export whose payloads are all invalid", () => {
     expect(scenarioSheetRows([{ name: "Rusak", payload: null }, { name: "Juga", payload: "bukan-objek" }])).toEqual([]);
     expect(() => scenarioWorkbook([{ name: "Rusak", payload: null }])).toThrow(/Data skenario tidak valid/);

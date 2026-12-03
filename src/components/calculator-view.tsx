@@ -192,6 +192,7 @@ export function CalculatorView() {
   const [scenarios, setScenarios] = useState<ScenarioRow[]>([]);
   const [scenarioTotal, setScenarioTotal] = useState(0);
   const [scenarioPage, setScenarioPage] = useState(0);
+  const [listVersion, setListVersion] = useState(0);
   const [scenarioLoading, setScenarioLoading] = useState(true);
   const [scenarioError, setScenarioError] = useState("");
   const [picked, setPicked] = useState<Record<string, ScenarioRow>>({});
@@ -253,7 +254,7 @@ export function CalculatorView() {
   const scenarioQuerySeen = useRef("");
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      const next = scenarioQuery.trim();
+      const next = scenarioQuery.trim().slice(0, 80);
       setScenarioQueryDebounced(next);
       if (scenarioQuerySeen.current !== next) {
         scenarioQuerySeen.current = next;
@@ -266,7 +267,7 @@ export function CalculatorView() {
   useEffect(() => {
     if (!hydrated) return;
     void loadScenarios(scenarioPage, pageSize, scenarioQueryDebounced);
-  }, [hydrated, scenarioPage, pageSize, scenarioQueryDebounced]);
+  }, [hydrated, scenarioPage, pageSize, scenarioQueryDebounced, listVersion]);
 
   useEffect(() => {
     const term = query.trim();
@@ -363,7 +364,7 @@ export function CalculatorView() {
       });
       setScenarioName("");
       setScenarioPage(0);
-      await loadScenarios(0, pageSize, scenarioQueryDebounced);
+      setListVersion((version) => version + 1);
       reportedOk("Skenario disimpan.");
     } catch (error) {
       reported(error, "Gagal menyimpan skenario.");
@@ -381,34 +382,42 @@ export function CalculatorView() {
     });
     const nextPage = scenarios.length === 1 && scenarioPage > 0 ? scenarioPage - 1 : scenarioPage;
     setScenarioPage(nextPage);
-    await loadScenarios(nextPage, pageSize, scenarioQueryDebounced);
+    setListVersion((version) => version + 1);
     reportedOk("Skenario dihapus.");
   }
 
   async function exportScenarios() {
     const rows = Object.values(picked);
     if (!rows.length) return;
-    const response = await fetch("/api/calculator/scenarios/export", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        rows: rows.map((row) => ({ name: row.name, sku: row.sku, payload: row.payload })),
-      }),
-    });
-    if (!response.ok) {
-      const payload = await response.json().catch(() => ({ error: "Gagal mengekspor." }));
-      throw new Error(payload.error || "Gagal mengekspor.");
+    if (rows.length > 200) {
+      reported(new Error("Maksimal 200 skenario per export. Kurangi centang lalu coba lagi."));
+      return;
     }
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "skenario-kalkulator.xlsx";
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1500);
-    reportedOk("Excel skenario diunduh.");
+    try {
+      const response = await fetch("/api/calculator/scenarios/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          rows: rows.map((row) => ({ name: row.name, sku: row.sku, payload: row.payload })),
+        }),
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({ error: "Gagal mengekspor." }));
+        throw new Error(payload.error || "Gagal mengekspor.");
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "skenario-kalkulator.xlsx";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      reportedOk("Excel skenario diunduh.");
+    } catch (error) {
+      reported(error, "Gagal mengekspor skenario.");
+    }
   }
 
   if (allowed === null) return <div className="note"><Spinner /> Memuat…</div>;
@@ -433,7 +442,7 @@ export function CalculatorView() {
         <div className="filters mt">
           <div className="f" style={{ minWidth: 220, flex: 1 }}>
             <label htmlFor="calc-scenario-q">Cari nama skenario</label>
-            <input id="calc-scenario-q" value={scenarioQuery} placeholder="Filter nama, tidak peduli huruf besar" onChange={(event) => setScenarioQuery(event.target.value)} />
+            <input id="calc-scenario-q" maxLength={80} value={scenarioQuery} placeholder="Filter nama, tidak peduli huruf besar" onChange={(event) => setScenarioQuery(event.target.value)} />
           </div>
           <ActionButton className="btn" disabled={!pickedCount} onClick={exportScenarios}>Export Excel</ActionButton>
           {pickedCount ? <span className="small mut">{pickedCount} dipilih</span> : null}

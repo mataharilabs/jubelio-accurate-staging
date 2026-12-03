@@ -52,7 +52,11 @@ declare
   v_net numeric := 0;
   v_gross numeric := 0;
   v_price_base numeric := 0;
-  v_spend numeric;
+  v_mkt_spend numeric := null;
+  v_mkt_base numeric := null;
+  v_mkt_best numeric := null;
+  v_mkt_item jsonb;
+  v_item_base numeric;
   v_fee_months jsonb := '[]'::jsonb;
   v_sales_months jsonb := '[]'::jsonb;
   result jsonb;
@@ -433,8 +437,28 @@ begin
   end if;
   v_name := coalesce(v_name, '');
 
-  -- avgSellingPrice, avgDiscountPct, and marketingSpend below are window totals.
-  -- The app picks each field's highest month from salesMonths.
+  -- Top-level price and discount stay window blends. Marketing uses the same
+  -- highest month the app picks from salesMonths. No extra table scan.
+  for v_mkt_item in
+    select value from jsonb_array_elements(coalesce(v_sales_months, '[]'::jsonb))
+  loop
+    if v_mkt_item->'marketingSpend' is null or jsonb_typeof(v_mkt_item->'marketingSpend') = 'null' then
+      continue;
+    end if;
+    if coalesce((v_mkt_item->>'priceBase')::numeric, 0) > 0 then
+      v_item_base := (v_mkt_item->>'priceBase')::numeric;
+    elsif coalesce((v_mkt_item->>'gross')::numeric, 0) > 0 then
+      v_item_base := (v_mkt_item->>'gross')::numeric;
+    else
+      continue;
+    end if;
+    if v_mkt_best is null or (v_mkt_item->>'marketingSpend')::numeric / v_item_base >= v_mkt_best then
+      v_mkt_best := (v_mkt_item->>'marketingSpend')::numeric / v_item_base;
+      v_mkt_spend := (v_mkt_item->>'marketingSpend')::numeric;
+      v_mkt_base := v_item_base;
+    end if;
+  end loop;
+
   result := jsonb_build_object(
     'sku', v_sku,
     'name', v_name,
@@ -451,12 +475,8 @@ begin
       when v_gross > 0 then to_jsonb(round(greatest((v_gross - v_net) / v_gross * 100, 0), 4))
       else null
     end,
-    'marketingSpend', case when v_spend is null then null else to_jsonb(round(v_spend, 2)) end,
-    'marketingPriceBase', case
-      when v_price_base > 0 then to_jsonb(round(v_price_base, 2))
-      when v_gross > 0 then to_jsonb(round(v_gross, 2))
-      else null
-    end,
+    'marketingSpend', case when v_mkt_spend is null then null else to_jsonb(round(v_mkt_spend, 2)) end,
+    'marketingPriceBase', case when v_mkt_best is null then null else to_jsonb(round(v_mkt_base, 2)) end,
     'windowFrom', case when v_open then to_jsonb(to_char(v_from, 'YYYY-MM-DD')) else null end,
     'windowTo', case when v_open then to_jsonb(to_char(v_to, 'YYYY-MM-DD')) else null end,
     'windowFallback', v_fallback,
@@ -514,7 +534,7 @@ begin
       from public.calculator_scenarios
       where deleted_at is null
         and (v_q = '' or name ilike v_like escape '\')
-      order by updated_at desc
+      order by updated_at desc, id desc
       limit v_limit offset v_offset
     ) x;
     return jsonb_build_object('rows', coalesce(v_rows, '[]'::jsonb), 'total', v_total);

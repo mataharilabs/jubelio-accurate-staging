@@ -223,6 +223,23 @@ describe("breakEvenPrice", () => {
     expect(breakEvenPrice(input(), input().channels[0])).toBe(0);
   });
 
+  it("crosses zero on the first cent after a minimum-spend cut", () => {
+    const voucher = { discount: { mode: "percent" as const, value: 100 }, maxDiscount: null, minSpend: 100, platformPct: 100, sellerPct: 0 };
+    const fees = { adminPct: 20 };
+    const row = one({ quantity: 3, packingPerOrder: 90, hpp: 0, voucher }, fees);
+    expect(row.breakEvenPrice).toBe(33.34);
+    expect(one({ sellingPrice: 33.33, quantity: 3, packingPerOrder: 90, hpp: 0, voucher }, fees).totalProfit).toBeLessThan(0);
+    expect(one({ sellingPrice: 33.34, quantity: 3, packingPerOrder: 90, hpp: 0, voucher }, fees).totalProfit).toBeGreaterThanOrEqual(0);
+  });
+
+  it("treats a zero voucher cap as inactive when finding break-even", () => {
+    const voucher = { discount: { mode: "percent" as const, value: 100 }, maxDiscount: 0, minSpend: null, platformPct: 0, sellerPct: 100 };
+    const row = one({ quantity: 2, packingPerOrder: 100, hpp: 0, voucher });
+    expect(row.voucherApplies).toBe(false);
+    expect(row.voucherDiscount).toBe(0);
+    expect(row.breakEvenPrice).toBe(50);
+  });
+
   it("charges a fixed fee once per order when quantity is more than one", () => {
     const row = one({ sellingPrice: 10_000, quantity: 10 }, { fixedPerOrder: 1_000 });
     expect(row.fixedFee).toBe(1_000);

@@ -439,6 +439,7 @@ function regionKind(e: Econ, start: number, end: number | null): Region["kind"] 
   const gross = grossOf(e, Math.max(probe, 0));
   if (gross <= 1e-9) return "dead";
   if (e.minSpend > 0 && gross + 1e-9 < e.minSpend) return "off";
+  if (e.maxDiscount === 0) return "off";
   const configured = e.voucherMode === "nominal" ? e.voucherNominal > 0 : e.voucherPct > 0;
   if (!configured) return "off";
   const flatGross = voucherFlatGross(e);
@@ -494,7 +495,10 @@ export function breakEvenPrice(input: CalculatorInput, channel: ChannelFeeInput)
   const found: number[] = [];
   for (const region of regions(e)) {
     const edge = region.start;
-    if (edge > 0 && roundedProfit(input, channel, edge) >= 0) found.push(edge);
+    if (edge > 0) {
+      const atEdge = realize(input, channel, edge);
+      if (atEdge != null) found.push(atEdge);
+    }
     const justAbove = region.kind === "dead" ? 0 : round2(region.start + 0.01);
     if (region.start === 0 && roundedProfit(input, channel, justAbove) >= 0) found.push(justAbove);
     const root = solveLinear(e, region);

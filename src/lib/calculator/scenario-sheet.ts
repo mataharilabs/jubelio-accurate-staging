@@ -19,8 +19,7 @@ function deduct(value: number): number {
   return value ? -value : 0;
 }
 
-function line(name: string, sku: string | null, input: CalculatorInput, row: ChannelSimulation | null): Record<string, string | number> {
-  const channel = input.channels.find((item) => item.channel === row?.channel);
+function line(name: string, sku: string | null, input: CalculatorInput, row: ChannelSimulation | null, channel: CalculatorInput["channels"][number] | undefined): Record<string, string | number> {
   return {
     "Nama skenario": name,
     SKU: sku || "Produk baru",
@@ -71,8 +70,9 @@ export function scenarioSheetRows(sources: ScenarioExportSource[]): Record<strin
     const name = source.name.trim() || "Tanpa nama";
     const sku = source.sku?.trim() ? source.sku.trim() : null;
     const channels = simulateCalculator(input);
-    if (!channels.length) return [line(name, sku, input, null)];
-    return channels.map((channel) => line(name, sku, input, channel));
+    const fees = input.channels.filter((channel) => channel.channel.trim());
+    if (!channels.length) return [line(name, sku, input, null, undefined)];
+    return channels.map((channel, index) => line(name, sku, input, channel, fees[index]));
   });
 }
 

@@ -8,7 +8,10 @@ export async function POST(request: Request) {
   try {
     await requirePermission("dashboard.view");
     const body = await request.json() as { rows?: ScenarioExportSource[] };
-    const rows = Array.isArray(body.rows) ? body.rows.slice(0, 200) : [];
+    if (Array.isArray(body.rows) && body.rows.length > 200) {
+      throw new AppError("Maksimal 200 skenario per export.");
+    }
+    const rows = Array.isArray(body.rows) ? body.rows : [];
     const sources = rows.flatMap((row) => {
       if (!row || typeof row !== "object" || typeof row.name !== "string") return [];
       return [{ name: row.name, sku: typeof row.sku === "string" ? row.sku : null, payload: row.payload }];
