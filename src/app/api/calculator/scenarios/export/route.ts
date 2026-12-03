@@ -1,0 +1,27 @@
+import { NextResponse } from "next/server";
+import { scenarioWorkbookBuffer, type ScenarioExportSource } from "@/lib/calculator/scenario-sheet";
+import { contentDisposition } from "@/lib/export/files";
+import { AppError } from "@/lib/errors";
+import { fail, requirePermission } from "@/lib/http";
+
+export async function POST(request: Request) {
+  try {
+    await requirePermission("dashboard.view");
+    const body = await request.json() as { rows?: ScenarioExportSource[] };
+    const rows = Array.isArray(body.rows) ? body.rows.slice(0, 200) : [];
+    const sources = rows.flatMap((row) => {
+      if (!row || typeof row !== "object" || typeof row.name !== "string") return [];
+      return [{ name: row.name, sku: typeof row.sku === "string" ? row.sku : null, payload: row.payload }];
+    });
+    if (!sources.length) throw new AppError("Pilih minimal satu skenario.");
+    const buffer = scenarioWorkbookBuffer(sources);
+    return new NextResponse(new Uint8Array(buffer), {
+      headers: {
+        "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "Content-Disposition": contentDisposition("skenario-kalkulator.xlsx"),
+      },
+    });
+  } catch (error) {
+    return fail(error);
+  }
+}

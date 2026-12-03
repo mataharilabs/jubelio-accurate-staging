@@ -1,0 +1,60 @@
+import { describe, expect, it } from "vitest";
+import * as XLSX from "xlsx";
+import { scenarioWorkbook } from "@/lib/calculator/scenario-sheet";
+import { defaultCalculatorInput } from "@/lib/domain/profit-calculator";
+
+describe("scenarioWorkbook", () => {
+  it("recalculates buyer pay, deductions, and packing with the shared formula", () => {
+    const payload = {
+      ...defaultCalculatorInput(),
+      sellingPrice: 100_000,
+      hpp: 40_000,
+      quantity: 2,
+      packingPerOrder: 5_000,
+      discount: { mode: "percent", value: 10 },
+      channels: [{ channel: "Shopee", adminPct: 5, paymentPct: 0, servicePct: 0, fixedPerOrder: 1_000 }],
+      voucher: {
+        discount: { mode: "percent", value: 10 },
+        maxDiscount: null,
+        minSpend: 150_000,
+        platformPct: 50,
+        sellerPct: 50,
+      },
+    };
+    const blocked = scenarioWorkbook([{ name: "Di bawah minimum", sku: "SKU-1", payload: { ...payload, quantity: 1 } }]);
+    const open = scenarioWorkbook([{ name: "Voucher aktif", sku: null, payload }]);
+    const below = XLSX.utils.sheet_to_json<Record<string, unknown>>(blocked.Sheets.Skenario)[0];
+    const row = XLSX.utils.sheet_to_json<Record<string, unknown>>(open.Sheets.Skenario)[0];
+
+    expect(below.Voucher).toBe("Voucher tidak berlaku");
+    expect(below["Yang dibayar pembeli"]).toBe(90_000);
+    expect(below["Diskon voucher"]).toBe(0);
+    expect(below["Biaya packing pesanan"]).toBe(-5_000);
+
+    expect(row.SKU).toBe("Produk baru");
+    expect(row["Biaya packing"]).toBe(5_000);
+    expect(row["Jumlah unit"]).toBe(2);
+    expect(row.Voucher).toBe("Voucher berlaku");
+    expect(row["Nilai penjualan"]).toBe(162_000);
+    expect(row["Yang dibayar pembeli"]).toBe(162_000);
+    expect(row["Diskon voucher"]).toBe(-18_000);
+    expect(row["Bagian voucher penjual"]).toBe(-9_000);
+    expect(row["Biaya admin"]).toBe(-8_100);
+    expect(row["Biaya tetap"]).toBe(-1_000);
+    expect(row["Biaya platform"]).toBe(-9_100);
+    expect(row.Profit).toBe(180_000 - 80_000 - 9_000 - 9_100 - 5_000);
+    expect(row["Laba per unit"]).toBe(38_450);
+    expect(row["% dari revenue"]).toBe(47.47);
+    expect(open.Sheets.Keterangan).toBeTruthy();
+  });
+
+  it("treats a saved scenario without packing as zero", () => {
+    const legacy = { ...defaultCalculatorInput(), sellingPrice: 10_000, quantity: 1, channels: [{ channel: "Lazada", adminPct: 0, paymentPct: 0, servicePct: 0, fixedPerOrder: 0 }] };
+    delete (legacy as { packingPerOrder?: number }).packingPerOrder;
+    const book = scenarioWorkbook([{ name: "Lama", sku: "A", payload: legacy }]);
+    const row = XLSX.utils.sheet_to_json<Record<string, unknown>>(book.Sheets.Skenario)[0];
+    expect(row["Biaya packing"]).toBe(0);
+    expect(row["Biaya packing pesanan"]).toBe(0);
+    expect(row.Profit).toBe(10_000);
+  });
+});

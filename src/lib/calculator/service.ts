@@ -61,9 +61,10 @@ export async function calculatorHistory(sku: string): Promise<CalculatorHistory>
   return parseCalculatorHistory(data);
 }
 
-export async function listCalculatorScenarios(offset: number, limit: number, access?: { actor: string; allowAny: boolean }): Promise<{ rows: SavedScenario[]; total: number }> {
+export async function listCalculatorScenarios(offset: number, limit: number, access?: { actor: string; allowAny: boolean }, query = ""): Promise<{ rows: SavedScenario[]; total: number }> {
+  const q = query.trim().slice(0, 80);
   const { data, error } = await client().rpc("calculator_scenarios", {
-    p: { action: "list", offset: Math.max(0, offset), limit },
+    p: { action: "list", offset: Math.max(0, offset), limit, q },
   });
   if (error) explain(error, "membaca skenario");
   const body = data && typeof data === "object" ? data as { rows?: unknown; total?: unknown } : {};

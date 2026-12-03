@@ -19,7 +19,8 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const pageSize = clampPageSize(url.searchParams.get("pageSize"), 25);
     const page = Math.max(0, Number(url.searchParams.get("page")) || 0);
-    const result = await listCalculatorScenarios(page * pageSize, pageSize, access);
+    const q = (url.searchParams.get("q") ?? "").trim().slice(0, 80);
+    const result = await listCalculatorScenarios(page * pageSize, pageSize, access, q);
     return NextResponse.json({ ...result, page, pageSize });
   } catch (error) {
     return fail(error);
