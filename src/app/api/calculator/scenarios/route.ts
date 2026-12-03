@@ -30,12 +30,14 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const session = await requirePermission("dashboard.view");
-    const body = await request.json() as { name?: string; sku?: string; input?: unknown };
+    const body = await request.json() as { name?: string; sku?: string; input?: unknown; mode?: string; id?: string };
     const id = await saveCalculatorScenario({
       name: body.name ?? "",
       sku: body.sku ?? "",
       payload: body.input,
       actor: session.email,
+      mode: body.mode === "update" ? "update" : "create",
+      id: body.id ?? null,
     });
     await recordAudit({
       actorEmail: session.email,

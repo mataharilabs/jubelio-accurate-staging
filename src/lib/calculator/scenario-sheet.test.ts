@@ -36,6 +36,7 @@ describe("scenarioWorkbook", () => {
     expect(row["Jumlah unit"]).toBe(2);
     expect(row.Voucher).toBe("Voucher berlaku");
     expect(row["Nilai penjualan"]).toBe(162_000);
+    expect(row.Revenue).toBe(162_000);
     expect(row["Yang dibayar pembeli"]).toBe(162_000);
     expect(row["Diskon voucher"]).toBe(-18_000);
     expect(row["Bagian voucher penjual"]).toBe(-9_000);
@@ -44,7 +45,8 @@ describe("scenarioWorkbook", () => {
     expect(row["Biaya platform"]).toBe(-9_100);
     expect(row.Profit).toBe(180_000 - 80_000 - 9_000 - 9_100 - 5_000);
     expect(row["Laba per unit"]).toBe(38_450);
-    expect(row["% dari revenue"]).toBe(47.47);
+    expect(row["% profit dari revenue"]).toBe(47.47);
+    expect(row["% dari revenue"]).toBeUndefined();
     const notes = XLSX.utils.sheet_to_json<string[]>(open.Sheets.Keterangan, { header: 1 }).flat().join(" ");
     expect(notes).toContain("Diskon voucher adalah diskon penuh");
     expect(notes).toContain("Bagian voucher penjual");
