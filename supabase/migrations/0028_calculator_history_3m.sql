@@ -6,8 +6,9 @@
 -- Apply by hand in the SQL Editor after 0027. Do not call /api/seed.
 --
 -- History reads only the previous 3 complete months (Jakarta), never the
--- whole order history. The prefill month is the one with the highest average
--- unit price. Fee amounts are still allocated for only the newest covered
+-- whole order history. Selling price, discount, and marketing are each the
+-- highest monthly value in that window, so they may come from different
+-- months. Fee amounts are still allocated for only the newest covered
 -- month of each channel, so the function stays inside the 8 second timeout.
 --
 --   select proname from pg_proc where proname in ('calculator_history', 'calculator_scenarios');
@@ -16,8 +17,10 @@
 -- Coverage for the previous 3 complete months counts this SKU's orders against fee rows
 -- by order id. Fee amounts are allocated only for the newest covered month
 -- of each channel, so a heavy SKU does not spread fees across every month.
--- Selling price, discount, and marketing use the month in that window with the
--- highest average unit price. There is no scan of older history.
+-- Selling price, seller discount, and marketing are chosen independently:
+-- the highest monthly average in the 3-month window. Marketing spend for
+-- those months is one store scan, grouped by month, not three scans.
+-- There is no scan of older history.
 -- Marketing percent is allocated ad spend divided by harga jual (unit_price x qty).
 -- Fee percents use dashboard rules: reduces_profit, and GMV Max ad/voucher rows
 -- stay out. Any fee row, including a zero-fee marker, counts as settlement.
@@ -51,6 +54,7 @@ declare
   v_price_base numeric := 0;
   v_spend numeric;
   v_fee_months jsonb := '[]'::jsonb;
+  v_sales_months jsonb := '[]'::jsonb;
   result jsonb;
 begin
   perform set_config('work_mem', '16MB', true);
@@ -63,7 +67,7 @@ begin
       'orders', 0,
       'qty', 0,
       'windowFallback', false,
-      'historyRule', 'highest-3m'
+      'historyRule', 'highest-per-field-3m'
     );
   end if;
 
@@ -114,32 +118,16 @@ begin
     and coalesce(v.status, '') not in ('RETURNED', 'CANCELED', 'CANCELLED', 'CANCEL')
   group by v.no_pesanan, date_trunc('month', v.order_day)::date, public.calculator_channel_key(v.channel), v.store_name;
 
-  select s.month
-    into v_from
-  from (
-    select month,
-      case
-        when sum(qty) > 0 and sum(price_base) > 0 then sum(price_base) / sum(qty)
-        when sum(qty) > 0 and sum(gross) > 0 then sum(gross) / sum(qty)
-        else null
-      end as unit_price
-    from pg_temp.calc_hist_orders
-    group by month
-  ) s
-  where s.unit_price is not null
-  order by s.unit_price desc, s.month desc
-  limit 1;
-
-  if v_from is null then
+  if not exists (select 1 from pg_temp.calc_hist_orders) then
     v_open := false;
+    v_from := null;
     v_to := null;
     v_fallback := false;
   else
-    v_to := (v_from + interval '1 month' - interval '1 day')::date;
-    v_fallback := v_from <> (v_month - interval '1 month')::date;
-  end if;
-
-  if v_open then
+    v_open := true;
+    v_from := v_fee_from;
+    v_to := v_fee_to;
+    v_fallback := false;
     select
       coalesce(sum(qty), 0),
       coalesce(sum(revenue), 0),
@@ -147,8 +135,7 @@ begin
       coalesce(sum(price_base), 0),
       count(*)
     into v_qty, v_net, v_gross, v_price_base, v_orders
-    from pg_temp.calc_hist_orders
-    where month = v_from;
+    from pg_temp.calc_hist_orders;
   end if;
 
   drop table if exists pg_temp.calc_hist_pick;
@@ -289,98 +276,146 @@ begin
   ) c
   left join pg_temp.calc_hist_fees f on f.channel = c.channel and f.month = c.month;
 
-  select case
-    when not v_open then null
-    when not exists (
-      select 1 from public.marketing_spend m
-      where m.deleted_at is null
-        and m.period_end >= v_from
-        and m.period_start <= v_to
-        and lower(btrim(m.store_name)) in (
-          select distinct lower(btrim(store_name))
-          from pg_temp.calc_hist_orders
-          where month = v_from and btrim(coalesce(store_name, '')) <> ''
-        )
-    ) then null
-    else (
-      with stores as (
-        select distinct lower(btrim(store_name)) as store_key
+  drop table if exists pg_temp.calc_hist_mkt;
+  create temp table pg_temp.calc_hist_mkt (
+    month date primary key,
+    spend numeric
+  ) on commit drop;
+
+  if v_open and exists (
+    select 1 from public.marketing_spend m
+    where m.deleted_at is null
+      and m.period_end >= v_fee_from
+      and m.period_start <= v_fee_to
+      and lower(btrim(m.store_name)) in (
+        select distinct lower(btrim(store_name))
         from pg_temp.calc_hist_orders
-        where month = v_from and btrim(coalesce(store_name, '')) <> ''
-      ),
-      sku_store as (
-        select lower(btrim(store_name)) as store_key, channel, sum(revenue) as sku_revenue
-        from pg_temp.calc_hist_orders
-        where month = v_from and channel <> ''
-        group by 1, 2
-      ),
-      store_rev as (
-        select lower(btrim(v.store_name)) as store_key,
-          public.calculator_channel_key(v.channel) as channel,
-          sum(coalesce(l.revenue_per_unit, 0) * l.qty) as revenue
-        from public.order_versions v
-        join public.order_lines l on l.version_id = v.id
-        where v.is_current
-          and v.order_day >= v_from
-          and v.order_day <= v_to
-          and v.source not in ('cancel', 'manual_delete')
-          and coalesce(v.data_status, 'active') = 'active'
-          and coalesce(v.status, '') not in ('RETURNED', 'CANCELED', 'CANCELLED', 'CANCEL')
-          and lower(btrim(v.store_name)) in (select store_key from stores)
-        group by 1, 2
-      ),
-      spend as (
-        select lower(btrim(m.store_name)) as store_key,
-          lower(btrim(m.platform)) as platform,
-          sum(
-            m.spend * (
-              greatest(0, (least(m.period_end, v_to) - greatest(m.period_start, v_from) + 1))::numeric
-              / greatest(1, (m.period_end - m.period_start + 1))::numeric
-            )
-          ) as spend
-        from public.marketing_spend m
-        where m.deleted_at is null
-          and m.period_end >= v_from
-          and m.period_start <= v_to
-          and lower(btrim(m.store_name)) in (select store_key from stores)
-        group by 1, 2
-      ),
-      allocated_mkt as (
-        select s.store_key, 'Shopee'::text as channel, s.spend
-        from spend s
-        where s.platform in ('shopee ads', 'cpas', 'meta ads')
-        union all
-        select s.store_key, 'Lazada'::text, s.spend
-        from spend s
-        where s.platform = 'lazada ads'
-        union all
-        select s.store_key, 'Blibli'::text, s.spend
-        from spend s
-        where s.platform = 'blibli ads'
-        union all
-        select s.store_key, r.channel,
-          case
-            when sum(r.revenue) over (partition by s.store_key, s.platform) = 0 then 0
-            else s.spend * r.revenue / sum(r.revenue) over (partition by s.store_key, s.platform)
-          end
-        from spend s
-        join store_rev r
-          on r.store_key = s.store_key
-         and r.channel in ('TikTok Shop', 'Tokopedia')
-        where s.platform = 'tiktok ads' or s.platform like '%gmv%'
-      ),
-      mkt_channel as (
-        select store_key, channel, sum(spend) as spend
-        from allocated_mkt
-        group by 1, 2
+        where btrim(coalesce(store_name, '')) <> ''
       )
-      select coalesce(sum(coalesce(ch.spend, 0) * ss.sku_revenue / sr.revenue) filter (where sr.revenue > 0), 0)
-      from sku_store ss
-      join store_rev sr on sr.store_key = ss.store_key and sr.channel = ss.channel
-      left join mkt_channel ch on ch.store_key = ss.store_key and ch.channel = ss.channel
+  ) then
+    insert into pg_temp.calc_hist_mkt (month, spend)
+    with months as (
+      select distinct month,
+        (month + interval '1 month' - interval '1 day')::date as month_end
+      from pg_temp.calc_hist_orders
+    ),
+    stores as (
+      select distinct o.month, lower(btrim(o.store_name)) as store_key
+      from pg_temp.calc_hist_orders o
+      where btrim(coalesce(o.store_name, '')) <> ''
+    ),
+    sku_store as (
+      select o.month, lower(btrim(o.store_name)) as store_key, o.channel, sum(o.revenue) as sku_revenue
+      from pg_temp.calc_hist_orders o
+      where o.channel <> ''
+      group by 1, 2, 3
+    ),
+    store_rev as (
+      select date_trunc('month', v.order_day)::date as month,
+        lower(btrim(v.store_name)) as store_key,
+        public.calculator_channel_key(v.channel) as channel,
+        sum(coalesce(l.revenue_per_unit, 0) * l.qty) as revenue
+      from public.order_versions v
+      join public.order_lines l on l.version_id = v.id
+      where v.is_current
+        and v.order_day >= v_fee_from
+        and v.order_day <= v_fee_to
+        and v.source not in ('cancel', 'manual_delete')
+        and coalesce(v.data_status, 'active') = 'active'
+        and coalesce(v.status, '') not in ('RETURNED', 'CANCELED', 'CANCELLED', 'CANCEL')
+        and exists (
+          select 1 from stores s
+          where s.store_key = lower(btrim(v.store_name))
+            and s.month = date_trunc('month', v.order_day)::date
+        )
+      group by 1, 2, 3
+    ),
+    spend as (
+      select mo.month,
+        lower(btrim(m.store_name)) as store_key,
+        lower(btrim(m.platform)) as platform,
+        sum(
+          m.spend * (
+            greatest(0, (least(m.period_end, mo.month_end) - greatest(m.period_start, mo.month) + 1))::numeric
+            / greatest(1, (m.period_end - m.period_start + 1))::numeric
+          )
+        ) as spend
+      from months mo
+      join public.marketing_spend m
+        on m.deleted_at is null
+       and m.period_end >= mo.month
+       and m.period_start <= mo.month_end
+      join stores s
+        on s.month = mo.month
+       and s.store_key = lower(btrim(m.store_name))
+      group by 1, 2, 3
+    ),
+    allocated_mkt as (
+      select s.month, s.store_key, 'Shopee'::text as channel, s.spend
+      from spend s
+      where s.platform in ('shopee ads', 'cpas', 'meta ads')
+      union all
+      select s.month, s.store_key, 'Lazada'::text, s.spend
+      from spend s
+      where s.platform = 'lazada ads'
+      union all
+      select s.month, s.store_key, 'Blibli'::text, s.spend
+      from spend s
+      where s.platform = 'blibli ads'
+      union all
+      select s.month, s.store_key, r.channel,
+        case
+          when sum(r.revenue) over (partition by s.month, s.store_key, s.platform) = 0 then 0
+          else s.spend * r.revenue / sum(r.revenue) over (partition by s.month, s.store_key, s.platform)
+        end
+      from spend s
+      join store_rev r
+        on r.month = s.month
+       and r.store_key = s.store_key
+       and r.channel in ('TikTok Shop', 'Tokopedia')
+      where s.platform = 'tiktok ads' or s.platform like '%gmv%'
+    ),
+    mkt_channel as (
+      select month, store_key, channel, sum(spend) as spend
+      from allocated_mkt
+      group by 1, 2, 3
     )
-  end
-  into v_spend;
+    select ss.month,
+      coalesce(sum(coalesce(ch.spend, 0) * ss.sku_revenue / sr.revenue) filter (where sr.revenue > 0), 0)
+    from sku_store ss
+    join store_rev sr
+      on sr.month = ss.month
+     and sr.store_key = ss.store_key
+     and sr.channel = ss.channel
+    left join mkt_channel ch
+      on ch.month = ss.month
+     and ch.store_key = ss.store_key
+     and ch.channel = ss.channel
+    group by ss.month;
+  end if;
+
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'month', to_char(m.month, 'YYYY-MM-DD'),
+    'qty', m.qty,
+    'orders', m.orders,
+    'net', round(m.net, 2),
+    'gross', round(m.gross, 2),
+    'priceBase', round(m.price_base, 2),
+    'marketingSpend', case when k.month is null then null::numeric else round(coalesce(k.spend, 0), 2) end
+  ) order by m.month), '[]'::jsonb)
+  into v_sales_months
+  from (
+    select month,
+      coalesce(sum(qty), 0) as qty,
+      count(*)::integer as orders,
+      coalesce(sum(revenue), 0) as net,
+      coalesce(sum(gross), 0) as gross,
+      coalesce(sum(price_base), 0) as price_base
+    from pg_temp.calc_hist_orders
+    group by month
+  ) m
+  left join pg_temp.calc_hist_mkt k on k.month = m.month;
+
 
   if coalesce(v_name, '') = '' then
     select l.product_name
@@ -398,6 +433,8 @@ begin
   end if;
   v_name := coalesce(v_name, '');
 
+  -- avgSellingPrice, avgDiscountPct, and marketingSpend below are window totals.
+  -- The app picks each field's highest month from salesMonths.
   result := jsonb_build_object(
     'sku', v_sku,
     'name', v_name,
@@ -423,7 +460,8 @@ begin
     'windowFrom', case when v_open then to_jsonb(to_char(v_from, 'YYYY-MM-DD')) else null end,
     'windowTo', case when v_open then to_jsonb(to_char(v_to, 'YYYY-MM-DD')) else null end,
     'windowFallback', v_fallback,
-    'historyRule', 'highest-3m',
+    'historyRule', 'highest-per-field-3m',
+    'salesMonths', v_sales_months,
     'qty', coalesce(v_qty, 0),
     'orders', coalesce(v_orders, 0),
     'feeMonths', v_fee_months

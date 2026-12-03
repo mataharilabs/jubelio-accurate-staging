@@ -561,7 +561,7 @@ export function CalculatorView() {
           <span className="sp" style={{ flex: 1 }} />
           <ActionButton className="btn" disabled={!sku || historyBusy} title={sku ? "Timpa tabel dari settlement 3 bulan terakhir" : "Pilih produk dulu"} onClick={() => applyHistory("fees", sku)}>Isi dari data histori</ActionButton>
         </div>
-        <p className="small mut">Persen biaya dihitung dari nilai penjualan. Tetap adalah rupiah sekali per pesanan, termasuk ongkir yang ditanggung penjual. Histori harga jual memakai bulan dengan rata-rata tertinggi dalam 3 bulan terakhir, bukan seluruh riwayat. Fee memakai bulan settlement terbaru dalam 3 bulan itu yang menutupi minimal setengah pesanan. Bulan tanpa settlement tidak menimpa angka yang sudah ada. Pajak dan iklan GMV Max tidak masuk.</p>
+        <p className="small mut">Persen biaya dihitung dari nilai penjualan. Tetap adalah rupiah sekali per pesanan, termasuk ongkir yang ditanggung penjual. Histori mengisi harga jual, diskon, dan marketing masing-masing dari bulan dengan nilai tertinggi dalam 3 bulan kalender penuh sebelum bulan berjalan. Catatan di atas menyebut bulan tiap isian, misalnya Harga: Okt, Diskon: Nov, Marketing: Sep. Biaya platform memakai bulan settlement terbaru dalam jendela itu yang menutupi minimal setengah pesanan, bukan bulan dengan fee tertinggi. Bulan tanpa settlement tidak menimpa angka yang sudah ada. Pajak dan iklan GMV Max tidak masuk.</p>
         <TableShell loading={historyBusy}>
           <div className="tscroll">
             <table className="cards">
@@ -644,7 +644,8 @@ export function CalculatorView() {
           <div className="f"><label htmlFor="calc-plat">Ditanggung platform (%)</label><input id="calc-plat" type="number" min="0" step="0.01" value={form.platformPct} onChange={(event) => setForm({ ...form, ...applyShare(form.sellerPct, event.target.value, "platform") })} /></div>
           <div className="f"><label htmlFor="calc-seller">Ditanggung penjual (%)</label><input id="calc-seller" type="number" min="0" step="0.01" value={form.sellerPct} onChange={(event) => setForm({ ...form, ...applyShare(form.platformPct, event.target.value, "seller") })} /></div>
         </div>
-        {shareSum > 100 ? <div className="small mut mt">Jumlah bagian {formatNumber(shareSum, 2)}%. Keduanya diskalakan agar tetap 100%.</div> : null}
+        {shareSum <= 0 ? <div className="badbox mt">Bagian platform dan penjual masih 0%. Voucher tidak dibebankan ke siapa pun sampai jumlahnya diisi.</div> : null}
+        {shareSum > 0 && Math.abs(shareSum - 100) > 0.001 ? <div className="badbox mt">Jumlah bagian {formatNumber(shareSum, 2)}%, belum 100%. Perhitungan menskalakan keduanya: penjual {formatNumber(parseNum(form.sellerPct) / shareSum * 100, 2)}%, platform {formatNumber(parseNum(form.platformPct) / shareSum * 100, 2)}%.</div> : null}
         <p className="small mut mt">Diskon voucher dihitung sekali per pesanan dari nilai pembelian, lalu dipotong maks. diskon. Pembeli mendapat diskon penuh. Penjual hanya menanggung persentase “Ditanggung penjual”.</p>
       </section>
 

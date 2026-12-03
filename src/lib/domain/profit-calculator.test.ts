@@ -8,6 +8,7 @@ import {
   marketingPercentOfSellingPrice,
   parseCalculatorHistory,
   pickCoveredFeeMonths,
+  pickHighestHistoryFields,
   simulateCalculator,
   voucherShares,
   type CalculatorInput,
@@ -130,6 +131,8 @@ describe("simulateCalculator", () => {
 
   it("scales seller and platform shares when they add up to more than 100%", () => {
     expect(voucherShares({ discount: { mode: "percent", value: 0 }, maxDiscount: null, minSpend: null, sellerPct: 150, platformPct: 50 })).toEqual({ seller: 0.75, platform: 0.25 });
+    expect(voucherShares({ discount: { mode: "percent", value: 0 }, maxDiscount: null, minSpend: null, sellerPct: 30, platformPct: 30 })).toEqual({ seller: 0.5, platform: 0.5 });
+    expect(voucherShares({ discount: { mode: "percent", value: 0 }, maxDiscount: null, minSpend: null, sellerPct: 0, platformPct: 0 })).toEqual({ seller: 0, platform: 0 });
     const row = one({
       sellingPrice: 10_000,
       voucher: { discount: { mode: "nominal", value: 4_000 }, maxDiscount: null, minSpend: null, sellerPct: 150, platformPct: 50 },
@@ -260,11 +263,23 @@ describe("history prefill", () => {
     const highest = parseCalculatorHistory({
       sku: "SKU-1",
       windowFrom: "2026-09-01",
-      qty: 2,
-      orders: 1,
-      historyRule: "highest-3m",
+      windowTo: "2026-11-30",
+      qty: 30,
+      orders: 6,
+      historyRule: "highest-per-field-3m",
+      salesMonths: [
+        { month: "2026-09-01", qty: 10, orders: 2, net: 95_000, gross: 100_000, priceBase: 100_000, marketingSpend: 4_000 },
+        { month: "2026-10-01", qty: 10, orders: 2, net: 140_000, gross: 150_000, priceBase: 150_000, marketingSpend: 1_500 },
+        { month: "2026-11-01", qty: 10, orders: 2, net: 110_400, gross: 120_000, priceBase: 120_000, marketingSpend: 2_400 },
+      ],
     });
-    expect(highest.note).toBe("Nilai tertinggi dalam 3 bulan terakhir: September 2026 · 1 pesanan · 2 unit.");
+    expect(highest.avgSellingPrice).toBe(15_000);
+    expect(highest.priceMonth).toBe("2026-10-01");
+    expect(highest.avgDiscountPct).toBe(8);
+    expect(highest.discountMonth).toBe("2026-11-01");
+    expect(highest.avgMarketingPct).toBe(4);
+    expect(highest.marketingMonth).toBe("2026-09-01");
+    expect(highest.note).toBe("Nilai tertinggi per isian dalam 3 bulan terakhir. Harga: Okt. Diskon: Nov. Marketing: Sep.");
   });
 
   it("fills price inputs from history and leaves the voucher and target alone", () => {
@@ -388,6 +403,30 @@ describe("history prefill", () => {
   });
 });
 
+describe("pickHighestHistoryFields", () => {
+  it("takes each field from the month where that field is highest, and keeps the newer month on a tie", () => {
+    const picked = pickHighestHistoryFields([
+      { month: "2026-09-01", qty: 4, orders: 2, net: 80_000, gross: 100_000, priceBase: 100_000, marketingSpend: 1_000 },
+      { month: "2026-10-01", qty: 4, orders: 2, net: 90_000, gross: 100_000, priceBase: 160_000, marketingSpend: null },
+      { month: "2026-11-01", qty: 2, orders: 1, net: 50_000, gross: 60_000, priceBase: 60_000, marketingSpend: 3_000 },
+    ]);
+    expect(picked.sellingPrice).toBe(40_000);
+    expect(picked.sellingMonth).toBe("2026-10-01");
+    expect(picked.discountPct).toBe(20);
+    expect(picked.discountMonth).toBe("2026-09-01");
+    expect(picked.marketingPct).toBe(5);
+    expect(picked.marketingMonth).toBe("2026-11-01");
+
+    const tie = pickHighestHistoryFields([
+      { month: "2026-10-01", qty: 1, orders: 1, net: 100, gross: 100, priceBase: 100, marketingSpend: 10 },
+      { month: "2026-11-01", qty: 1, orders: 1, net: 100, gross: 100, priceBase: 100, marketingSpend: 10 },
+    ]);
+    expect(tie.sellingMonth).toBe("2026-11-01");
+    expect(tie.discountMonth).toBe("2026-11-01");
+    expect(tie.marketingMonth).toBe("2026-11-01");
+  });
+});
+
 describe("order-level voucher, packing, and deductions", () => {
   it("applies a co-funded voucher only when the order after the seller discount meets the minimum", () => {
     const voucher = {
@@ -461,5 +500,17 @@ describe("order-level voucher, packing, and deductions", () => {
     expect(kept.packingPerOrder).toBe(4_500);
     expect(formatDeduction(5_000)).toBe("- Rp 5.000");
     expect(formatDeduction(0)).toBe("- Rp 0");
+  });
+
+  it("scales a voucher split below 100% before charging the seller", () => {
+    const row = one({
+      sellingPrice: 100_000,
+      quantity: 1,
+      voucher: { discount: { mode: "nominal", value: 10_000 }, maxDiscount: null, minSpend: null, platformPct: 30, sellerPct: 30 },
+    });
+    expect(row.voucherDiscount).toBe(10_000);
+    expect(row.sellerVoucher).toBe(5_000);
+    expect(row.platformVoucher).toBe(5_000);
+    expect(row.totalProfit).toBe(95_000);
   });
 });

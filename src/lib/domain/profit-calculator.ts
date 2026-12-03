@@ -123,6 +123,27 @@ export type HistoryChannel = {
   ordersWithFees?: number;
 };
 
+/** One calendar month of this SKU inside the history window. */
+export type HistorySalesMonth = {
+  month: string;
+  qty: number;
+  orders: number;
+  net: number;
+  gross: number;
+  priceBase: number;
+  /** Null when that month has no marketing rows. Zero is a real spend of zero. */
+  marketingSpend: number | null;
+};
+
+export type HistoryFieldPick = {
+  sellingPrice: number | null;
+  sellingMonth: string | null;
+  discountPct: number | null;
+  discountMonth: string | null;
+  marketingPct: number | null;
+  marketingMonth: string | null;
+};
+
 /** One channel-month of raw fee totals. The picker, not SQL, decides which month is used. */
 export type FeeMonthStat = {
   channel: string;
@@ -147,6 +168,10 @@ export type CalculatorHistory = {
   avgSellingPrice: number | null;
   avgDiscountPct: number | null;
   avgMarketingPct: number | null;
+  /** Month of the highest selling price, when history is picked per field. */
+  priceMonth: string | null;
+  discountMonth: string | null;
+  marketingMonth: string | null;
   affiliatePct: number | null;
   windowFrom: string | null;
   windowTo: string | null;
@@ -237,15 +262,11 @@ export function defaultCalculatorInput(): CalculatorInput {
 }
 
 export function voucherShares(voucher: VoucherInput): { seller: number; platform: number } {
-  let seller = nonneg(voucher.sellerPct);
-  let platform = nonneg(voucher.platformPct);
+  const seller = nonneg(voucher.sellerPct);
+  const platform = nonneg(voucher.platformPct);
   const sum = seller + platform;
   if (sum <= 0) return { seller: 0, platform: 0 };
-  if (sum > 100) {
-    seller = (seller / sum) * 100;
-    platform = (platform / sum) * 100;
-  }
-  return { seller: seller / 100, platform: platform / 100 };
+  return { seller: seller / sum, platform: platform / sum };
 }
 
 function econFor(input: CalculatorInput, channel: ChannelFeeInput): Econ {
@@ -550,6 +571,45 @@ function round4(value: number): number {
   return Math.round(value * 10000) / 10000;
 }
 
+function monthUnitPrice(row: HistorySalesMonth): number | null {
+  if (row.qty > 0 && row.priceBase > 0) return row.priceBase / row.qty;
+  if (row.qty > 0 && row.gross > 0) return row.gross / row.qty;
+  return null;
+}
+
+function monthDiscountPct(row: HistorySalesMonth): number | null {
+  if (!(row.gross > 0)) return null;
+  return Math.max(0, (row.gross - row.net) / row.gross * 100);
+}
+
+/**
+ * Highest selling price, discount, and marketing, each from its own month.
+ * A tie keeps the newer month.
+ */
+export function pickHighestHistoryFields(rows: HistorySalesMonth[]): HistoryFieldPick {
+  const ordered = [...rows].filter((row) => row.month).sort((a, b) => monthKey(b.month).localeCompare(monthKey(a.month)));
+  let selling: { value: number; month: string } | null = null;
+  let discount: { value: number; month: string } | null = null;
+  let marketing: { value: number; month: string } | null = null;
+  for (const row of ordered) {
+    const price = monthUnitPrice(row);
+    if (price != null && (selling == null || price > selling.value)) selling = { value: price, month: row.month };
+    const disc = monthDiscountPct(row);
+    if (disc != null && (discount == null || disc > discount.value)) discount = { value: disc, month: row.month };
+    const priceBase = row.priceBase > 0 ? row.priceBase : row.gross > 0 ? row.gross : null;
+    const spend = marketingPercentOfSellingPrice(row.marketingSpend, priceBase);
+    if (spend != null && (marketing == null || spend > marketing.value)) marketing = { value: spend, month: row.month };
+  }
+  return {
+    sellingPrice: selling ? money(selling.value) : null,
+    sellingMonth: selling?.month ?? null,
+    discountPct: discount ? round4(discount.value) : null,
+    discountMonth: discount?.month ?? null,
+    marketingPct: marketing?.value ?? null,
+    marketingMonth: marketing?.month ?? null,
+  };
+}
+
 export function pickCoveredFeeMonths(input: {
   salesMonth: string | null;
   rows: FeeMonthStat[];
@@ -695,15 +755,21 @@ export function parseCalculatorHistory(raw: unknown): CalculatorHistory {
     const parsed = parseFeeMonth(item);
     return parsed ? [parsed] : [];
   }) : [];
-  const picked = feeMonths.length ? pickCoveredFeeMonths({ salesMonth: from, rows: feeMonths }) : null;
-  const channels = picked?.channels ?? (Array.isArray(row.channels) ? row.channels.flatMap((item) => {
+  const salesMonths = Array.isArray(row.salesMonths) ? row.salesMonths.flatMap((item) => {
+    const parsed = parseSalesMonth(item);
+    return parsed ? [parsed] : [];
+  }) : [];
+  const picks = salesMonths.length ? pickHighestHistoryFields(salesMonths) : null;
+  const perField = row.historyRule === "highest-per-field-3m" || picks != null;
+  const priceBase = finiteOrNull(row.marketingPriceBase);
+  const spend = finiteOrNull(row.marketingSpend);
+  const fromPriceBase = picks ? picks.marketingPct : marketingPercentOfSellingPrice(spend, priceBase);
+  const feePick = feeMonths.length ? pickCoveredFeeMonths({ salesMonth: perField ? null : from, rows: feeMonths }) : null;
+  const channels = feePick?.channels ?? (Array.isArray(row.channels) ? row.channels.flatMap((item) => {
     const parsed = parseHistoryChannel(item);
     return parsed ? [parsed] : [];
   }) : []);
   const extraWarnings = Array.isArray(row.warnings) ? row.warnings.filter((item): item is string => typeof item === "string" && item.trim() !== "") : [];
-  const priceBase = finiteOrNull(row.marketingPriceBase);
-  const spend = finiteOrNull(row.marketingSpend);
-  const fromPriceBase = marketingPercentOfSellingPrice(spend, priceBase);
   return {
     sku: typeof row.sku === "string" ? row.sku : "",
     name: typeof row.name === "string" ? row.name : "",
@@ -711,17 +777,20 @@ export function parseCalculatorHistory(raw: unknown): CalculatorHistory {
     dpp: finiteOrNull(row.dpp),
     hppPeriod: typeof row.hppPeriod === "string" && row.hppPeriod ? row.hppPeriod : null,
     hppCarried: row.hppCarried === true,
-    avgSellingPrice: finiteOrNull(row.avgSellingPrice),
-    avgDiscountPct: finiteOrNull(row.avgDiscountPct),
-    avgMarketingPct: fromPriceBase ?? finiteOrNull(row.avgMarketingPct),
-    affiliatePct: picked ? picked.affiliatePct : finiteOrNull(row.affiliatePct),
+    avgSellingPrice: picks ? picks.sellingPrice : finiteOrNull(row.avgSellingPrice),
+    avgDiscountPct: picks ? picks.discountPct : finiteOrNull(row.avgDiscountPct),
+    avgMarketingPct: fromPriceBase ?? (picks ? null : finiteOrNull(row.avgMarketingPct)),
+    priceMonth: picks?.sellingMonth ?? null,
+    discountMonth: picks?.discountMonth ?? null,
+    marketingMonth: picks?.marketingMonth ?? null,
+    affiliatePct: feePick ? feePick.affiliatePct : finiteOrNull(row.affiliatePct),
     windowFrom: from,
     windowTo: to,
     windowFallback: fallback,
     qty,
     orders,
     channels,
-    warnings: [...(picked?.warnings ?? []), ...extraWarnings],
+    warnings: [...(feePick?.warnings ?? []), ...extraWarnings],
     note: historyNote({
       from,
       to,
@@ -729,8 +798,27 @@ export function parseCalculatorHistory(raw: unknown): CalculatorHistory {
       orders,
       qty,
       hpp: finiteOrNull(row.hpp),
-      highest: row.historyRule === "highest-3m",
+      highest: perField,
+      priceMonth: picks?.sellingMonth ?? null,
+      discountMonth: picks?.discountMonth ?? null,
+      marketingMonth: picks?.marketingMonth ?? null,
     }),
+  };
+}
+
+function parseSalesMonth(item: unknown): HistorySalesMonth | null {
+  if (!item || typeof item !== "object") return null;
+  const row = item as Record<string, unknown>;
+  const month = typeof row.month === "string" ? row.month : "";
+  if (!month) return null;
+  return {
+    month,
+    qty: nonneg(finiteOr(row.qty, 0)),
+    orders: nonneg(finiteOr(row.orders, 0)),
+    net: finiteOr(row.net, 0),
+    gross: finiteOr(row.gross, 0),
+    priceBase: finiteOr(row.priceBase, 0),
+    marketingSpend: row.marketingSpend == null ? null : finiteOr(row.marketingSpend, 0),
   };
 }
 
@@ -741,22 +829,33 @@ export function historyNote(input: {
   orders: number;
   qty: number;
   hpp: number | null;
-  /** True after migration 0028, which limits history to the highest month in 3 months. */
+  /** True when history is the highest value of each field inside 3 complete months. */
   highest?: boolean;
+  priceMonth?: string | null;
+  discountMonth?: string | null;
+  marketingMonth?: string | null;
 }): string {
-  if (!input.from) {
-    if (input.highest) {
+  if (input.highest) {
+    const parts = [
+      input.priceMonth ? `Harga: ${formatHistoryMonthShort(input.priceMonth)}` : "",
+      input.discountMonth ? `Diskon: ${formatHistoryMonthShort(input.discountMonth)}` : "",
+      input.marketingMonth ? `Marketing: ${formatHistoryMonthShort(input.marketingMonth)}` : "",
+    ].filter(Boolean);
+    if (!input.from && !parts.length) {
       return input.hpp == null
         ? "Tidak ada penjualan dalam 3 bulan terakhir, dan tidak ada HPP untuk SKU ini."
         : "Tidak ada penjualan dalam 3 bulan terakhir. HPP diisi dari master.";
     }
+    const where = parts.length ? ` ${parts.join(". ")}.` : "";
+    return `Nilai tertinggi per isian dalam 3 bulan terakhir.${where}`;
+  }
+  if (!input.from) {
     return input.hpp == null
       ? "Tidak ada penjualan atau HPP untuk SKU ini."
       : "Belum ada penjualan untuk SKU ini. HPP diisi dari master.";
   }
   const month = formatHistoryMonth(input.from);
   const span = `${month} · ${input.orders} pesanan · ${input.qty} unit`;
-  if (input.highest) return `Nilai tertinggi dalam 3 bulan terakhir: ${span}.`;
   if (input.fallback) return `Bulan lalu tidak ada penjualan. Angka memakai ${span}.`;
   return `Rata-rata penjualan ${span}.`;
 }
@@ -765,6 +864,12 @@ export function formatHistoryMonth(day: string): string {
   const [year, month] = day.split("-").map(Number);
   if (!year || !month) return day;
   return new Intl.DateTimeFormat("id-ID", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(Date.UTC(year, month - 1, 1)));
+}
+
+export function formatHistoryMonthShort(day: string): string {
+  const [year, month] = day.split("-").map(Number);
+  if (!year || !month) return day;
+  return new Intl.DateTimeFormat("id-ID", { month: "short", timeZone: "UTC" }).format(new Date(Date.UTC(year, month - 1, 1))).replace(/\.$/, "");
 }
 
 export function applyHistoryPrefill(

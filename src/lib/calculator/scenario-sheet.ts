@@ -77,8 +77,11 @@ export function scenarioSheetRows(sources: ScenarioExportSource[]): Record<strin
 }
 
 export function scenarioWorkbook(sources: ScenarioExportSource[]): XLSX.WorkBook {
-  const book = XLSX.utils.book_new();
   const rows = scenarioSheetRows(sources);
+  if (!rows.length) {
+    throw new Error("Tidak ada skenario yang bisa diekspor. Data skenario tidak valid.");
+  }
+  const book = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(rows), "Skenario");
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([
     ["Keterangan"],
@@ -87,6 +90,7 @@ export function scenarioWorkbook(sources: ScenarioExportSource[]): XLSX.WorkBook
     ["Yang dibayar pembeli = nilai penjualan = nilai pembelian − diskon voucher. Voucher yang tidak berlaku mengurangi 0."],
     ["Diskon voucher dihitung sekali per pesanan dari nilai pembelian, lalu dipotong maks. diskon."],
     ["Profit penjual = nilai pembelian − HPP × unit − bagian voucher ditanggung penjual − biaya platform − biaya packing − marketing − komisi afiliasi."],
+    ["Kolom Diskon voucher adalah diskon penuh untuk pembeli dan hanya informasi. Profit memakai kolom Bagian voucher penjual, bukan diskon voucher penuh."],
     ["Subsidi platform tidak mengurangi profit penjual."],
     ["Biaya admin, pembayaran, layanan, marketing persen, dan komisi afiliasi dihitung dari nilai penjualan."],
     ["Biaya packing dan biaya tetap platform masing-masing sekali per pesanan."],

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as XLSX from "xlsx";
-import { scenarioWorkbook } from "@/lib/calculator/scenario-sheet";
+import { scenarioSheetRows, scenarioWorkbook } from "@/lib/calculator/scenario-sheet";
 import { defaultCalculatorInput } from "@/lib/domain/profit-calculator";
 
 describe("scenarioWorkbook", () => {
@@ -45,7 +45,14 @@ describe("scenarioWorkbook", () => {
     expect(row.Profit).toBe(180_000 - 80_000 - 9_000 - 9_100 - 5_000);
     expect(row["Laba per unit"]).toBe(38_450);
     expect(row["% dari revenue"]).toBe(47.47);
-    expect(open.Sheets.Keterangan).toBeTruthy();
+    const notes = XLSX.utils.sheet_to_json<string[]>(open.Sheets.Keterangan, { header: 1 }).flat().join(" ");
+    expect(notes).toContain("Diskon voucher adalah diskon penuh");
+    expect(notes).toContain("Bagian voucher penjual");
+  });
+
+  it("rejects an export whose payloads are all invalid", () => {
+    expect(scenarioSheetRows([{ name: "Rusak", payload: null }, { name: "Juga", payload: "bukan-objek" }])).toEqual([]);
+    expect(() => scenarioWorkbook([{ name: "Rusak", payload: null }])).toThrow(/Data skenario tidak valid/);
   });
 
   it("treats a saved scenario without packing as zero", () => {

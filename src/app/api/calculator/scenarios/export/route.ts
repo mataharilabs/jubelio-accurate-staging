@@ -14,7 +14,15 @@ export async function POST(request: Request) {
       return [{ name: row.name, sku: typeof row.sku === "string" ? row.sku : null, payload: row.payload }];
     });
     if (!sources.length) throw new AppError("Pilih minimal satu skenario.");
-    const buffer = scenarioWorkbookBuffer(sources);
+    let buffer: Buffer;
+    try {
+      buffer = scenarioWorkbookBuffer(sources);
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith("Tidak ada skenario yang bisa diekspor")) {
+        throw new AppError(error.message);
+      }
+      throw error;
+    }
     return new NextResponse(new Uint8Array(buffer), {
       headers: {
         "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
