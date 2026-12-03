@@ -43,6 +43,20 @@ describe("scenarioWorkbook", () => {
     expect(row["Biaya admin"]).toBe(-8_100);
     expect(row["Biaya tetap"]).toBe(-1_000);
     expect(row["Biaya platform"]).toBe(-9_100);
+    expect(row["Nilai penjualan sebelum voucher"]).toBe(180_000);
+    const waterfall = [
+      row["Nilai penjualan sebelum voucher"],
+      row["Bagian voucher penjual"],
+      row["HPP total"],
+      row["Biaya admin"],
+      row["Biaya pembayaran"],
+      row["Biaya layanan"],
+      row["Biaya tetap"],
+      row["Biaya packing pesanan"],
+      row["Biaya marketing"],
+      row["Komisi afiliasi"],
+    ].reduce<number>((total, value) => total + Number(value || 0), 0);
+    expect(waterfall).toBe(row.Profit);
     expect(row.Profit).toBe(180_000 - 80_000 - 9_000 - 9_100 - 5_000);
     expect(row["Laba per unit"]).toBe(38_450);
     expect(row["% profit dari revenue"]).toBe(47.47);

@@ -19,6 +19,7 @@ import {
   type ChannelSimulation,
   type HistoryChannel,
 } from "@/lib/domain/profit-calculator";
+import { attachSavedScenario } from "@/lib/calculator/scenario-save";
 import { sellerSimulationLines } from "@/lib/calculator/simulation-lines";
 import { formatDateTime, formatNumber, rp } from "@/lib/format";
 
@@ -189,6 +190,7 @@ export function CalculatorView() {
   const [feeSources, setFeeSources] = useState<HistoryChannel[]>([]);
   const [scenarioName, setScenarioName] = useState("");
   const [loadedScenarioId, setLoadedScenarioId] = useState<string | null>(null);
+  const editorGeneration = useRef(0);
   const [scenarioQuery, setScenarioQuery] = useState("");
   const [scenarioQueryDebounced, setScenarioQueryDebounced] = useState("");
   const [scenarios, setScenarios] = useState<ScenarioRow[]>([]);
@@ -359,6 +361,7 @@ export function CalculatorView() {
   }
 
   async function saveScenario(mode: "update" | "create") {
+    const generation = editorGeneration.current;
     try {
       const saved = await api<{ id: string }>("/api/calculator/scenarios", {
         method: "POST",
@@ -370,7 +373,7 @@ export function CalculatorView() {
           id: mode === "update" ? loadedScenarioId : null,
         }),
       });
-      setLoadedScenarioId(saved.id);
+      if (attachSavedScenario(generation, editorGeneration.current)) setLoadedScenarioId(saved.id);
       setScenarioPage(0);
       setListVersion((version) => version + 1);
       reportedOk(mode === "update" ? "Skenario diperbarui." : "Skenario baru disimpan.");
@@ -388,6 +391,7 @@ export function CalculatorView() {
       delete next[id];
       return next;
     });
+    if (loadedScenarioId === id) editorGeneration.current += 1;
     setLoadedScenarioId((current) => current === id ? null : current);
     const nextPage = scenarios.length === 1 && scenarioPage > 0 ? scenarioPage - 1 : scenarioPage;
     setScenarioPage(nextPage);
@@ -494,7 +498,7 @@ export function CalculatorView() {
                     <td data-label="SKU">{row.sku || "Produk baru"}</td>
                     <td data-label="Diperbarui">{formatDateTime(row.updatedAt)}</td>
                     <td data-label="">
-                      <button type="button" className="btn sm" onClick={() => { setForm(formFromInput(row.payload)); setSku(row.sku ?? ""); setProductName(""); setHistoryNote(row.sku ? "" : "Simulasi produk baru."); setHistoryWarnings([]); setFeeSources([]); setScenarioName(row.name); setLoadedScenarioId(row.id); }}>Muat</button>
+                      <button type="button" className="btn sm" onClick={() => { editorGeneration.current += 1; setForm(formFromInput(row.payload)); setSku(row.sku ?? ""); setProductName(""); setHistoryNote(row.sku ? "" : "Simulasi produk baru."); setHistoryWarnings([]); setFeeSources([]); setScenarioName(row.name); setLoadedScenarioId(row.id); }}>Muat</button>
                       {row.canDelete === false ? null : <button type="button" className="btn sm danger" onClick={() => void removeScenario(row.id).catch((error) => reported(error))}>Hapus</button>}
                     </td>
                   </tr>
@@ -725,7 +729,7 @@ function Breakdown({ row }: { row: ChannelSimulation }) {
         </div>
         <div>
           <b>Sisi penjual</b>
-          <p className="mut">Revenue = nilai penjualan, dasar persen biaya dan persen profit.</p>
+          <p className="mut">Revenue = nilai penjualan setelah diskon voucher penuh. Itu dasar persen biaya platform, marketing, dan afiliasi, serta persen profit. Subsidi voucher platform tidak mengurangi profit. Jumlah di bawah mulai dari nilai penjualan sebelum voucher.</p>
           {sellerSimulationLines(row).map((line) => <MoneyLine key={line.label} label={line.label} value={line.value} tone={line.tone} />)}
         </div>
       </div>

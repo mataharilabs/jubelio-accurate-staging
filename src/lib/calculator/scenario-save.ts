@@ -28,7 +28,12 @@ export function decideScenarioSave(input: {
   }
   if (input.sameName.length === 1) return { action: "update", id: input.sameName[0].id };
   if (input.sameName.length > 1) {
-    return { action: "reject", message: "Ada lebih dari satu skenario dengan nama ini. Muat salah satu lalu simpan perubahan." };
+    return { action: "reject", message: "Ada lebih dari satu skenario dengan nama ini. Ganti nama atau hapus duplikatnya dulu." };
   }
   return { action: "reject", message: "Tidak ada skenario tersimpan dengan nama ini. Pakai Simpan sebagai baru." };
+}
+
+/** A save may attach its id only when Muat or Reset did not run while the request was in flight. */
+export function attachSavedScenario(startedGeneration: number, currentGeneration: number): boolean {
+  return startedGeneration === currentGeneration;
 }

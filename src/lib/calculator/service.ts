@@ -34,6 +34,7 @@ function missingMigration(error: { message?: string; code?: string } | null): bo
 function explain(error: { message?: string; code?: string } | null, action: string): never {
   if (missingMigration(error)) throw new AppError("Jalankan supabase/migrations/0025_calculator.sql di SQL Editor.");
   const message = error?.message ?? "";
+  if (/invalid input syntax for type uuid/i.test(message)) throw new AppError("Skenario tidak ditemukan.");
   if (/Nama skenario|Data skenario|Skenario tidak ditemukan|boleh menghapus|Aksi tidak dikenal/.test(message)) {
     throw new AppError(message.replace(/^.*ERROR:\s*/, "").split("\n")[0]);
   }
@@ -122,6 +123,9 @@ export async function saveCalculatorScenario(input: {
   const name = input.name.trim();
   const mode = input.mode === "update" ? "update" : "create";
   const requestedId = input.id?.trim() || null;
+  if (requestedId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestedId)) {
+    throw new AppError("Skenario tidak ditemukan.");
+  }
   const sameName = name ? await ownedNameMatches(input.actor, name) : [];
   let loaded: { id: string; owned: boolean } | null = null;
   if (requestedId) {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decideScenarioSave } from "@/lib/calculator/scenario-save";
+import { attachSavedScenario, decideScenarioSave } from "@/lib/calculator/scenario-save";
 
 const loaded = { id: "mine", owned: true };
 
@@ -50,6 +50,24 @@ describe("decideScenarioSave", () => {
       sameName: [{ id: "other" }],
     });
     expect(decision.action).toBe("reject");
+  });
+
+  it("tells the user to rename or delete when two owned scenarios share a name", () => {
+    const decision = decideScenarioSave({
+      mode: "update",
+      name: "Promo",
+      loaded: null,
+      sameName: [{ id: "a" }, { id: "b" }],
+    });
+    expect(decision).toEqual({
+      action: "reject",
+      message: "Ada lebih dari satu skenario dengan nama ini. Ganti nama atau hapus duplikatnya dulu.",
+    });
+  });
+
+  it("keeps a saved id only when the editor was not reloaded", () => {
+    expect(attachSavedScenario(3, 3)).toBe(true);
+    expect(attachSavedScenario(3, 4)).toBe(false);
   });
 
   it("rejects an update of someone else's scenario", () => {
