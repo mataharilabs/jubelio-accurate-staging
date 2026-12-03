@@ -43,9 +43,11 @@ function line(name: string, sku: string | null, input: CalculatorInput, row: Cha
     "Tetap per pesanan": channel?.fixedPerOrder ?? "",
     Voucher: row == null ? "" : row.voucherApplies ? "Voucher berlaku" : "Voucher tidak berlaku",
     "Yang dibayar pembeli": row?.buyerPays ?? "",
+    "Nilai penjualan sebelum voucher": row?.purchaseValue ?? "",
     "Nilai penjualan": row?.nilaiPenjualan ?? "",
+    Revenue: row?.nilaiPenjualan ?? "",
     "Revenue per unit": row?.revenuePerUnit ?? "",
-    "HPP total": row?.hppTotal ?? "",
+    "HPP total": row ? deduct(row.hppTotal) : "",
     "Diskon voucher": row ? deduct(row.voucherDiscount) : "",
     "Bagian voucher penjual": row ? deduct(row.sellerVoucher) : "",
     "Subsidi platform": row?.platformVoucher ?? "",
@@ -59,7 +61,7 @@ function line(name: string, sku: string | null, input: CalculatorInput, row: Cha
     "Komisi afiliasi": row ? deduct(row.affiliateFee) : "",
     Profit: row?.totalProfit ?? "",
     "Laba per unit": row?.profitPerUnit ?? "",
-    "% dari revenue": row?.marginPct ?? "",
+    "% profit dari revenue": row?.marginPct ?? "",
   };
 }
 
@@ -94,7 +96,10 @@ export function scenarioWorkbook(sources: ScenarioExportSource[]): XLSX.WorkBook
     ["Subsidi platform tidak mengurangi profit penjual."],
     ["Biaya admin, pembayaran, layanan, marketing persen, dan komisi afiliasi dihitung dari nilai penjualan."],
     ["Biaya packing dan biaya tetap platform masing-masing sekali per pesanan."],
-    ["Revenue per unit = nilai penjualan / jumlah unit. % dari revenue = profit / nilai penjualan."],
+    ["Revenue = nilai penjualan setelah diskon voucher penuh. Persen biaya platform, marketing, dan afiliasi serta % profit dihitung dari Revenue. Subsidi voucher platform tidak mengurangi profit."],
+    ["Waterfall profit = Nilai penjualan sebelum voucher + Bagian voucher penjual + HPP total + Biaya admin + Biaya pembayaran + Biaya layanan + Biaya tetap + Biaya packing pesanan + Biaya marketing + Komisi afiliasi. Hasilnya sama dengan Profit. Jangan jumlahkan lagi Revenue, Diskon voucher penuh, atau Biaya platform."],
+    ["% profit dari revenue hanya berlaku untuk profit penjual, bukan untuk laba per unit."],
+    ["Revenue per unit = nilai penjualan / jumlah unit."],
     ["Kolom pengurang bernilai negatif."],
   ]), "Keterangan");
   return book;

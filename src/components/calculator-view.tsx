@@ -19,6 +19,8 @@ import {
   type ChannelSimulation,
   type HistoryChannel,
 } from "@/lib/domain/profit-calculator";
+import { attachSavedScenario } from "@/lib/calculator/scenario-save";
+import { sellerSimulationLines } from "@/lib/calculator/simulation-lines";
 import { formatDateTime, formatNumber, rp } from "@/lib/format";
 
 type ProductHit = { sku: string; name: string };
@@ -187,6 +189,8 @@ export function CalculatorView() {
   const [historyWarnings, setHistoryWarnings] = useState<string[]>([]);
   const [feeSources, setFeeSources] = useState<HistoryChannel[]>([]);
   const [scenarioName, setScenarioName] = useState("");
+  const [loadedScenarioId, setLoadedScenarioId] = useState<string | null>(null);
+  const editorGeneration = useRef(0);
   const [scenarioQuery, setScenarioQuery] = useState("");
   const [scenarioQueryDebounced, setScenarioQueryDebounced] = useState("");
   const [scenarios, setScenarios] = useState<ScenarioRow[]>([]);
@@ -356,16 +360,23 @@ export function CalculatorView() {
     });
   }
 
-  async function saveScenario() {
+  async function saveScenario(mode: "update" | "create") {
+    const generation = editorGeneration.current;
     try {
-      await api("/api/calculator/scenarios", {
+      const saved = await api<{ id: string }>("/api/calculator/scenarios", {
         method: "POST",
-        body: JSON.stringify({ name: scenarioName, sku, input: toInput(form) }),
+        body: JSON.stringify({
+          name: scenarioName,
+          sku,
+          input: toInput(form),
+          mode,
+          id: mode === "update" ? loadedScenarioId : null,
+        }),
       });
-      setScenarioName("");
+      if (attachSavedScenario(generation, editorGeneration.current)) setLoadedScenarioId(saved.id);
       setScenarioPage(0);
       setListVersion((version) => version + 1);
-      reportedOk("Skenario disimpan.");
+      reportedOk(mode === "update" ? "Skenario diperbarui." : "Skenario baru disimpan.");
     } catch (error) {
       reported(error, "Gagal menyimpan skenario.");
     }
@@ -380,6 +391,8 @@ export function CalculatorView() {
       delete next[id];
       return next;
     });
+    if (loadedScenarioId === id) editorGeneration.current += 1;
+    setLoadedScenarioId((current) => current === id ? null : current);
     const nextPage = scenarios.length === 1 && scenarioPage > 0 ? scenarioPage - 1 : scenarioPage;
     setScenarioPage(nextPage);
     setListVersion((version) => version + 1);
@@ -437,8 +450,10 @@ export function CalculatorView() {
         <h3>Skenario tersimpan</h3>
         <div className="filters">
           <div className="f" style={{ minWidth: 220, flex: 1 }}><label htmlFor="calc-name">Nama skenario</label><input id="calc-name" maxLength={160} value={scenarioName} onChange={(event) => setScenarioName(event.target.value)} /></div>
-          <ActionButton className="btn pri" disabled={!scenarioName.trim()} onClick={saveScenario}>Simpan</ActionButton>
+          <ActionButton className="btn pri" disabled={!scenarioName.trim()} onClick={() => saveScenario("update")}>Simpan perubahan</ActionButton>
+          <ActionButton className="btn" disabled={!scenarioName.trim()} onClick={() => saveScenario("create")}>Simpan sebagai baru</ActionButton>
         </div>
+        <p className="small mut mt">{loadedScenarioId ? "Skenario ini sedang dimuat. Simpan perubahan memperbarui baris yang sama. Simpan sebagai baru menolak nama yang sudah Anda pakai." : "Simpan perubahan memperbarui skenario Anda yang namanya sama. Simpan sebagai baru membuat salinan hanya jika nama belum dipakai."}</p>
         <div className="filters mt">
           <div className="f" style={{ minWidth: 220, flex: 1 }}>
             <label htmlFor="calc-scenario-q">Cari nama skenario</label>
@@ -483,7 +498,7 @@ export function CalculatorView() {
                     <td data-label="SKU">{row.sku || "Produk baru"}</td>
                     <td data-label="Diperbarui">{formatDateTime(row.updatedAt)}</td>
                     <td data-label="">
-                      <button type="button" className="btn sm" onClick={() => { setForm(formFromInput(row.payload)); setSku(row.sku ?? ""); setProductName(""); setHistoryNote(row.sku ? "" : "Simulasi produk baru."); setHistoryWarnings([]); setFeeSources([]); setScenarioName(row.name); }}>Muat</button>
+                      <button type="button" className="btn sm" onClick={() => { editorGeneration.current += 1; setForm(formFromInput(row.payload)); setSku(row.sku ?? ""); setProductName(""); setHistoryNote(row.sku ? "" : "Simulasi produk baru."); setHistoryWarnings([]); setFeeSources([]); setScenarioName(row.name); setLoadedScenarioId(row.id); }}>Muat</button>
                       {row.canDelete === false ? null : <button type="button" className="btn sm danger" onClick={() => void removeScenario(row.id).catch((error) => reported(error))}>Hapus</button>}
                     </td>
                   </tr>
@@ -695,7 +710,6 @@ function MoneyLine({ label, value, tone }: { label: string; value: string; tone?
 }
 
 function Breakdown({ row }: { row: ChannelSimulation }) {
-  const margin = row.marginPct == null ? "—" : `${formatNumber(row.marginPct, 2)}% dari revenue`;
   return (
     <div className="card" style={{ padding: 12 }}>
       <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
@@ -715,19 +729,8 @@ function Breakdown({ row }: { row: ChannelSimulation }) {
         </div>
         <div>
           <b>Sisi penjual</b>
-          <MoneyLine label="Nilai pembelian" value={rp(row.purchaseValue)} />
-          <MoneyLine label="HPP" value={formatDeduction(row.hppTotal)} />
-          <MoneyLine label="Bagian voucher ditanggung penjual" value={formatDeduction(row.sellerVoucher)} />
-          <MoneyLine label="Admin" value={formatDeduction(row.adminFee)} />
-          <MoneyLine label="Pembayaran" value={formatDeduction(row.paymentFee)} />
-          <MoneyLine label="Layanan/program" value={formatDeduction(row.serviceFee)} />
-          <MoneyLine label="Tetap per pesanan (ongkir ditanggung penjual)" value={formatDeduction(row.fixedFee)} />
-          <MoneyLine label="Biaya packing" value={formatDeduction(row.packingFee)} />
-          <MoneyLine label="Marketing" value={formatDeduction(row.marketing)} />
-          <MoneyLine label="Komisi afiliasi" value={formatDeduction(row.affiliateFee)} />
-          <MoneyLine label="Subsidi platform (tidak mengurangi profit)" value={rp(row.platformVoucher)} />
-          <MoneyLine label="Profit diterima penjual" value={rp(row.totalProfit)} tone={moneyClass(row.totalProfit)} />
-          <MoneyLine label="Laba per unit" value={`${rp(row.profitPerUnit)} · ${margin}`} tone={moneyClass(row.profitPerUnit)} />
+          <p className="mut">Revenue = nilai penjualan setelah diskon voucher penuh. Itu dasar persen biaya platform, marketing, dan afiliasi, serta persen profit. Subsidi voucher platform tidak mengurangi profit. Jumlah di bawah mulai dari nilai penjualan sebelum voucher.</p>
+          {sellerSimulationLines(row).map((line) => <MoneyLine key={line.label} label={line.label} value={line.value} tone={line.tone} />)}
         </div>
       </div>
     </div>

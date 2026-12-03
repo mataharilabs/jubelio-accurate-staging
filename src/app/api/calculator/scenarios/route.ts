@@ -3,6 +3,7 @@ import { listUsers, recordAudit } from "@/lib/access/store";
 import { deleteCalculatorScenario, listCalculatorScenarios, saveCalculatorScenario } from "@/lib/calculator/service";
 import { ADMIN_ROLE, SUPER_ADMIN_ROLE } from "@/lib/auth/permissions";
 import type { Session } from "@/lib/auth/session";
+import { AppError } from "@/lib/errors";
 import { fail, requirePermission } from "@/lib/http";
 import { clampPageSize } from "@/lib/page-size";
 
@@ -30,12 +31,15 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const session = await requirePermission("dashboard.view");
-    const body = await request.json() as { name?: string; sku?: string; input?: unknown };
+    const body = await request.json() as { name?: unknown; sku?: unknown; input?: unknown; mode?: unknown; id?: unknown };
+    if (body.id != null && typeof body.id !== "string") throw new AppError("ID skenario tidak valid.");
     const id = await saveCalculatorScenario({
-      name: body.name ?? "",
-      sku: body.sku ?? "",
+      name: typeof body.name === "string" ? body.name : "",
+      sku: typeof body.sku === "string" ? body.sku : "",
       payload: body.input,
       actor: session.email,
+      mode: body.mode === "update" ? "update" : "create",
+      id: typeof body.id === "string" ? body.id : null,
     });
     await recordAudit({
       actorEmail: session.email,

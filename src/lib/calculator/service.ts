@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { decideScenarioSave } from "@/lib/calculator/scenario-save";
 import { calculatorInputFromUnknown, parseCalculatorHistory, type CalculatorHistory, type CalculatorInput } from "@/lib/domain/profit-calculator";
 import { AppError } from "@/lib/errors";
 import { supabaseConfigured, supabaseServiceKey, supabaseUrl } from "@/lib/env";
@@ -33,6 +34,7 @@ function missingMigration(error: { message?: string; code?: string } | null): bo
 function explain(error: { message?: string; code?: string } | null, action: string): never {
   if (missingMigration(error)) throw new AppError("Jalankan supabase/migrations/0025_calculator.sql di SQL Editor.");
   const message = error?.message ?? "";
+  if (/invalid input syntax for type uuid/i.test(message)) throw new AppError("Skenario tidak ditemukan.");
   if (/Nama skenario|Data skenario|Skenario tidak ditemukan|boleh menghapus|Aksi tidak dikenal/.test(message)) {
     throw new AppError(message.replace(/^.*ERROR:\s*/, "").split("\n")[0]);
   }
@@ -91,13 +93,60 @@ export async function listCalculatorScenarios(offset: number, limit: number, acc
   return { rows, total: Number.isFinite(total) ? total : rows.length };
 }
 
-export async function saveCalculatorScenario(input: { name: string; sku: string; payload: unknown; actor: string }): Promise<string> {
+async function ownedNameMatches(actor: string, name: string): Promise<{ id: string }[]> {
+  const { data, error } = await client()
+    .from("calculator_scenarios")
+    .select("id, name, created_by")
+    .is("deleted_at", null)
+    .ilike("created_by", actor.trim());
+  if (error) explain(error, "membaca skenario");
+  const wanted = name.trim().toLowerCase();
+  return (data ?? []).flatMap((row) => {
+    const rowName = String(row.name ?? "").trim().toLowerCase();
+    const owner = String(row.created_by ?? "").trim().toLowerCase();
+    if (rowName !== wanted || owner !== actor.trim().toLowerCase()) return [];
+    const id = String(row.id ?? "");
+    return id ? [{ id }] : [];
+  });
+}
+
+export async function saveCalculatorScenario(input: {
+  name: string;
+  sku: string;
+  payload: unknown;
+  actor: string;
+  mode?: "update" | "create";
+  id?: string | null;
+}): Promise<string> {
   const payload = calculatorInputFromUnknown(input.payload);
   if (!payload) throw new AppError("Data skenario tidak valid.");
   const name = input.name.trim();
-  if (!name || name.length > 160) throw new AppError("Nama skenario 1–160 karakter.");
+  const mode = input.mode === "update" ? "update" : "create";
+  const requestedId = input.id?.trim() || null;
+  if (requestedId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestedId)) {
+    throw new AppError("Skenario tidak ditemukan.");
+  }
+  const sameName = name ? await ownedNameMatches(input.actor, name) : [];
+  let loaded: { id: string; owned: boolean } | null = null;
+  if (requestedId) {
+    const { data, error } = await client()
+      .from("calculator_scenarios")
+      .select("id, created_by")
+      .eq("id", requestedId)
+      .is("deleted_at", null)
+      .maybeSingle();
+    if (error) explain(error, "membaca skenario");
+    if (!data?.id) throw new AppError("Skenario tidak ditemukan.");
+    loaded = {
+      id: String(data.id),
+      owned: String(data.created_by ?? "").trim().toLowerCase() === input.actor.trim().toLowerCase(),
+    };
+  }
+  const decision = decideScenarioSave({ mode, name, loaded, sameName });
+  if (decision.action === "reject") throw new AppError(decision.message);
+  const saveId = decision.action === "update" ? decision.id : undefined;
   const { data, error } = await client().rpc("calculator_scenarios", {
-    p: { action: "save", name, sku: input.sku.trim(), input: payload, actor: input.actor },
+    p: { action: "save", name, sku: input.sku.trim(), input: payload, actor: input.actor, id: saveId ?? "" },
   });
   if (error) explain(error, "menyimpan skenario");
   const id = data && typeof data === "object" ? String((data as { id?: string }).id ?? "") : "";
