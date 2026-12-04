@@ -1,26 +1,38 @@
-import { splitLegacyBundleKey } from "@/lib/domain/bundle-weight";
+import { parentFromBundleKey } from "@/lib/domain/bundle-weight";
+
+export type WebOrderLineRef = { sku?: string | null; bundleKey?: string | null };
+
+/** Current order versions only. A missing flag still counts; only an explicit false is historical. */
+export function webOrderLinesFromVersions(
+  versions: readonly { isCurrent?: boolean; lines?: readonly WebOrderLineRef[] | null }[],
+): WebOrderLineRef[] {
+  const lines: WebOrderLineRef[] = [];
+  for (const version of versions) {
+    if (version.isCurrent === false) continue;
+    for (const line of version.lines ?? []) lines.push(line);
+  }
+  return lines;
+}
 
 /**
  * Catalog paket that may receive automatic bobot.
- * A SKU counts when it is already a web order line, or it is the parent of a
- * bundle_key on those lines. Web lines were imported with the location filter.
+ * A SKU counts when it is already a web order line, or it is the parent left
+ * after removing that same line's component SKU from its bundle_key.
+ * Web lines were imported with the location filter.
  */
 export function catalogSkusOnWebOrders(input: {
   catalogSkus: readonly string[];
-  orderSkus: readonly string[];
-  bundleKeys: readonly string[];
-  componentSkus: readonly string[];
+  lines: readonly WebOrderLineRef[];
 }): Set<string> {
   const catalog = new Set(input.catalogSkus.map((sku) => sku.trim()).filter(Boolean));
   const allowed = new Set<string>();
-  for (const sku of input.orderSkus) {
-    const clean = sku.trim();
-    if (catalog.has(clean)) allowed.add(clean);
-  }
-  const known = [...new Set([...input.orderSkus, ...input.componentSkus].map((sku) => sku.trim()).filter(Boolean))];
-  for (const key of input.bundleKeys) {
-    const split = splitLegacyBundleKey(key, known);
-    if (split && catalog.has(split.bundleSku)) allowed.add(split.bundleSku);
+  for (const line of input.lines) {
+    const sku = (line.sku ?? "").trim();
+    if (sku && catalog.has(sku)) allowed.add(sku);
+    const key = (line.bundleKey ?? "").trim();
+    if (!sku || !key) continue;
+    const parent = parentFromBundleKey(key, sku);
+    if (parent && catalog.has(parent)) allowed.add(parent);
   }
   return allowed;
 }

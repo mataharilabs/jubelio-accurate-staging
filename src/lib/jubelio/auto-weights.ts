@@ -3,12 +3,12 @@ import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import type { DataStore } from "@/lib/db/store";
 import { SupabaseStore } from "@/lib/db/supabase-store";
-import { eachPage } from "@/lib/db/supabase-paging";
+import { eachPage, mapInChunks } from "@/lib/db/supabase-paging";
 import { prepareAutoBundles, type AutoBundleDraft } from "@/lib/domain/bundle-weight";
 import { supabaseConfigured, supabaseServiceKey, supabaseUrl } from "@/lib/env";
 import type { BundleRecord } from "@/lib/jubelio/adapter";
 import { draftFromBundleRecord } from "@/lib/jubelio/bundle-catalog";
-import { catalogSkusOnWebOrders } from "@/lib/jubelio/bundle-scope";
+import { catalogSkusOnWebOrders, webOrderLinesFromVersions, type WebOrderLineRef } from "@/lib/jubelio/bundle-scope";
 import { listBundleCatalog, saveBundles } from "@/lib/jubelio/jobs";
 
 /**
@@ -66,40 +66,30 @@ function draftsFromCatalog(records: readonly BundleRecord[], skuById: ReadonlyMa
   return drafts;
 }
 
-async function webOrderBundleEvidence(): Promise<{ skus: string[]; bundleKeys: string[] }> {
+async function webOrderBundleEvidence(): Promise<WebOrderLineRef[]> {
   if (!supabaseConfigured()) {
     try {
       const parsed = JSON.parse(readFileSync(path.join(process.cwd(), "data", "store-v2.json"), "utf8")) as {
-        versions?: Array<{ isCurrent?: boolean; lines?: Array<{ sku?: string; bundleKey?: string | null }> }>;
+        versions?: Array<{ isCurrent?: boolean; lines?: WebOrderLineRef[] }>;
       };
-      const skus: string[] = [];
-      const bundleKeys: string[] = [];
-      for (const version of parsed.versions ?? []) {
-        if (version.isCurrent === false) continue;
-        for (const line of version.lines ?? []) {
-          if (line.sku) skus.push(line.sku);
-          if (line.bundleKey) bundleKeys.push(line.bundleKey);
-        }
-      }
-      return { skus, bundleKeys };
+      return webOrderLinesFromVersions(parsed.versions ?? []);
     } catch {
-      return { skus: [], bundleKeys: [] };
+      // A missing local demo file is an empty order list, not a failed read.
+      return [];
     }
   }
-  try {
-    const sb = createClient(supabaseUrl(), supabaseServiceKey(), { auth: { persistSession: false, autoRefreshToken: false } });
-    const rows = await eachPage(async (from, to) => {
-      const { data, error } = await sb.from("order_lines").select("sku, bundle_key").order("id").range(from, to);
-      if (error) return [];
-      return data ?? [];
-    });
-    return {
-      skus: rows.map((row) => String(row.sku ?? "")),
-      bundleKeys: rows.flatMap((row) => row.bundle_key ? [String(row.bundle_key)] : []),
-    };
-  } catch {
-    return { skus: [], bundleKeys: [] };
-  }
+  const sb = createClient(supabaseUrl(), supabaseServiceKey(), { auth: { persistSession: false, autoRefreshToken: false } });
+  const versions = await eachPage(async (from, to) => {
+    const { data, error } = await sb.from("order_versions").select("id").eq("is_current", true).order("id").range(from, to);
+    if (error) throw new Error(error.message || "Gagal membaca versi pesanan.");
+    return data ?? [];
+  });
+  const ids = versions.map((row) => String(row.id ?? "")).filter(Boolean);
+  return mapInChunks(ids, async (slice) => eachPage(async (from, to) => {
+    const { data, error } = await sb.from("order_lines").select("sku, bundle_key").in("version_id", slice).order("id").range(from, to);
+    if (error) throw new Error(error.message || "Gagal membaca baris pesanan.");
+    return (data ?? []).map((row) => ({ sku: String(row.sku ?? ""), bundleKey: row.bundle_key == null ? null : String(row.bundle_key) }));
+  }));
 }
 
 /** Save the Jubelio component list, then insert bobot only when that paket has no rows yet. */
@@ -116,15 +106,9 @@ export async function rememberBundle(record: BundleRecord): Promise<string[]> {
  * Does not update an existing paket and does not rewrite orders.
  */
 export async function createMissingBundleWeights(): Promise<string[]> {
-  const [records, skuById, evidence] = await Promise.all([listBundleCatalog(), skuByItemId(), webOrderBundleEvidence()]);
+  const [records, skuById, lines] = await Promise.all([listBundleCatalog(), skuByItemId(), webOrderBundleEvidence()]);
   const catalogSkus = records.map((record) => record.item_code?.trim() || skuById.get(record.item_id) || "");
-  const componentSkus = records.flatMap((record) => (record.bundles ?? []).map((item) => item.item_code ?? ""));
-  const allowed = catalogSkusOnWebOrders({
-    catalogSkus,
-    orderSkus: evidence.skus,
-    bundleKeys: evidence.bundleKeys,
-    componentSkus,
-  });
+  const allowed = catalogSkusOnWebOrders({ catalogSkus, lines });
   const drafts = prepareAutoBundles(draftsFromCatalog(records, skuById).filter((draft) => allowed.has(draft.bundleSku)));
   if (!drafts.length) return [];
   return (await openStore()).ensureAutoBundles(drafts);
