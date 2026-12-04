@@ -255,6 +255,11 @@ describe("parseSalesInvoiceDetail", () => {
     expect(() => parseSalesInvoiceDetail(DETAIL_REJECTED)).toThrow(/tidak ditemukan/);
     expect(() => parseSalesInvoiceDetail(DETAIL_WITHOUT_LINES)).toThrow(/daftar baris/);
     expect(() => parseSalesInvoiceDetail({ s: true, d: { detailItem: [{ id: 1, quantity: 1 }] } })).toThrow(/nomor barang/);
+    expect(() => parseSalesInvoiceDetail({ s: true, d: { detailItem: [{ id: 1, itemNo: "MIRAI", quantity: "   " }] } })).toThrow(/tidak bisa dibaca/);
+    expect(parseSalesInvoiceDetail({ s: true, d: { detailItem: [{ id: 1, itemNo: "MIRAI", quantity: "0" }, { id: 2, itemNo: "NOL", quantity: 0 }] } })).toEqual([
+      { detailId: "1", itemNo: "MIRAI", quantity: 0 },
+      { detailId: "2", itemNo: "NOL", quantity: 0 },
+    ]);
   });
 });
 
@@ -268,6 +273,12 @@ describe("invoiceQuantityMismatch", () => {
       { detailId: "501", itemNo: "MIRAI", quantity: 10 },
       { detailId: "502", itemNo: "MIRAI", quantity: 10 },
     ])).toMatch(/Accurate 20, pesanan 10/);
+    const fractional = [
+      { sku: "MIRAI", qty: 1.23456 },
+      { sku: "MIRAI", qty: 1.23456 },
+      { sku: "MIRAI", qty: 1.23456 },
+    ];
+    expect(invoiceQuantityMismatch(fractional, [{ detailId: "501", itemNo: "MIRAI", quantity: 3.7038 }])).toBeNull();
   });
 });
 

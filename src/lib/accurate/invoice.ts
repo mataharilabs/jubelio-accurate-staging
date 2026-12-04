@@ -145,7 +145,9 @@ function detailQuantity(row: Record<string, unknown>): number | null {
   const raw = row.quantity != null && row.quantity !== "" ? row.quantity : row.qty;
   if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
   if (typeof raw === "string") {
-    const parsed = Number(raw.trim().replace(",", "."));
+    const trimmed = raw.trim().replace(",", ".");
+    if (!trimmed) return null;
+    const parsed = Number(trimmed);
     return Number.isFinite(parsed) ? parsed : null;
   }
   return null;
@@ -232,7 +234,7 @@ function sumQtyByItem(lines: { itemNo: string; quantity: number }[]): Map<string
 
 /** Null when summed quantity per itemNo matches. Otherwise an Indonesian message naming the SKU and both quantities. */
 export function invoiceQuantityMismatch(lines: { sku: string; qty: number }[], accurate: ExistingInvoiceLine[]): string | null {
-  const wanted = sumQtyByItem(lines.map((line) => ({ itemNo: line.sku, quantity: line.qty })));
+  const wanted = sumQtyByItem(lines.map((line) => ({ itemNo: line.sku, quantity: Number(formatDecimal(line.qty, 4)) })));
   const got = sumQtyByItem(accurate);
   const skus = [...new Set([...wanted.keys(), ...got.keys()])].sort((a, b) => a.localeCompare(b, "id"));
   const parts = skus.flatMap((sku) => {
