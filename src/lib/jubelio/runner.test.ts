@@ -144,6 +144,97 @@ describe("detailChunk product cleanup", () => {
     expect(ensureAutoBundles.mock.invocationCallOrder[0]).toBeLessThan(importRawLines.mock.invocationCallOrder[0]);
   });
 
+  it("does not catalog or weight a bundle from a location outside the settings list", async () => {
+    const mixed = {
+      ...detailOrder,
+      items: [
+        {
+          ...detailOrder.items[0],
+          item_id: 11,
+          is_bundle: true,
+          item_code: "PAKET",
+          description: "Paket",
+          loc_name: "Lintas Sby",
+        },
+        {
+          ...detailOrder.items[0],
+          item_id: 22,
+          is_bundle: true,
+          item_code: "BUNDLE-MG-TP-GREY-3.25",
+          description: "Brand lain",
+          loc_name: "East Java & Co",
+        },
+      ],
+    };
+    const paths: string[] = [];
+    vi.spyOn(JubelioClient.prototype, "get").mockImplementation(async (path: string) => {
+      paths.push(path);
+      if (path.startsWith("/sales/orders/")) return mixed;
+      if (path === "/inventory/items/11") {
+        return {
+          item_code: "PAKET",
+          item_name: "Paket",
+          bundles: [
+            { item_code: "A", qty: 1, sell_price: 100 },
+            { item_code: "B", qty: 1, sell_price: 300 },
+          ],
+        };
+      }
+      throw new Error(`unexpected Jubelio path ${path}`);
+    });
+    const ensureAutoBundles = vi.fn(async () => ["PAKET"]);
+    vi.mocked(getStore).mockResolvedValue({
+      getSettings: async () => ({ jubelioLocations: ["Lintas Sby"] }),
+      importRawLines: vi.fn(async () => ({ newVersions: 0, reviews: 0 })),
+      ensureAutoBundles,
+      listWeights: async () => [],
+      listBundleComponents: async () => [],
+      listChannelMaps: async () => [],
+      listProvinceMaps: async () => [],
+      listCityMaps: async () => [],
+    } as unknown as DataStore);
+    const job = await detailJob();
+    await advancePull(job.id, 40_000);
+    expect(paths).not.toContain("/inventory/items/22");
+    expect(ensureAutoBundles).toHaveBeenCalledTimes(1);
+    expect(ensureAutoBundles).toHaveBeenCalledWith([expect.objectContaining({ bundleSku: "PAKET" })]);
+  });
+
+  it("still creates a bundle from an allowed location when settings locations are empty", async () => {
+    const bundleOrder = {
+      ...detailOrder,
+      items: [{
+        ...detailOrder.items[0],
+        item_id: 11,
+        is_bundle: true,
+        item_code: "PAKET",
+        description: "Paket",
+        loc_name: "Lintas Sby",
+      }],
+    };
+    vi.spyOn(JubelioClient.prototype, "get").mockImplementation(async (path: string) => {
+      if (path.startsWith("/sales/orders/")) return bundleOrder;
+      if (path === "/inventory/items/11") {
+        return { item_code: "PAKET", item_name: "Paket", bundles: [{ item_code: "A", qty: 1, sell_price: 100 }] };
+      }
+      throw new Error(`unexpected Jubelio path ${path}`);
+    });
+    const ensureAutoBundles = vi.fn(async () => ["PAKET"]);
+    vi.mocked(getStore).mockResolvedValue({
+      getSettings: async () => ({ jubelioLocations: [] }),
+      importRawLines: vi.fn(async () => ({ newVersions: 0, reviews: 0 })),
+      ensureAutoBundles,
+      listWeights: async () => [],
+      listBundleComponents: async () => [],
+      listChannelMaps: async () => [],
+      listProvinceMaps: async () => [],
+      listCityMaps: async () => [],
+    } as unknown as DataStore);
+    const job = await detailJob();
+    await advancePull(job.id, 40_000);
+    expect(ensureAutoBundles).toHaveBeenCalledWith([expect.objectContaining({ bundleSku: "PAKET" })]);
+  });
+
   it("does not clean up when the import saved no new version", async () => {
     const importRawLines = vi.fn(async () => ({ newVersions: 0, reviews: 0 }));
     vi.mocked(getStore).mockResolvedValue({

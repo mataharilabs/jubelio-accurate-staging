@@ -1,7 +1,7 @@
 import { getStore } from "@/lib/db";
 import { publishNotice } from "@/lib/access/store";
 import { AppError } from "@/lib/errors";
-import { DEFAULT_JUBELIO_LOCATIONS, orderToRawRows, wibDay, wibWindowUtc, type BundleRecord } from "@/lib/jubelio/adapter";
+import { DEFAULT_JUBELIO_LOCATIONS, ordersMatchingLocations, orderToRawRows, wibDay, wibWindowUtc, type BundleRecord } from "@/lib/jubelio/adapter";
 import { draftsForBundleOrders, stampBundleIdentity } from "@/lib/jubelio/bundle-catalog";
 import { JubelioClient } from "@/lib/jubelio/client";
 import {
@@ -185,7 +185,12 @@ async function detailChunk(job: PullJob, client: JubelioClient, deadline: number
         job.error = error instanceof Error ? error.message : "Detail gagal.";
       }
     }
-    const bundleIds = [...new Set(orders.flatMap((order) => (order.items ?? []).filter((item) => item.is_bundle && item.item_id).map((item) => item.item_id!)))];
+    const store = await getStore();
+    const settings = await store.getSettings();
+    // Empty Pengaturan uses the same default list as order lines. Null would keep every location; [] would drop every line.
+    const locations = settings.jubelioLocations?.length ? settings.jubelioLocations : DEFAULT_JUBELIO_LOCATIONS;
+    const bundleOrders = ordersMatchingLocations(orders, locations);
+    const bundleIds = [...new Set(bundleOrders.flatMap((order) => (order.items ?? []).filter((item) => item.is_bundle && item.item_id).map((item) => item.item_id!)))];
     const known = await bundleMap(bundleIds);
     const missing = bundleIds.filter((id) => !known.has(id));
     const fresh: BundleRecord[] = [];
@@ -208,19 +213,16 @@ async function detailChunk(job: PullJob, client: JubelioClient, deadline: number
       fresh.push(record);
       known.set(id, record);
     }
-    const stamped = stampBundleIdentity(orders, known);
+    const stamped = stampBundleIdentity(bundleOrders, known);
     const saving = new Map<number, BundleRecord>();
     for (const record of [...fresh, ...stamped]) saving.set(record.item_id, record);
     await saveBundles([...saving.values()]);
-    const store = await getStore();
     try {
-      const drafts = draftsForBundleOrders(orders, known);
+      const drafts = draftsForBundleOrders(bundleOrders, known);
       if (drafts.length) await store.ensureAutoBundles(drafts);
     } catch {
       // A missing bobot migration must not fail the order import. The admin can create the rows from the Bobot page.
     }
-    const settings = await store.getSettings();
-    const locations = settings.jubelioLocations?.length ? settings.jubelioLocations : DEFAULT_JUBELIO_LOCATIONS;
     const maps = await rapikanMaps(store);
     const rawRows = orders.flatMap((order) => orderToRawRows(order, known, { date: job.day, locations }).rows);
     if (rawRows.length) {
