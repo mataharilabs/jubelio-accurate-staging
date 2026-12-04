@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { buildInvoice, invoiceListQuery, readExistingInvoice } from "@/lib/accurate/invoice";
+import {
+  DETAIL_EMPTY_LINES,
+  DETAIL_ITEM_NO_AND_QTY,
+  DETAIL_NESTED_ITEM,
+  DETAIL_REJECTED,
+  DETAIL_WITHOUT_LINES,
+  DETAIL_WRAPPED_LIST,
+} from "@/lib/accurate/invoice-detail.fixtures";
+import { buildInvoice, invoiceListQuery, invoiceQuantityMismatch, parseSalesInvoiceDetail, readExistingInvoice, type ExistingInvoiceLine } from "@/lib/accurate/invoice";
 import { defaultSettings } from "@/lib/db/defaults";
-import type { OrderVersion } from "@/lib/db/types";
+import type { OrderLine, OrderVersion } from "@/lib/db/types";
 
 function version(patch: Partial<OrderVersion> = {}): OrderVersion {
   return {
@@ -155,4 +163,139 @@ describe("buildInvoice", () => {
     const draft = buildInvoice(current, defaultSettings());
     expect(draft.blockedReason).toMatch(/Bobot bundle tidak ada/);
   });
+
+  it("keeps the create payload unchanged when existing lines are passed without an Accurate id", () => {
+    const current = version();
+    const resolved = { customerNo: "C-ELOPS", customerName: "Elops" };
+    const created = buildInvoice(current, defaultSettings(), null, undefined, resolved);
+    const ignored = buildInvoice(current, defaultSettings(), null, undefined, resolved, [
+      { detailId: "501", itemNo: "FLMFDX003LS", quantity: 16 },
+    ]);
+    expect(ignored.action).toBe("create");
+    expect(ignored.fields).toEqual(created.fields);
+    expect(ignored.body).toBe(created.body);
+    expect(ignored.fields["detailItem[0].id"]).toBeUndefined();
+  });
+
+  it("updates the existing Mirai line in place instead of adding another", () => {
+    const same = buildInvoice(mirai(10), defaultSettings(), "99", undefined, { customerNo: "UMUM", customerName: "Pelanggan Umum" }, [
+      { detailId: "501", itemNo: "MIRAI", quantity: 10 },
+    ]);
+    expect(same.blockedReason).toBeNull();
+    expect(same.action).toBe("update");
+    expect(same.fields.id).toBe("99");
+    expect(same.fields["detailItem[0].id"]).toBe("501");
+    expect(same.fields["detailItem[0].itemNo"]).toBe("MIRAI");
+    expect(same.fields["detailItem[0].quantity"]).toBe("10");
+    expect(same.fields["detailItem[0].unitPrice"]).toBe("1000");
+    expect(same.fields["detailItem[0].itemCashDiscount"]).toBe("0");
+    expect(same.fields["detailItem[0].useTax1"]).toBe("true");
+    expect(same.fields["detailItem[1].itemNo"]).toBeUndefined();
+    expect(same.fields["detailItem[1]._status"]).toBeUndefined();
+    expect(same.body).toBe(new URLSearchParams(Object.entries(same.fields)).toString());
+
+    const reduced = buildInvoice(mirai(5), defaultSettings(), "99", undefined, { customerNo: "UMUM", customerName: "Pelanggan Umum" }, [
+      { detailId: "501", itemNo: "MIRAI", quantity: 10 },
+    ]);
+    expect(reduced.fields["detailItem[0].id"]).toBe("501");
+    expect(reduced.fields["detailItem[0].quantity"]).toBe("5");
+    expect(reduced.fields["detailItem[1].id"]).toBeUndefined();
+  });
+
+  it("deletes an Accurate line the web order no longer has and adds a web line without an id", () => {
+    const current = mirai(2);
+    current.lines = [{ ...miraiLine("BARU", 2), id: "new" }];
+    const draft = buildInvoice(current, defaultSettings(), "99", undefined, { customerNo: "UMUM", customerName: "Pelanggan Umum" }, [
+      { detailId: "501", itemNo: "MIRAI", quantity: 10 },
+    ]);
+    expect(draft.fields["detailItem[0].id"]).toBeUndefined();
+    expect(draft.fields["detailItem[0].itemNo"]).toBe("BARU");
+    expect(draft.fields["detailItem[0].quantity"]).toBe("2");
+    expect(draft.fields["detailItem[1].id"]).toBe("501");
+    expect(draft.fields["detailItem[1]._status"]).toBe("delete");
+    expect(draft.fields["detailItem[1].itemNo"]).toBeUndefined();
+    expect(draft.fields["detailItem[2].id"]).toBeUndefined();
+  });
+
+  it("pairs duplicate SKUs in sequence and deletes the leftover Accurate line", () => {
+    const current = mirai(3);
+    current.lines = [miraiLine("MIRAI", 3), { ...miraiLine("MIRAI", 4), id: "l2" }];
+    current.qty = 7;
+    const existing: ExistingInvoiceLine[] = [
+      { detailId: "a", itemNo: "MIRAI", quantity: 10 },
+      { detailId: "b", itemNo: "MIRAI", quantity: 4 },
+      { detailId: "c", itemNo: "LAIN", quantity: 1 },
+    ];
+    const draft = buildInvoice(current, defaultSettings(), "99", undefined, { customerNo: "UMUM", customerName: "Pelanggan Umum" }, existing);
+    expect(draft.fields["detailItem[0].id"]).toBe("a");
+    expect(draft.fields["detailItem[0].quantity"]).toBe("3");
+    expect(draft.fields["detailItem[1].id"]).toBe("b");
+    expect(draft.fields["detailItem[1].quantity"]).toBe("4");
+    expect(draft.fields["detailItem[2].id"]).toBe("c");
+    expect(draft.fields["detailItem[2]._status"]).toBe("delete");
+  });
 });
+
+describe("parseSalesInvoiceDetail", () => {
+  it("reads detail.do lines from nested item, itemNo, and a wrapped list", () => {
+    expect(parseSalesInvoiceDetail(DETAIL_NESTED_ITEM)).toEqual([
+      { detailId: "501", itemNo: "MIRAI", quantity: 10 },
+    ]);
+    expect(parseSalesInvoiceDetail(DETAIL_ITEM_NO_AND_QTY)).toEqual([
+      { detailId: "502", itemNo: "MIRAI", quantity: 5 },
+      { detailId: "503", itemNo: "LAIN", quantity: 1 },
+    ]);
+    expect(parseSalesInvoiceDetail(DETAIL_WRAPPED_LIST)).toEqual([
+      { detailId: "504", itemNo: "MIRAI", quantity: 2.5 },
+    ]);
+    expect(parseSalesInvoiceDetail(DETAIL_EMPTY_LINES)).toEqual([]);
+  });
+
+  it("rejects a failed envelope and a body without the detail rows", () => {
+    expect(() => parseSalesInvoiceDetail(DETAIL_REJECTED)).toThrow(/tidak ditemukan/);
+    expect(() => parseSalesInvoiceDetail(DETAIL_WITHOUT_LINES)).toThrow(/daftar baris/);
+    expect(() => parseSalesInvoiceDetail({ s: true, d: { detailItem: [{ id: 1, quantity: 1 }] } })).toThrow(/nomor barang/);
+  });
+});
+
+describe("invoiceQuantityMismatch", () => {
+  it("names the SKU and both quantities when the saved invoice does not match", () => {
+    const lines = [miraiLine("MIRAI", 10)];
+    expect(invoiceQuantityMismatch(lines, [{ detailId: "501", itemNo: "MIRAI", quantity: 10 }])).toBeNull();
+    expect(invoiceQuantityMismatch(lines, [{ detailId: "501", itemNo: "MIRAI", quantity: 20 }]))
+      .toBe("Qty faktur Accurate tidak sama dengan pesanan web setelah update (SKU MIRAI: Accurate 20, pesanan 10).");
+    expect(invoiceQuantityMismatch(lines, [
+      { detailId: "501", itemNo: "MIRAI", quantity: 10 },
+      { detailId: "502", itemNo: "MIRAI", quantity: 10 },
+    ])).toMatch(/Accurate 20, pesanan 10/);
+  });
+});
+
+function miraiLine(sku: string, qty: number): OrderLine {
+  return {
+    id: "l",
+    sku,
+    productName: sku,
+    qty,
+    unitPrice: 1000,
+    subTotal: qty * 1000,
+    unitDiskon: 0,
+    revenuePerUnit: 1000,
+    missingWeight: false,
+    bundleKey: null,
+    unitCogs: null,
+    flags: [],
+  };
+}
+
+function mirai(qty: number): OrderVersion {
+  return version({
+    customerName: "",
+    lokasiGudang: null,
+    qty,
+    revenue: qty * 1000,
+    totalNilaiPesanan: qty * 1000,
+    totalDiskon: 0,
+    lines: [miraiLine("MIRAI", qty)],
+  });
+}

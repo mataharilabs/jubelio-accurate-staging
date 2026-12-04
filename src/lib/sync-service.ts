@@ -1,6 +1,6 @@
-import { createCustomer, findCustomersByName, findSalesInvoiceByNumber, openDatabase, refreshTokens, saveSalesInvoice, tokenNeedsRefresh } from "@/lib/accurate/client";
+import { createCustomer, findCustomersByName, findSalesInvoiceByNumber, openDatabase, readSalesInvoiceDetail, refreshTokens, saveSalesInvoice, tokenNeedsRefresh } from "@/lib/accurate/client";
 import { buyerName, missingCustomerScopes, normalizeCustomerKey, resolveBuyerCustomer } from "@/lib/accurate/customer";
-import { buildInvoice, invoiceNumberError, invoiceUrl } from "@/lib/accurate/invoice";
+import { buildInvoice, invoiceNumberError, invoiceQuantityMismatch, invoiceUrl, type ExistingInvoiceLine } from "@/lib/accurate/invoice";
 import { getStore } from "@/lib/db";
 import type { SyncWrite } from "@/lib/db/store";
 import { accurateConfigured, accurateEnv, missingAccurateEnv, salesPushEnabled } from "@/lib/env";
@@ -114,11 +114,6 @@ export async function executeSync(nos: string[], by: string) {
           action = "update";
         }
       }
-      const draft = buildInvoice(version, settings, accurateId, invoiceUrl(opened.host), {
-        customerNo: resolved.customerNo,
-        customerName: resolved.customerName,
-      });
-      if (draft.blockedReason) throw new AppError(draft.blockedReason);
       if (reusedNumber && accurateId) {
         await store.logSync({
           actor: by,
@@ -127,7 +122,67 @@ export async function executeSync(nos: string[], by: string) {
           note: `Faktur Accurate nomor ${reusedNumber} sudah ada (id ${accurateId}). Dipakai untuk update, bukan membuat duplikat.`,
         });
       }
+      const customer = { customerNo: resolved.customerNo, customerName: resolved.customerName };
+      const preview = buildInvoice(version, settings, accurateId, invoiceUrl(opened.host), customer);
+      if (preview.blockedReason) throw new AppError(preview.blockedReason);
+      let existingLines: ExistingInvoiceLine[] | undefined;
+      if (accurateId) {
+        try {
+          existingLines = await readSalesInvoiceDetail(tokens.accessToken, opened.host, opened.session, accurateId);
+        } catch (error) {
+          const detail = safeSyncError(error);
+          throw new AppError(detail
+            ? `Gagal membaca baris faktur Accurate. Update dibatalkan agar baris tidak bertambah. ${detail}`
+            : "Gagal membaca baris faktur Accurate. Update dibatalkan agar baris tidak bertambah.");
+        }
+      }
+      const draft = existingLines
+        ? buildInvoice(version, settings, accurateId, invoiceUrl(opened.host), customer, existingLines)
+        : preview;
+      if (draft.blockedReason) throw new AppError(draft.blockedReason);
       const saved = await saveSalesInvoice(tokens.accessToken, opened.host, opened.session, draft);
+      if (accurateId) {
+        const savedId = saved.accurateId ?? accurateId;
+        let after: ExistingInvoiceLine[];
+        try {
+          after = await readSalesInvoiceDetail(tokens.accessToken, opened.host, opened.session, savedId);
+        } catch (error) {
+          const detail = safeSyncError(error);
+          writes.push({
+            noPesanan: version.noPesanan,
+            versionId: version.id,
+            category,
+            action,
+            status: "gagal",
+            accurateId: savedId,
+            accurateNumber: saved.accurateNumber,
+            error: detail
+              ? `Faktur tersimpan, tetapi baris Accurate tidak bisa dibaca ulang. ${detail}`
+              : "Faktur tersimpan, tetapi baris Accurate tidak bisa dibaca ulang.",
+          });
+          continue;
+        }
+        const mismatch = invoiceQuantityMismatch(version.lines, after);
+        if (mismatch) {
+          writes.push({
+            noPesanan: version.noPesanan,
+            versionId: version.id,
+            category,
+            action,
+            status: "gagal",
+            accurateId: savedId,
+            accurateNumber: saved.accurateNumber,
+            error: mismatch,
+          });
+          continue;
+        }
+        await store.logSync({
+          actor: by,
+          action: "sync",
+          noPesanan: version.noPesanan,
+          note: "Baris faktur Accurate diganti sesuai pesanan web, bukan ditambah.",
+        });
+      }
       writes.push({
         noPesanan: version.noPesanan,
         versionId: version.id,
@@ -153,4 +208,11 @@ export async function executeSync(nos: string[], by: string) {
   }
   const batch = await store.recordSync(by, writes, writes.some((item) => item.status === "gagal") ? "Sebagian gagal" : "Selesai");
   return { batch, items: writes };
+}
+
+/** Accurate error text for a sync log. Drops anything that looks like a credential. */
+function safeSyncError(error: unknown): string {
+  const message = error instanceof Error ? error.message.trim() : "";
+  if (!message || /bearer|access_token|refresh_token|authorization|client_secret/i.test(message)) return "";
+  return message.slice(0, 300);
 }
