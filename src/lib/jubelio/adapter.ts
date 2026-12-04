@@ -125,6 +125,18 @@ export function itemMatchesLocations(
   return locations.includes(loc);
 }
 
+/** Orders reduced to items that pass the same location rule as imported lines. */
+export function ordersMatchingLocations<T extends { location_name?: string | null; items?: Array<{ loc_name?: string | null }> | null }>(
+  orders: readonly T[],
+  locations: readonly string[] | null | undefined,
+): T[] {
+  return orders.flatMap((order) => {
+    const items = (order.items ?? []).filter((item) => itemMatchesLocations(item, order, locations));
+    if (!items.length) return [];
+    return [{ ...order, items }];
+  });
+}
+
 export function orderToRawRows(order: ApiOrder, bundles: Map<number, BundleRecord>, options?: { date?: string | null; locations?: string[] | null }): { rows: RawSalesRow[]; missingBundles: string[] } {
   const tanggal = wibDate(order.transaction_date);
   if (options?.date && wibDay(order.transaction_date) !== options.date) return { rows: [], missingBundles: [] };
