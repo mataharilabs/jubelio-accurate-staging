@@ -8,6 +8,7 @@ import type { AppMeta, SyncReviewRow } from "@/lib/db/types";
 import type { SyncReviewPage } from "@/lib/db/store";
 import { invoiceTotals } from "@/lib/accurate/invoice";
 import { accurateIntent, SYNC_FAILED_REASON, syncReason } from "@/lib/domain/phase3";
+import { SYNC_COLUMNS, parseSyncSort, toggleSyncSort, type SyncSortField } from "@/lib/domain/sync-sort";
 import { syncLogEmptyText, syncQueueEmptyText } from "@/lib/domain/sync-queue";
 import { rp } from "@/lib/format";
 
@@ -89,6 +90,7 @@ export function SyncView() {
   const [channel, setChannel] = useState("");
   const [reason, setReason] = useState("");
   const [action, setAction] = useState("");
+  const [sort, setSort] = useState("");
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize, hydrated] = usePageSize("sync-queue", 25);
   const [loading, setLoading] = useState(true);
@@ -121,6 +123,7 @@ export function SyncView() {
     if (channel) params.set("channel", channel);
     if (reason) params.set("reason", reason);
     if (action) params.set("action", action);
+    if (sort) params.set("sort", sort);
     try {
       const [metaResult, reviewResult, historyResult] = await Promise.allSettled([
         api<SyncMeta>("/api/meta"),
@@ -165,7 +168,7 @@ export function SyncView() {
     } finally {
       if (id === requestRef.current) setLoading(false);
     }
-  }, [action, channel, debouncedQ, from, page, pageSize, reason, store, to]);
+  }, [action, channel, debouncedQ, from, page, pageSize, reason, sort, store, to]);
 
   metaRef.current = meta;
   loadRef.current = load;
@@ -182,6 +185,12 @@ export function SyncView() {
 
   const ppn = meta?.ppnReportDate || null;
   const described = useMemo(() => rows.map((row) => queueItem(row, ppn)), [rows, ppn]);
+  const parsedSort = parseSyncSort(sort);
+
+  function onSort(field: SyncSortField) {
+    setSort((current) => toggleSyncSort(current, field));
+    setPage(0);
+  }
 
   const logPage = useClientPage(log, "sync-log", 50);
   const chosen = [...selected.values()];
@@ -302,7 +311,22 @@ export function SyncView() {
       <TableShell loading={loading}>
         <div className="tscroll">
           <table className="cards small">
-            <thead><tr><th><input type="checkbox" aria-label="Pilih semua di halaman ini" checked={allOnPage} disabled={!pageNos.length} onChange={(event) => togglePage(event.target.checked)} /></th><th>No Pesanan</th><th>Tgl Pesanan</th><th>Toko</th><th>Channel</th><th>Status</th><th className="n">Revenue Bersih</th><th>Alasan</th><th>Tutup buku</th><th>Tindakan di Accurate</th><th>Tgl Updated</th><th>Tgl Synced</th><th></th></tr></thead>
+            <thead>
+              <tr>
+                <th><input type="checkbox" aria-label="Pilih semua di halaman ini" checked={allOnPage} disabled={!pageNos.length} onChange={(event) => togglePage(event.target.checked)} /></th>
+                {SYNC_COLUMNS.map((column) => {
+                  const active = parsedSort.field === column.id;
+                  return (
+                    <th key={column.id} className={column.numeric ? "n" : undefined}>
+                      <button type="button" className="btn sm" onClick={() => onSort(column.id)}>
+                        {column.label}{active ? (parsedSort.desc ? " ↓" : " ↑") : ""}
+                      </button>
+                    </th>
+                  );
+                })}
+                <th></th>
+              </tr>
+            </thead>
             <tbody>
               {described.map(({ row, intent, why }) => {
                 const closed = row.day && ppn ? row.day <= ppn : false;

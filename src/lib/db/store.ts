@@ -45,6 +45,8 @@ export type SyncReviewQuery = {
   reason?: string;
   action?: string;
   days?: string[];
+  /** Canonical sync sort (`day`, `-revenue`, …). Empty keeps Tgl Pesanan newest first. */
+  sort?: string;
 };
 
 export type SyncReviewPage = {
