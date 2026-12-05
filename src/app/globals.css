@@ -320,7 +320,6 @@ tr.deleted td { color: #9aa1b2; }
 .pub-foot { margin-top: auto; padding: 18px 28px 28px; border-top: 1px solid var(--line); color: var(--mut); font-size: 12.5px; }
 .pub-foot nav { display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 8px; }
 .pub-foot a { color: var(--pri); text-decoration: none; font-weight: 600; }
-.pub .todo { color: #8a4b00; background: var(--warnb); border-radius: 6px; padding: 1px 6px; font-weight: 700; }
 @media (max-width: 720px) {
   .pub-top { flex-direction: column; align-items: flex-start; padding: 14px 16px; }
   .pub main { margin-top: 18px; }

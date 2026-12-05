@@ -1,8 +1,11 @@
 import Link from "next/link";
 import { PublicNav } from "@/components/public-nav";
 
-/** No contact address is stored in this repository. Replace before the Accurate Store listing goes live. */
-export const PUBLIC_CONTACT_TODO = "TODO: isi email kontak";
+export const PUBLIC_CONTACT_EMAIL = "lintasecommerce@gmail.com";
+
+export function PublicContactLink() {
+  return <a href={`mailto:${PUBLIC_CONTACT_EMAIL}`}>{PUBLIC_CONTACT_EMAIL}</a>;
+}
 
 export function PublicFrame({ children }: { children: React.ReactNode }) {
   return (
@@ -21,7 +24,7 @@ export function PublicFrame({ children }: { children: React.ReactNode }) {
       <footer className="pub-foot">
         <PublicNav placement="footer" />
         <p>
-          Kontak: <span className="todo">{PUBLIC_CONTACT_TODO}</span>. Alamat email belum ada di repositori. Pemilik aplikasi mengisinya sebelum halaman ini dipakai di Accurate Store.
+          Kontak: <PublicContactLink />
         </p>
         <p>AsiaCommerce · Jubelio → Accurate. Alat internal untuk admin, bukan toko untuk pembeli.</p>
       </footer>

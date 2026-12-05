@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { PUBLIC_CONTACT_TODO } from "@/components/public-frame";
+import { PublicContactLink } from "@/components/public-frame";
 
 export const metadata: Metadata = {
   title: "Syarat & Ketentuan · Jubelio → Accurate",
@@ -92,7 +92,7 @@ export default function SyaratPage() {
           <li>Cookie: cookie sesi httpOnly untuk status masuk, cookie singkat untuk state OAuth, dan cookie singkat untuk ID database bila integrasi dimulai dari Accurate Store.</li>
         </ul>
         <p>
-          Pertanyaan tentang data dapat dikirim ke <span className="todo">{PUBLIC_CONTACT_TODO}</span>. Alamat email kontak belum diisi di repositori.
+          Pertanyaan tentang data dapat dikirim ke <PublicContactLink />.
         </p>
       </section>
     </>
