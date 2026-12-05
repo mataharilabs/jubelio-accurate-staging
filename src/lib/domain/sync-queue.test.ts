@@ -12,6 +12,7 @@ import {
 import {
   displayedQueue,
   pageSyncReview,
+  queueSortInput,
   syncExportPageSize,
   syncExportRestPages,
   syncLogEmptyText,
@@ -24,6 +25,7 @@ import {
   sqlSyncReason,
   type QueueSnapshot,
 } from "@/lib/domain/sync-queue";
+import { SYNC_COLUMNS, normalizeSyncSort, parseSyncSort, syncSortKey, toggleSyncSort } from "@/lib/domain/sync-sort";
 
 function line(patch: Partial<OrderLine> = {}): OrderLine {
   return {
@@ -278,7 +280,159 @@ describe("sync queue parity", () => {
     expect(syncLogEmptyText(true)).toBe("Gagal memuat log sinkron.");
     expect(syncLogEmptyText(false)).toBe("Belum ada log.");
   });
+
+  it("uses the same sort keys as the SQL-shaped reason, action, and tutup buku", () => {
+    const synced = version({ id: "v0", isCurrent: false, contentUpdatedAt: "2026-11-01T00:00:00.000Z" });
+    const rows: QueueSnapshot[] = [
+      snapshot(),
+      snapshot({ current: version({ dataStatus: "deleted" }) }),
+      snapshot({ current: version({ source: "manual_delete" }) }),
+      snapshot({
+        current: version({ contentUpdatedAt: "2026-11-02T00:00:00.000Z" }),
+        synced,
+        syncedAt: "2026-11-03T00:00:00.000Z",
+      }),
+      snapshot({
+        current: version({ contentUpdatedAt: "2026-11-04T00:00:00.000Z", lines: [line({ qty: 9 })], qty: 9, revenue: 9000 }),
+        synced,
+        syncedAt: "2026-11-03T00:00:00.000Z",
+        accurateNumber: "INV-1",
+      }),
+      snapshot({
+        current: version({ status: "RETURNED", contentUpdatedAt: "2026-11-04T00:00:00.000Z", day: "2026-09-01" }),
+        synced,
+        syncedAt: "2026-11-03T00:00:00.000Z",
+        accurateNumber: "INV-2",
+        ppnReportDate: "2026-09-30",
+      }),
+      snapshot({
+        current: version({ status: "CANCELED", contentUpdatedAt: "2026-11-04T00:00:00.000Z", day: "2026-09-01" }),
+        synced,
+        syncedAt: "2026-11-03T00:00:00.000Z",
+        accurateNumber: "INV-3",
+        ppnReportDate: "2026-09-30",
+      }),
+      snapshot({
+        batchItems: [{ versionId: "v1", at: "2026-11-16T01:00:00.000Z", status: "gagal", error: "Pelanggan tidak ada" }],
+      }),
+      snapshot({
+        current: version({ lossSibling: true, channel: "Internal", storeName: "Barang Hilang" }),
+      }),
+      snapshot({ syncedAt: null, current: version({ revenue: Number.NaN }) }),
+    ];
+    for (const row of rows) {
+      const pageKey = queueSortInput(row, "page");
+      const sqlKey = queueSortInput(row, "sql");
+      expect(sqlKey).toEqual(pageKey);
+      if (!pageKey || !sqlKey) continue;
+      for (const column of SYNC_COLUMNS) {
+        expect(syncSortKey(sqlKey, column.id)).toEqual(syncSortKey(pageKey, column.id));
+      }
+    }
+    expect(parseSyncSort("nope")).toEqual({ field: "day", desc: true });
+    expect(normalizeSyncSort("  -store ")).toBe("-store");
+    expect(toggleSyncSort("", "day")).toBe("day");
+    expect(toggleSyncSort("day", "day")).toBe("");
+    expect(toggleSyncSort("", "revenue")).toBe("-revenue");
+    expect(toggleSyncSort("-revenue", "revenue")).toBe("revenue");
+    expect(toggleSyncSort("", "updatedAt")).toBe("updatedAt");
+    expect(toggleSyncSort("updatedAt", "updatedAt")).toBe("-updatedAt");
+  });
+
+  it("sorts every column, keeps nulls last, and breaks ties on no pesanan", () => {
+    const ppn = "2026-09-30";
+    const rows = [
+      sortRow({ noPesanan: "SO-B", day: "2026-11-02", storeName: "Toko B", channel: "Shopee", status: "SHIPPED", revenue: 5, contentUpdatedAt: "2026-12-02T00:00:00.000Z" }),
+      sortRow({ noPesanan: "SO-A", day: "2026-11-01", storeName: "Toko A", channel: "Blibli", status: "COMPLETED", revenue: 1, contentUpdatedAt: "2026-12-01T00:00:00.000Z" }),
+      sortRow({ noPesanan: "SO-C", day: "", storeName: "", channel: "", status: "", revenue: null, contentUpdatedAt: null }),
+      sortRow({ noPesanan: "SO-D", day: "2026-09-01", storeName: "Toko A", channel: "Shopee", status: "COMPLETED", revenue: 5, contentUpdatedAt: "2026-12-03T00:00:00.000Z" }, { baseline: true, syncedAt: "2026-11-01T00:00:00.000Z" }),
+      sortRow({ noPesanan: "SO-E", day: "2026-11-03", storeName: "Toko C", channel: "Tokopedia", status: "PAID", revenue: 9, contentUpdatedAt: "2026-12-04T00:00:00.000Z" }, { error: "gagal", syncedAt: "2026-11-20T00:00:00.000Z" }),
+    ];
+    const expectOrder = (sort: string, nos: string[]) => {
+      expect(pageSyncReview(rows, { page: 0, pageSize: 10, sort }, ppn).rows.map((row) => row.noPesanan)).toEqual(nos);
+    };
+    expectOrder("noPesanan", ["SO-A", "SO-B", "SO-C", "SO-D", "SO-E"]);
+    expectOrder("-noPesanan", ["SO-E", "SO-D", "SO-C", "SO-B", "SO-A"]);
+    expectOrder("day", ["SO-D", "SO-A", "SO-B", "SO-E", "SO-C"]);
+    expectOrder("-day", ["SO-E", "SO-B", "SO-A", "SO-D", "SO-C"]);
+    expectOrder("", ["SO-E", "SO-B", "SO-A", "SO-D", "SO-C"]);
+    expectOrder("store", ["SO-A", "SO-D", "SO-B", "SO-E", "SO-C"]);
+    expectOrder("-store", ["SO-E", "SO-B", "SO-A", "SO-D", "SO-C"]);
+    expectOrder("channel", ["SO-A", "SO-B", "SO-D", "SO-E", "SO-C"]);
+    expectOrder("-channel", ["SO-E", "SO-B", "SO-D", "SO-A", "SO-C"]);
+    expectOrder("status", ["SO-A", "SO-D", "SO-E", "SO-B", "SO-C"]);
+    expectOrder("-status", ["SO-B", "SO-E", "SO-A", "SO-D", "SO-C"]);
+    expectOrder("revenue", ["SO-A", "SO-B", "SO-D", "SO-E", "SO-C"]);
+    expectOrder("-revenue", ["SO-E", "SO-B", "SO-D", "SO-A", "SO-C"]);
+    expectOrder("updatedAt", ["SO-A", "SO-B", "SO-D", "SO-E", "SO-C"]);
+    expectOrder("-updatedAt", ["SO-E", "SO-D", "SO-B", "SO-A", "SO-C"]);
+    expectOrder("syncedAt", ["SO-D", "SO-E", "SO-A", "SO-B", "SO-C"]);
+    expectOrder("-syncedAt", ["SO-E", "SO-D", "SO-A", "SO-B", "SO-C"]);
+    expectOrder("closed", ["SO-A", "SO-B", "SO-C", "SO-E", "SO-D"]);
+    expectOrder("-closed", ["SO-D", "SO-A", "SO-B", "SO-C", "SO-E"]);
+    expectOrder("reason", ["SO-A", "SO-B", "SO-C", "SO-D", "SO-E"]);
+    expectOrder("-reason", ["SO-E", "SO-D", "SO-A", "SO-B", "SO-C"]);
+    expectOrder("action", ["SO-A", "SO-B", "SO-C", "SO-E", "SO-D"]);
+    expectOrder("-action", ["SO-D", "SO-A", "SO-B", "SO-C", "SO-E"]);
+  });
+
+  it("keeps page 2 in the same order and sorts only the filtered rows", () => {
+    const rows = Array.from({ length: 12 }, (_, index) => sortRow({
+      noPesanan: `SO-${String(index).padStart(2, "0")}`,
+      day: `2026-11-${String((index % 9) + 1).padStart(2, "0")}`,
+      storeName: index % 2 ? "Toko A" : "Toko B",
+      revenue: index,
+    }));
+    const full = pageSyncReview(rows, { page: 0, pageSize: 25, sort: "noPesanan" }).rows.map((row) => row.noPesanan);
+    const first = pageSyncReview(rows, { page: 0, pageSize: 10, sort: "noPesanan" }).rows.map((row) => row.noPesanan);
+    const second = pageSyncReview(rows, { page: 1, pageSize: 10, sort: "noPesanan" }).rows.map((row) => row.noPesanan);
+    expect([...first, ...second]).toEqual(full);
+    expect(first).toHaveLength(10);
+    expect(second).toEqual(["SO-10", "SO-11"]);
+    const filtered = pageSyncReview(rows, { page: 0, pageSize: 25, store: "Toko A", sort: "-revenue" });
+    expect(filtered.rows.every((row) => row.current.storeName === "Toko A")).toBe(true);
+    expect(filtered.total).toBe(6);
+    const revenue = filtered.rows.map((row) => row.current.revenue ?? 0);
+    expect(revenue).toEqual([...revenue].sort((a, b) => b - a));
+    const tied = [
+      sortRow({ noPesanan: "SO-B", day: "2026-11-02", revenue: 10 }),
+      sortRow({ noPesanan: "SO-A", day: "2026-11-02", revenue: 10 }),
+    ];
+    expect(pageSyncReview(tied, { page: 0, pageSize: 10, sort: "revenue" }).rows.map((row) => row.noPesanan)).toEqual(["SO-A", "SO-B"]);
+    expect(pageSyncReview(tied, { page: 0, pageSize: 10, sort: "-revenue" }).rows.map((row) => row.noPesanan)).toEqual(["SO-A", "SO-B"]);
+    expect(pageSyncReview(tied, { page: 0, pageSize: 10, sort: "not-a-column" }).rows.map((row) => row.noPesanan)).toEqual(["SO-A", "SO-B"]);
+  });
 });
+
+function sortRow(patch: Partial<OrderVersion> & { revenue?: number | null }, extra: { baseline?: boolean; syncedAt?: string | null; error?: string | null } = {}) {
+  const current = version({
+    contentUpdatedAt: "2026-12-01T00:00:00.000Z",
+    ...patch,
+    revenue: patch.revenue === null ? 0 : patch.revenue,
+  });
+  if (patch.revenue === null) (current as { revenue: number | null }).revenue = null;
+  if (patch.contentUpdatedAt === null) current.contentUpdatedAt = null;
+  const synced = extra.baseline
+    ? version({ id: `${current.id}-old`, isCurrent: false, noPesanan: current.noPesanan, qty: current.qty + 1, lines: [line({ qty: current.qty + 1 })] })
+    : null;
+  const state = extra.syncedAt || extra.baseline
+    ? {
+      noPesanan: current.noPesanan,
+      lastSyncedVersionId: synced?.id ?? null,
+      accurateId: null,
+      accurateNumber: extra.baseline ? "INV" : null,
+      lastSyncStatus: null,
+      decision: null,
+      decisionVersionId: null,
+      updatedAt: current.createdAt,
+      syncedAt: extra.syncedAt ?? null,
+    }
+    : null;
+  const row = reviewRow(current, synced, state);
+  if (!row) throw new Error(`expected a review row for ${current.noPesanan}`);
+  if (extra.error) row.lastSyncError = extra.error;
+  return row;
+}
 
 function reviewOnly(index: number) {
   const current = version({

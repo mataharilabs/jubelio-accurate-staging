@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getStore } from "@/lib/db";
+import { normalizeSyncSort } from "@/lib/domain/sync-sort";
 import { fail, requirePermission } from "@/lib/http";
 import { clampPageSize } from "@/lib/page-size";
 
@@ -21,6 +22,7 @@ export async function GET(request: Request) {
       reason: url.searchParams.get("reason") ?? "",
       action: url.searchParams.get("action") ?? "",
       days: (url.searchParams.get("days") ?? "").split(",").filter(Boolean),
+      sort: normalizeSyncSort(url.searchParams.get("sort")),
     });
     return NextResponse.json(result);
   } catch (error) {

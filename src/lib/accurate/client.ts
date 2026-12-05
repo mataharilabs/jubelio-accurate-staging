@@ -12,10 +12,12 @@ import {
   encodeBody,
   invoiceListQuery,
   invoiceUrl,
+  parseSalesInvoiceDetail,
   readExistingInvoice,
   SALES_INVOICE_DETAIL_PATH,
   SALES_INVOICE_LIST_PATH,
   type ExistingInvoice,
+  type ExistingInvoiceLine,
   type InvoiceDraft,
 } from "@/lib/accurate/invoice";
 import type { AccurateTokens } from "@/lib/db/types";
@@ -207,6 +209,21 @@ export async function findSalesInvoiceByNumber(
   const listUrl = invoiceApiUrl(host, SALES_INVOICE_LIST_PATH, invoiceListQuery(number));
   const listed = await accurateGet(listUrl, accessToken, session);
   return readExistingInvoice(listed, number);
+}
+
+/** GET sales-invoice/detail.do?id= so an update can send each existing line's id. Read only. */
+export async function readSalesInvoiceDetail(
+  accessToken: string,
+  host: string,
+  session: string,
+  id: string,
+): Promise<ExistingInvoiceLine[]> {
+  const json = await accurateGet(
+    invoiceApiUrl(host, SALES_INVOICE_DETAIL_PATH, `id=${encodeURIComponent(id)}`),
+    accessToken,
+    session,
+  );
+  return parseSalesInvoiceDetail(json);
 }
 
 export async function deleteSalesInvoice(

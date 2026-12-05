@@ -915,6 +915,7 @@ export class SupabaseStore implements DataStore {
         action: query.action ?? "",
         days: query.days ?? [],
         ppnReportDate,
+        sort: query.sort ?? "",
       },
     });
     if (error) explainQueue(error, "membaca antrian sync");

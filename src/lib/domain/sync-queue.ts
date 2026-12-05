@@ -3,11 +3,13 @@ import type { OrderVersion, SyncCategory, SyncReviewRow, SyncState } from "@/lib
 import { diffVersions } from "@/lib/domain/orders";
 import { accurateIntent, needsAccurateSync, syncFailureForVersion, syncReason, type SyncAttempt } from "@/lib/domain/phase3";
 import { reviewRow } from "@/lib/domain/review-rows";
+import { compareSyncInputs, parseSyncSort, toSyncSortInput, type SyncSortInput } from "@/lib/domain/sync-sort";
 import { clampPageSize } from "@/lib/page-size";
 
 /**
  * SQL-shaped copies of the queue rules. supabase/migrations/0015_sync_queue.sql
- * must stay aligned with these functions. The parity test compares them with
+ * and the sort keys in supabase/migrations/0029_sync_queue_sort.sql must stay
+ * aligned with these functions. The parity test compares them with
  * needsAccurateSync, syncFailureForVersion, syncReason, and accurateIntent.
  */
 export function sqlQueueMember(input: {
@@ -178,11 +180,48 @@ export function sqlDisplayedQueue(input: QueueSnapshot): QueueDecision {
   };
 }
 
+/**
+ * Sort record for one queue row. `sql` uses the SQL-shaped reason and action
+ * (sync_review_reason / sync_accurate_action). `page` uses the labels the menu shows.
+ * closed is order day <= ppnReportDate, matching the Tutup buku column.
+ */
+export function queueSortInput(input: QueueSnapshot, source: "page" | "sql" = "page"): SyncSortInput | null {
+  const decision = source === "sql" ? sqlDisplayedQueue(input) : displayedQueue(input);
+  if (!decision.shown || decision.reason == null || decision.action == null) return null;
+  return toSyncSortInput({
+    noPesanan: input.current.noPesanan,
+    day: input.current.day,
+    store: input.current.storeName,
+    channel: input.current.channel,
+    status: input.current.status,
+    revenue: input.current.revenue,
+    reason: decision.reason,
+    action: decision.action,
+    updatedAt: input.current.contentUpdatedAt ?? null,
+    syncedAt: input.syncedAt ?? null,
+  }, input.ppnReportDate);
+}
+
 export type DescribedReview = {
   row: SyncReviewRow;
   why: string;
   action: string;
 };
+
+function describedSortInput(item: DescribedReview, ppnReportDate?: string | null): SyncSortInput {
+  return toSyncSortInput({
+    noPesanan: item.row.noPesanan,
+    day: item.row.day,
+    store: item.row.current.storeName,
+    channel: item.row.current.channel,
+    status: item.row.current.status,
+    revenue: item.row.current.revenue,
+    reason: item.why,
+    action: item.action,
+    updatedAt: item.row.current.contentUpdatedAt,
+    syncedAt: item.row.syncedAt,
+  }, ppnReportDate);
+}
 
 export function describeReviewRow(row: SyncReviewRow, ppnReportDate?: string | null): DescribedReview {
   const everSynced = Boolean(row.baseline || row.accurateNumber);
@@ -253,9 +292,11 @@ export function pageSyncReview(rows: SyncReviewRow[], query: SyncReviewQuery, pp
   const filtered = scoped.filter((item) => matchesReview(item, query, true));
   const stores = [...new Set(scoped.map((item) => item.row.current.storeName).filter(Boolean))].sort();
   const channels = [...new Set(scoped.map((item) => item.row.current.channel).filter(Boolean))].sort();
+  const parsed = parseSyncSort(query.sort);
+  const sorted = [...filtered].sort((a, b) => compareSyncInputs(describedSortInput(a, ppnReportDate), describedSortInput(b, ppnReportDate), parsed.field, parsed.desc));
   const start = page * pageSize;
   return {
-    rows: filtered.slice(start, start + pageSize).map((item) => item.row),
+    rows: sorted.slice(start, start + pageSize).map((item) => item.row),
     total: filtered.length,
     page,
     pageSize,

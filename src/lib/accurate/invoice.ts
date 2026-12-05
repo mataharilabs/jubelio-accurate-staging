@@ -85,6 +85,13 @@ export function invoiceListQuery(number: string): string {
 
 export type ExistingInvoice = { id: string; number: string };
 
+/** One sales-invoice/detail.do line. `detailId` is detailItem[].id, sent back on update. */
+export type ExistingInvoiceLine = {
+  detailId: string;
+  itemNo: string;
+  quantity: number;
+};
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
@@ -123,6 +130,123 @@ export function readExistingInvoice(body: unknown, number: string): ExistingInvo
   return null;
 }
 
+function detailItemNo(row: Record<string, unknown>): string {
+  const direct = text(row.itemNo);
+  if (direct) return direct;
+  const item = asRecord(row.item);
+  if (item) {
+    const nested = text(item.no || item.itemNo || item.number);
+    if (nested) return nested;
+  }
+  return text(row.no);
+}
+
+function detailQuantity(row: Record<string, unknown>): number | null {
+  const raw = row.quantity != null && row.quantity !== "" ? row.quantity : row.qty;
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim().replace(",", ".");
+    if (!trimmed) return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+/** detailItem array on an invoice object, or on the first invoice inside a list. */
+function detailItemList(value: unknown): unknown[] | undefined {
+  const record = asRecord(value);
+  if (record && Object.prototype.hasOwnProperty.call(record, "detailItem")) {
+    if (!Array.isArray(record.detailItem)) {
+      throw new AppError("Detail faktur Accurate tidak berisi daftar baris.");
+    }
+    return record.detailItem;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const nested = detailItemList(item);
+      if (nested) return nested;
+    }
+  }
+  return undefined;
+}
+
+function parseDetailLine(value: unknown, index: number): ExistingInvoiceLine {
+  const row = asRecord(value);
+  if (!row) throw new AppError(`Baris faktur Accurate ke-${index + 1} tidak bisa dibaca. Update dibatalkan.`);
+  const detailId = text(row.id != null && row.id !== "" ? row.id : row.detailId);
+  const itemNo = detailItemNo(row);
+  if (!detailId || !itemNo) {
+    throw new AppError("Ada baris faktur Accurate tanpa id atau nomor barang. Update dibatalkan.");
+  }
+  const quantity = detailQuantity(row);
+  if (quantity == null) {
+    throw new AppError(`Qty SKU ${itemNo} pada faktur Accurate tidak bisa dibaca. Update dibatalkan.`);
+  }
+  return { detailId, itemNo, quantity };
+}
+
+/**
+ * Lines from sales-invoice/detail.do.
+ * Accepts detailItem[].id (or detailId), item.no or itemNo, and quantity (or qty).
+ * Throws when Accurate did not return s:true or a detailItem array.
+ */
+export function parseSalesInvoiceDetail(body: unknown): ExistingInvoiceLine[] {
+  const json = asRecord(body) ?? {};
+  if (json.s !== true) {
+    const detail = Array.isArray(json.d) ? json.d.map((item) => text(item)).filter(Boolean).join(" ") : text(json.d);
+    throw new AppError(detail || "Accurate menolak detail faktur.");
+  }
+  const rows = detailItemList(json.d) ?? detailItemList(json.r) ?? detailItemList(json);
+  if (!rows) throw new AppError("Detail faktur Accurate tidak berisi daftar baris.");
+  return rows.map((row, index) => parseDetailLine(row, index));
+}
+
+/**
+ * Match web lines to existing Accurate lines by itemNo, in order.
+ * Duplicate SKUs pair with the next unused Accurate line of that SKU.
+ * Web lines that find no line are new. Accurate lines that find no web line are deleted.
+ */
+function matchExistingLines(lines: { sku: string }[], existing: ExistingInvoiceLine[]): { ids: (string | null)[]; deleted: ExistingInvoiceLine[] } {
+  const used = new Set<number>();
+  const ids = lines.map((line) => {
+    const sku = line.sku.trim();
+    if (!sku) return null;
+    const found = existing.findIndex((row, index) => !used.has(index) && row.itemNo.trim() === sku);
+    if (found < 0) return null;
+    used.add(found);
+    return existing[found].detailId;
+  });
+  return { ids, deleted: existing.filter((_, index) => !used.has(index)) };
+}
+
+const QTY_EPS = 0.0001;
+
+function sumQtyByItem(lines: { itemNo: string; quantity: number }[]): Map<string, number> {
+  const totals = new Map<string, number>();
+  for (const line of lines) {
+    const itemNo = line.itemNo.trim();
+    if (!itemNo || !Number.isFinite(line.quantity)) continue;
+    totals.set(itemNo, (totals.get(itemNo) ?? 0) + line.quantity);
+  }
+  return totals;
+}
+
+/** Null when summed quantity per itemNo matches. Otherwise an Indonesian message naming the SKU and both quantities. */
+export function invoiceQuantityMismatch(lines: { sku: string; qty: number }[], accurate: ExistingInvoiceLine[]): string | null {
+  const wanted = sumQtyByItem(lines.map((line) => ({ itemNo: line.sku, quantity: Number(formatDecimal(line.qty, 4)) })));
+  const got = sumQtyByItem(accurate);
+  const skus = [...new Set([...wanted.keys(), ...got.keys()])].sort((a, b) => a.localeCompare(b, "id"));
+  const parts = skus.flatMap((sku) => {
+    const webQty = wanted.get(sku) ?? 0;
+    const accurateQty = got.get(sku) ?? 0;
+    if (Math.abs(webQty - accurateQty) <= QTY_EPS) return [];
+    return [`SKU ${sku}: Accurate ${formatDecimal(accurateQty, 4)}, pesanan ${formatDecimal(webQty, 4)}`];
+  });
+  if (!parts.length) return null;
+  return `Qty faktur Accurate tidak sama dengan pesanan web setelah update (${parts.join("; ")}).`;
+}
+
 export function invoiceUrl(host: string): string {
   return `${host.replace(/\/$/, "")}${SALES_INVOICE_PATH}`;
 }
@@ -145,8 +269,13 @@ export function invoiceTotals(version: OrderVersion): { gross: number; discount:
  * Prices are PPN-inclusive: taxable + inclusiveTax, and useTax1 on each line.
  * detailItem[n].unitPrice is the cleaned Unit Price (per piece).
  * itemCashDiscount = Unit Diskon × Qty.
+ * On update, pass `existingLines` from sales-invoice/detail.do. Each web line is matched to an
+ * existing line by itemNo (duplicate SKUs in sequence). A match sends detailItem[n].id so Accurate
+ * updates that line. An Accurate line with no web line is sent as detailItem[m]._status=delete.
+ * A web line with no Accurate line is sent without id (new). Omit `existingLines` and the update
+ * fields stay as they were. The create path (no accurateId) ignores `existingLines`.
  */
-export function buildInvoice(version: OrderVersion, settings: AppSettings, accurateId?: string | null, endpoint = `{host}${SALES_INVOICE_PATH}`, resolved?: ResolvedCustomer | null): InvoiceDraft {
+export function buildInvoice(version: OrderVersion, settings: AppSettings, accurateId?: string | null, endpoint = `{host}${SALES_INVOICE_PATH}`, resolved?: ResolvedCustomer | null, existingLines?: ExistingInvoiceLine[] | null): InvoiceDraft {
   const warnings: string[] = [];
   const reasons: string[] = [];
   const name = buyerName(version.customerName);
@@ -182,12 +311,17 @@ export function buildInvoice(version: OrderVersion, settings: AppSettings, accur
   const warehouseName = location?.warehouseName || settings.defaultWarehouse;
   if (branchName) fields.branchName = branchName;
 
+  const replacing = Boolean(accurateId) && Array.isArray(existingLines);
+  const matched = replacing ? matchExistingLines(version.lines, existingLines ?? []) : null;
+
   version.lines.forEach((line, index) => {
     if (line.missingWeight || line.unitPrice == null || line.unitDiskon == null) {
       reasons.push(`Bobot bundle tidak ada untuk ${line.bundleKey || line.sku}.`);
     }
     if (!line.sku) reasons.push("Ada baris tanpa SKU.");
     if (!(line.qty > 0)) reasons.push(`Qty SKU ${line.sku || "—"} tidak valid.`);
+    const detailId = matched?.ids[index];
+    if (detailId) fields[`detailItem[${index}].id`] = detailId;
     fields[`detailItem[${index}].itemNo`] = line.sku;
     fields[`detailItem[${index}].quantity`] = formatDecimal(line.qty, 4);
     fields[`detailItem[${index}].unitPrice`] = formatDecimal(line.unitPrice ?? 0);
@@ -196,6 +330,12 @@ export function buildInvoice(version: OrderVersion, settings: AppSettings, accur
     fields[`detailItem[${index}].useTax2`] = "false";
     fields[`detailItem[${index}].useTax3`] = "false";
     if (warehouseName) fields[`detailItem[${index}].warehouseName`] = warehouseName;
+  });
+
+  matched?.deleted.forEach((line, offset) => {
+    const index = version.lines.length + offset;
+    fields[`detailItem[${index}].id`] = line.detailId;
+    fields[`detailItem[${index}]._status`] = "delete";
   });
 
   const { gross, discount } = invoiceTotals(version);
