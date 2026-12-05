@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api-client";
 import { authLinkError, parseAuthLink } from "@/lib/auth/links";
+import { APP_NAME } from "@/lib/brand";
 
 export function SetPasswordForm() {
   const [password, setPassword] = useState("");
@@ -54,7 +55,7 @@ export function SetPasswordForm() {
   return (
     <div className="flex min-h-screen items-center justify-center px-5 py-16">
       <form onSubmit={submit} className="w-full max-w-sm">
-        <div className="text-xs font-semibold uppercase tracking-[0.16em] text-primary">Asiacommerce</div>
+        <div className="text-sm font-semibold text-primary">{APP_NAME}</div>
         <h1 className="mt-2 text-2xl font-semibold">Buat sandi</h1>
         <p className="mt-1 text-sm text-muted">Untuk undangan atau pemulihan akun. Setelah sandi tersimpan, Anda masuk ke dasbor.</p>
         <label className="mt-6 block text-sm font-medium" htmlFor="password">Sandi baru</label>

@@ -1,4 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { canonicalIntegrationSearch } from "@/lib/accurate/database-id";
+import { safeNextPath } from "@/lib/auth/next-path";
 import { readSessionToken, SESSION_COOKIE } from "@/lib/auth/session";
 
 const PUBLIC = new Set([
@@ -8,6 +10,10 @@ const PUBLIC = new Set([
   "/api/auth/mode",
   "/api/auth/recover",
   "/api/auth/accept",
+  "/tentang",
+  "/integrasi",
+  "/integrasi/accurate",
+  "/syarat-ketentuan",
 ]);
 
 function isAuthCallback(url: URL): boolean {
@@ -25,6 +31,18 @@ function isAuthCallback(url: URL): boolean {
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
   if (pathname.startsWith("/_next") || pathname === "/favicon.ico" || pathname.startsWith("/api/cron/")) return NextResponse.next();
+  if (pathname === "/dev/tangkapan-accurate") {
+    if (process.env.NODE_ENV === "production") return new NextResponse("Not Found", { status: 404 });
+    return NextResponse.next();
+  }
+  if (pathname === "/integrasi/accurate") {
+    const canonical = canonicalIntegrationSearch(request.nextUrl.searchParams);
+    if (canonical !== request.nextUrl.searchParams.toString()) {
+      const url = request.nextUrl.clone();
+      url.search = canonical;
+      return NextResponse.redirect(url);
+    }
+  }
   const session = await readSessionToken(request.cookies.get(SESSION_COOKIE)?.value);
   if (!session && !PUBLIC.has(pathname)) {
     if (pathname.startsWith("/api/")) {
@@ -35,6 +53,8 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(url);
   }
   if (session && pathname === "/masuk" && !isAuthCallback(request.nextUrl)) {
+    const next = safeNextPath(request.nextUrl.searchParams.get("next"));
+    if (next) return NextResponse.redirect(new URL(next, request.url));
     const url = request.nextUrl.clone();
     url.pathname = "/";
     return NextResponse.redirect(url);

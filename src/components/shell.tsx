@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api-client";
+import { APP_NAME } from "@/lib/brand";
 
 type NavLink = { href: string; label: string; group: string; soon?: boolean; badge?: "channel" | "geo" | "bundle" | "hpp" | "orders" };
 
@@ -89,8 +90,9 @@ function Bell() {
   );
 }
 
-export function Shell({ children }: { children: React.ReactNode }) {
-  const pathname = usePathname();
+export function Shell({ children, previewPath }: { children: React.ReactNode; previewPath?: string }) {
+  const livePath = usePathname();
+  const pathname = previewPath || livePath;
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [email, setEmail] = useState("");
@@ -110,7 +112,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
   }
 
   const initials = (email || "ML").slice(0, 2).toUpperCase();
-  const current = TITLES[pathname] ?? { crumb: "Jubelio", title: "Accurate" };
+  const current = TITLES[pathname] ?? { crumb: "E-Commerce Dashboard", title: "AsiaCommerce" };
   const pendingTitle = PENDING_LABEL[pathname];
   const pendingCount = pendingTitle ? pending[pendingTitle.key] : 0;
   const activeHref = LINKS.filter((link) => link.href === "/" ? pathname === "/" : pathname === link.href || (link.href !== "/produk" && pathname.startsWith(link.href))).sort((a, b) => b.href.length - a.href.length)[0]?.href;
@@ -119,7 +121,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
     <div className="app">
       {open ? <button className="backdrop" aria-label="Tutup menu" onClick={() => setOpen(false)} /> : null}
       <aside className={`nav ${open ? "open" : ""}`}>
-        <div className="brand">Jubelio ↔ Accurate<small>Admin E-Commerce · ecommerce.asiacommerce.id</small></div>
+        <div className="brand">{APP_NAME}<small>ecommerce.asiacommerce.id</small></div>
         <nav>
           {GROUPS.map((group) => (
             <div key={group}>

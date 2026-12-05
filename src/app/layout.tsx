@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { IBM_Plex_Mono, Inter } from "next/font/google";
 import { AppChrome } from "@/components/ui/feedback";
+import { APP_NAME } from "@/lib/brand";
 import "./globals.css";
 
 const sans = Inter({
@@ -15,9 +16,22 @@ const mono = IBM_Plex_Mono({
   weight: ["400", "500"],
 });
 
+const description = "Dashboard penjualan AsiaCommerce: tarik pesanan dari Jubelio, tinjau, lalu sinkron ke faktur Accurate.";
+
 export const metadata: Metadata = {
-  title: "Jubelio → Accurate",
-  description: "Dashboard penjualan Jubelio, pembersihan data, dan sync faktur ke Accurate.",
+  applicationName: APP_NAME,
+  title: {
+    default: APP_NAME,
+    template: `%s · ${APP_NAME}`,
+  },
+  description,
+  openGraph: {
+    siteName: APP_NAME,
+    title: APP_NAME,
+    description,
+    locale: "id_ID",
+    type: "website",
+  },
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
