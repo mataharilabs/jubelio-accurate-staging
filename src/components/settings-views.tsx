@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActionButton, reported, reportedOk, TableShell } from "@/components/ui/feedback";
 import { Pager, useClientPage } from "@/components/ui/pager";
+import { validDatabaseId } from "@/lib/accurate/database-id";
 import { api, track } from "@/lib/api-client";
 import { hasPermission } from "@/lib/auth/permissions";
 import { splitWeights, weightTotalError } from "@/lib/domain/bundle-weight";
@@ -27,7 +28,8 @@ type AccurateInfo = {
   };
 };
 
-function DatabaseField({ connected, value, onChange }: { connected: boolean; value: string; onChange: (next: string) => void }) {
+function DatabaseField({ connected, value, onChange, highlighted = false }: { connected: boolean; value: string; onChange: (next: string) => void; highlighted?: boolean }) {
+  const highlightStyle = highlighted ? { boxShadow: "0 0 0 2px #818cf8", background: "#eef0ff" } : undefined;
   const [databases, setDatabases] = useState<{ id: string; alias: string }[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [manual, setManual] = useState(false);
@@ -44,13 +46,13 @@ function DatabaseField({ connected, value, onChange }: { connected: boolean; val
     <div className="f mt">
       <label>Database Accurate</label>
       {useList ? (
-        <select value={value} onChange={(event) => onChange(event.target.value)}>
+        <select value={value} onChange={(event) => onChange(event.target.value)} style={highlightStyle}>
           <option value="">Pilih database</option>
           {!known && value ? <option value={value}>{value}</option> : null}
           {options.map((row) => <option key={row.id} value={row.id}>{row.alias ? `${row.alias} · ${row.id}` : row.id}</option>)}
         </select>
       ) : (
-        <input value={value} placeholder="ID database" onChange={(event) => onChange(event.target.value)} />
+        <input value={value} placeholder="ID database" onChange={(event) => onChange(event.target.value)} style={highlightStyle} />
       )}
       {failed ? <div className="small mut">Daftar database tidak bisa dimuat. Isi ID secara manual.</div> : null}
       {connected && options.length ? <button type="button" className="btn sm" onClick={() => setManual((current) => !current)}>{manual || !useList ? "Pilih dari daftar" : "Isi manual"}</button> : null}
@@ -895,14 +897,22 @@ export function BobotView() {
   );
 }
 
-export function AccurateView() {
+export function AccurateView({ preferredDatabaseId = "" }: { preferredDatabaseId?: string }) {
+  const preferred = validDatabaseId(preferredDatabaseId) ?? "";
   const [info, setInfo] = useState<AccurateInfo | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [savedDatabaseId, setSavedDatabaseId] = useState("");
   const [message, setMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    api<AccurateInfo>("/api/settings").then((result) => { setInfo(result); setSettings(result.settings); }).catch((error: Error) => setMessage(error.message));
-  }, []);
+    api<AccurateInfo>("/api/settings").then((result) => {
+      setInfo(result);
+      setSavedDatabaseId(result.settings.accurateDatabaseId);
+      setSettings(preferred && result.settings.accurateDatabaseId !== preferred
+        ? { ...result.settings, accurateDatabaseId: preferred }
+        : result.settings);
+    }).catch((error: Error) => setMessage(error.message));
+  }, [preferred]);
 
   if (!settings || !info) return <div className="card">{message || "Memuat…"}</div>;
   const connected = info.accurate.connected;
@@ -915,13 +925,14 @@ export function AccurateView() {
         <p className="small">Redirect: {info.accurate.redirectUri}</p>
         <p className="small mut">Client secret tidak disimpan di kode. Isi ACCURATE_CLIENT_ID dan ACCURATE_CLIENT_SECRET di environment.</p>
         <div className="filters">
-          <a className="btn pri" href="/api/accurate/authorize">Hubungkan Accurate</a>
+          <a className="btn pri" href={preferred ? `/api/accurate/authorize?databaseId=${encodeURIComponent(preferred)}` : "/api/accurate/authorize"}>Hubungkan Accurate</a>
           <ActionButton className="btn" onClick={() => api<{ ok?: boolean; error?: string }>("/api/accurate/test", { method: "POST" }).then(() => setMessage(reportedOk("Koneksi Accurate OK."))).catch((error: Error) => setMessage(reported(error, "Tes koneksi gagal.")))}>Tes koneksi</ActionButton>
           <ActionButton className="btn" onClick={() => api("/api/accurate/disconnect", { method: "POST" }).then(() => location.reload())}>Putuskan</ActionButton>
         </div>
         <div className="mt">{info.accurate.salesPush ? <span className="pill p-ok">Pengiriman penjualan aktif</span> : <span className="pill p-warn">Hanya-baca · penjualan ditahan</span>}</div>
         {info.accurate.salesPush && !settings.accurateDatabaseId ? <div className="warnbox mt">Pengiriman penjualan aktif, tetapi ID database Accurate kosong. Pilih database sebelum sync.</div> : null}
-        <DatabaseField connected={connected} value={settings.accurateDatabaseId} onChange={(accurateDatabaseId) => setSettings({ ...settings, accurateDatabaseId })} />
+        {preferred ? <div className="note mt">Database dari tautan integrasi Accurate: <b>{preferred}</b>. {savedDatabaseId === preferred ? "Database ini sudah tersimpan." : "Formulir memilih database ini. Klik Simpan untuk menyimpannya."}</div> : null}
+        <DatabaseField connected={connected} highlighted={Boolean(preferred)} value={settings.accurateDatabaseId} onChange={(accurateDatabaseId) => setSettings({ ...settings, accurateDatabaseId })} />
         <div className="f mt"><label>Tanggal lapor PPN terakhir</label><input type="date" value={settings.ppnReportDate || ""} onChange={(event) => setSettings({ ...settings, ppnReportDate: event.target.value })} /></div>
         <div className="small mut">Pesanan bertanggal pada atau sebelum tanggal ini sudah tutup buku.</div>
         <div className="f mt"><label>Gudang default</label><input value={settings.defaultWarehouse || ""} placeholder="Utama" onChange={(event) => setSettings({ ...settings, defaultWarehouse: event.target.value })} /></div>

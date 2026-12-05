@@ -89,8 +89,9 @@ function Bell() {
   );
 }
 
-export function Shell({ children }: { children: React.ReactNode }) {
-  const pathname = usePathname();
+export function Shell({ children, previewPath }: { children: React.ReactNode; previewPath?: string }) {
+  const livePath = usePathname();
+  const pathname = previewPath || livePath;
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [email, setEmail] = useState("");

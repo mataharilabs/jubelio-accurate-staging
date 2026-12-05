@@ -7,6 +7,7 @@ import { Spinner } from "@/components/ui/feedback";
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api-client";
 import { setPasswordPath } from "@/lib/auth/links";
+import { safeNextPath } from "@/lib/auth/next-path";
 
 export function LoginForm() {
   const router = useRouter();
@@ -19,6 +20,7 @@ export function LoginForm() {
   const [recover, setRecover] = useState(false);
   const [sent, setSent] = useState(false);
   const [checkingLink, setCheckingLink] = useState(true);
+  const [nextPath, setNextPath] = useState<string | null>(null);
 
   useEffect(() => {
     const next = setPasswordPath(window.location.search, window.location.hash);
@@ -26,6 +28,7 @@ export function LoginForm() {
       window.location.replace(next);
       return;
     }
+    setNextPath(safeNextPath(new URLSearchParams(window.location.search).get("next")));
     setCheckingLink(false);
     api<{ mode: "demo" | "supabase"; emailHint: string | null }>("/api/auth/mode")
       .then((result) => {
@@ -56,7 +59,8 @@ export function LoginForm() {
     setError(null);
     try {
       await api("/api/auth/login", { method: "POST", body: JSON.stringify({ email, password }) });
-      router.push("/");
+      const next = safeNextPath(new URLSearchParams(window.location.search).get("next"));
+      router.push(next ?? "/");
       router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Gagal masuk.");
@@ -95,6 +99,7 @@ export function LoginForm() {
         <form onSubmit={submit} className="w-full max-w-sm">
           <div className="text-xs font-semibold uppercase tracking-[0.16em] text-primary lg:hidden">Asiacommerce</div>
           <h2 className="mt-2 text-2xl font-semibold">Masuk</h2>
+          {nextPath ? <p className="mt-1 text-sm text-muted">Setelah masuk, Anda kembali ke halaman yang diminta.</p> : null}
           <p className="mt-1 text-sm text-muted">
             {mode === "supabase"
               ? "Gunakan akun admin yang dibuat di Supabase Auth."
