@@ -3,10 +3,11 @@ import { isAllowedDatabaseId } from "@/lib/accurate/allowlist";
 import { readAllowedDatabaseIds } from "@/lib/accurate/allowed-databases";
 import { validDatabaseId } from "@/lib/accurate/database-id";
 import { canManageAccurateSettings } from "@/lib/accurate/integration-access";
+import { APP_NAME } from "@/lib/brand";
 
 export const metadata: Metadata = {
-  title: "Integrasi Accurate · Jubelio → Accurate",
-  description: "Halaman pendaftaran aplikasi Accurate. Hanya untuk admin internal AsiaCommerce.",
+  title: "Integrasi Accurate",
+  description: `Halaman pendaftaran ${APP_NAME} di Accurate. Hanya untuk admin internal AsiaCommerce.`,
 };
 
 export const dynamic = "force-dynamic";

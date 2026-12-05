@@ -1,10 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { PublicContactLink } from "@/components/public-frame";
+import { APP_NAME } from "@/lib/brand";
 
 export const metadata: Metadata = {
-  title: "Syarat & Ketentuan · Jubelio → Accurate",
-  description: "Syarat pemakaian dan ringkasan kebijakan privasi aplikasi internal Jubelio → Accurate milik AsiaCommerce.",
+  title: "Syarat & Ketentuan",
+  description: `Syarat pemakaian dan ringkasan kebijakan privasi ${APP_NAME}.`,
 };
 
 export default function SyaratPage() {
@@ -12,7 +13,7 @@ export default function SyaratPage() {
     <>
       <h1>Syarat & Ketentuan</h1>
       <p className="lede">
-        Syarat ini mengatur pemakaian aplikasi internal Jubelio → Accurate yang dioperasikan oleh AsiaCommerce. Aplikasi ini adalah alat kerja untuk admin, untuk menarik pesanan Jubelio dan mencatat Faktur Penjualan di Accurate Online.
+        Syarat ini mengatur pemakaian {APP_NAME}, aplikasi internal yang dioperasikan oleh AsiaCommerce. Aplikasi ini mengintegrasikan pesanan Jubelio ke Faktur Penjualan di Accurate Online.
       </p>
 
       <section>

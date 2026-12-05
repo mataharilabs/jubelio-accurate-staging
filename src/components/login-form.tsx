@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api-client";
 import { setPasswordPath } from "@/lib/auth/links";
 import { safeNextPath } from "@/lib/auth/next-path";
+import { APP_NAME } from "@/lib/brand";
 
 export function LoginForm() {
   const router = useRouter();
@@ -73,7 +74,7 @@ export function LoginForm() {
     <div className="grid min-h-screen lg:grid-cols-2">
       <section className="hidden flex-col justify-between bg-sidebar px-10 py-12 text-white lg:flex">
         <div>
-          <div className="text-xs font-semibold uppercase tracking-[0.2em] text-[#d6b36a]">Asiacommerce Network</div>
+          <div className="text-sm font-semibold tracking-wide text-[#d6b36a]">{APP_NAME}</div>
           <h1 className="mt-6 max-w-md text-4xl font-semibold leading-tight">Penjualan Jubelio, rapi, sebelum jadi faktur Accurate.</h1>
           <p className="mt-4 max-w-md text-sm leading-relaxed text-white/70">
             Unggah laporan harian, pecah bundle sesuai bobot, tinjau pesanan Lintas Jakarta dan Surabaya, lalu kirim faktur penjualan saat angka sudah beres.
@@ -97,7 +98,7 @@ export function LoginForm() {
         ) : null}
         {!checkingLink && !recover ? (
         <form onSubmit={submit} className="w-full max-w-sm">
-          <div className="text-xs font-semibold uppercase tracking-[0.16em] text-primary lg:hidden">Asiacommerce</div>
+          <div className="text-sm font-semibold text-primary lg:hidden">{APP_NAME}</div>
           <h2 className="mt-2 text-2xl font-semibold">Masuk</h2>
           {nextPath ? <p className="mt-1 text-sm text-muted">Setelah masuk, Anda kembali ke halaman yang diminta.</p> : null}
           <p className="mt-1 text-sm text-muted">

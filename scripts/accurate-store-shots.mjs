@@ -73,9 +73,8 @@ async function main() {
     await page.setViewportSize({ width: 512, height: 512 });
     await page.setContent(`<!doctype html><html><body style="margin:0;width:512px;height:512px;background:#141a2e;display:grid;place-items:center;font-family:Inter,Segoe UI,sans-serif">
       <div style="text-align:center;color:#fff">
-        <div style="width:220px;height:220px;margin:0 auto 28px;border-radius:48px;background:#4f46e5;display:grid;place-items:center;font-size:92px;font-weight:700;letter-spacing:-2px">JA</div>
-        <div style="font-size:28px;font-weight:700">Jubelio → Accurate</div>
-        <div style="margin-top:8px;color:#d6b36a;letter-spacing:.14em;font-size:14px">ASIACOMMERCE</div>
+        <div style="width:180px;height:180px;margin:0 auto 28px;border-radius:40px;background:#4f46e5;display:grid;place-items:center;font-size:72px;font-weight:700;letter-spacing:-2px">EC</div>
+        <div style="font-size:28px;font-weight:700;line-height:1.25">E-Commerce Dashboard<br>AsiaCommerce</div>
       </div>
     </body></html>`);
     const icon = path.join(outDir, "ikon-512.png");

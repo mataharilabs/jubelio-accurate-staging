@@ -1,9 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { APP_NAME } from "@/lib/brand";
 
 export const metadata: Metadata = {
-  title: "Pengenalan Aplikasi · Jubelio → Accurate",
-  description: "Aplikasi internal AsiaCommerce untuk menarik pesanan Jubelio, meninjau data, dan mengirim faktur penjualan ke Accurate Online.",
+  title: "Pengenalan Aplikasi",
+  description: `${APP_NAME}: tarik pesanan dari Jubelio, tinjau, lalu kirim faktur penjualan ke Accurate Online.`,
 };
 
 export default function TentangPage() {
@@ -11,7 +12,7 @@ export default function TentangPage() {
     <>
       <h1>Pengenalan Aplikasi</h1>
       <p className="lede">
-        Jubelio → Accurate membantu admin AsiaCommerce menarik pesanan marketplace dari Jubelio, merapikan dan meninjau angkanya, lalu mengirimnya sebagai Faktur Penjualan di Accurate Online.
+        {APP_NAME} membantu admin AsiaCommerce menarik pesanan marketplace dari Jubelio, merapikan dan meninjau angkanya, lalu mengirimnya sebagai Faktur Penjualan di Accurate Online.
       </p>
 
       <section>

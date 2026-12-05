@@ -1,10 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ACCURATE_SCOPE } from "@/lib/accurate/client";
+import { APP_NAME } from "@/lib/brand";
 
 export const metadata: Metadata = {
-  title: "Penjelasan Integrasi · Jubelio → Accurate",
-  description: "Cara aplikasi AsiaCommerce membaca dan menulis data Accurate Online, termasuk scope OAuth dan alur integrasi dari Accurate Store.",
+  title: "Penjelasan Integrasi",
+  description: `Cara ${APP_NAME} membaca dan menulis data Accurate Online, termasuk scope OAuth dan alur integrasi dari Accurate Store.`,
 };
 
 const SCOPE_COPY: Record<string, string> = {
@@ -23,7 +24,7 @@ export default function IntegrasiPage() {
     <>
       <h1>Penjelasan Integrasi</h1>
       <p className="lede">
-        Integrasi ini menghubungkan satu database Accurate Online dengan aplikasi internal Jubelio → Accurate milik AsiaCommerce. Sync tidak berjalan sendiri: admin meninjau antrean, lalu mengirim faktur yang sudah diperiksa.
+        Integrasi ini menghubungkan satu database Accurate Online dengan {APP_NAME}. Sync tidak berjalan sendiri: admin meninjau antrean, lalu mengirim faktur yang sudah diperiksa.
       </p>
 
       <section>

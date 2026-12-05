@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { PublicNav } from "@/components/public-nav";
+import { APP_NAME } from "@/lib/brand";
 
 export const PUBLIC_CONTACT_EMAIL = "lintasecommerce@gmail.com";
 
@@ -12,10 +13,9 @@ export function PublicFrame({ children }: { children: React.ReactNode }) {
     <div className="pub">
       <header className="pub-top">
         <Link href="/tentang" className="pub-brand">
-          <span className="pub-mark" aria-hidden="true">JA</span>
+          <span className="pub-mark" aria-hidden="true">EC</span>
           <span>
-            <strong>Jubelio → Accurate</strong>
-            <small>AsiaCommerce</small>
+            <strong>{APP_NAME}</strong>
           </span>
         </Link>
         <PublicNav placement="header" />
@@ -26,7 +26,7 @@ export function PublicFrame({ children }: { children: React.ReactNode }) {
         <p>
           Kontak: <PublicContactLink />
         </p>
-        <p>AsiaCommerce · Jubelio → Accurate. Alat internal untuk admin, bukan toko untuk pembeli.</p>
+        <p>{APP_NAME}. Alat internal untuk admin, bukan toko untuk pembeli.</p>
       </footer>
     </div>
   );

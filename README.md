@@ -1,4 +1,4 @@
-# Jubelio → Accurate
+# E-Commerce Dashboard AsiaCommerce
 
 Admin penjualan internal: impor ekspor Jubelio, rapikan ke 17 kolom yang sudah disetujui, tinjau di dashboard, lalu kirim sales invoice ke Accurate Online.
 
