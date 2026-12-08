@@ -52,6 +52,11 @@ export async function middleware(request: NextRequest) {
     url.pathname = "/masuk";
     return NextResponse.redirect(url);
   }
+  if (session && (pathname === "/pembayaran" || pathname.startsWith("/pembayaran/"))) {
+    const url = request.nextUrl.clone();
+    url.pathname = pathname.replace(/^\/pembayaran/, "/settlement");
+    return NextResponse.redirect(url);
+  }
   if (session && pathname === "/masuk" && !isAuthCallback(request.nextUrl)) {
     const next = safeNextPath(request.nextUrl.searchParams.get("next"));
     if (next) return NextResponse.redirect(new URL(next, request.url));
