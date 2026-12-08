@@ -120,7 +120,7 @@ export function CompletenessBanner({
   if (returnsOrders) {
     lines.push(includeReturns
       ? `Retur dihitung di dalam angka: ${numId(returnsOrders)} pesanan, ${rp(returnsNet ?? 0)}.`
-      : `Retur tidak masuk angka utama: ${numId(returnsOrders)} pesanan, ${rp(returnsNet ?? 0)}. Nyalakan Sertakan retur untuk menghitungnya.`);
+      : `Retur tidak masuk angka utama: ${numId(returnsOrders)} pesanan, ${rp(returnsNet ?? 0)}. Pilih status RETURNED untuk melihatnya.`);
   }
   if (!lines.length) return null;
   return (
@@ -451,6 +451,7 @@ export function ScrollRank({
   loading,
   empty,
   rows,
+  summary,
 }: {
   title: string;
   hint?: string;
@@ -462,6 +463,8 @@ export function ScrollRank({
   loading: boolean;
   empty: string;
   rows: RankItem[];
+  /** Line above the list, for example a total with a link. */
+  summary?: ReactNode;
 }) {
   const max = Math.max(1, ...rows.map((row) => Math.abs(row.value)));
   return (
@@ -472,6 +475,7 @@ export function ScrollRank({
         {toolbar}
         <Link className="more-link" href={moreHref}>{moreLabel}</Link>
       </div>
+      {summary ? <div className="rank-summary" style={{ padding: "8px 14px" }}>{summary}</div> : null}
       <TableShell loading={loading} className="rank-body">
         {chart}
         <div className="top-scroll">

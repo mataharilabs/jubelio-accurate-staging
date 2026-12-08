@@ -168,6 +168,8 @@ export type PesananFilters = {
   special: "" | OrderSpecial;
   excludeReturns: boolean;
   excludeCancelled: boolean;
+  /** Exclude PPN (revenue ÷ 1,11, HPP without ×1,11). Carried over from the dashboard switch. */
+  excludePpn: boolean;
   skus: string;
   brands: string;
   sort: string;
@@ -192,6 +194,7 @@ export function emptyPesananFilters(limit = 25): PesananFilters {
     special: "",
     excludeReturns: false,
     excludeCancelled: false,
+    excludePpn: false,
     skus: "",
     brands: "",
     sort: "",
@@ -237,6 +240,7 @@ export function parsePesananSearch(params: URLSearchParams, fallbackLimit = 25):
   else if (flag(params, "loss")) filters.special = "loss";
   filters.excludeReturns = flag(params, "excludeReturns");
   filters.excludeCancelled = flag(params, "excludeCancelled");
+  filters.excludePpn = flag(params, "excludePpn");
   filters.sort = params.get("sort") ?? "";
   const page = Number(params.get("page") ?? "0");
   filters.page = Number.isFinite(page) && page > 0 ? Math.floor(page) : 0;
@@ -264,6 +268,7 @@ export function pesananSearchParams(filters: PesananFilters, compact = false): U
   if (filters.special === "loss") params.set("loss", "1");
   if (filters.excludeReturns) params.set("excludeReturns", "1");
   if (filters.excludeCancelled) params.set("excludeCancelled", "1");
+  if (filters.excludePpn) params.set("excludePpn", "1");
   const parsedSort = parseSort(filters.sort);
   const sort = formatSort(parsedSort.field, parsedSort.desc);
   if (sort) params.set("sort", sort);
@@ -293,6 +298,7 @@ export function filtersToOrderQuery(filters: PesananFilters): OrderQuery {
     sort: formatSort(parseSort(filters.sort).field, parseSort(filters.sort).desc),
     excludeReturns: filters.excludeReturns,
     excludeCancelled: filters.excludeCancelled,
+    excludePpn: filters.excludePpn,
     q: filters.q,
     page: filters.page,
     pageSize: filters.limit,
@@ -311,6 +317,7 @@ export function dashboardOrderHref(input: {
   skus?: string[];
   brands?: string[];
   includeReturns?: boolean;
+  excludePpn?: boolean;
   extra?: {
     loss?: boolean;
     unpaid?: boolean;
@@ -341,6 +348,7 @@ export function dashboardOrderHref(input: {
   filters.brands = (extra.brand ? [extra.brand] : input.brands ?? []).join(",");
   filters.skus = extra.skus ?? (input.skus ?? []).join(",");
   filters.excludeReturns = input.includeReturns === false;
+  filters.excludePpn = input.excludePpn === true;
   // Dashboard figures never include cancelled orders. Opt out only with an explicit false.
   filters.excludeCancelled = extra.excludeCancelled !== false;
   filters.special = extra.special ?? (extra.loss ? "loss" : "");

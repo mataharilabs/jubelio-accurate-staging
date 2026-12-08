@@ -259,6 +259,36 @@ describe("pesanan URL contract", () => {
     expect(gross.rows.map((row) => row.noPesanan)).toEqual(["HAS", "NONE"]);
   });
 
+  it("carries the loss filter, brand, status and Exclude PPN from the dashboard to Master Pesanan", () => {
+    const href = dashboardOrderHref({
+      from: "2026-11-01",
+      to: "2026-11-30",
+      preset: "month",
+      statuses: ["COMPLETED"],
+      stores: ["Bee & Flower"],
+      brands: ["Flimty"],
+      includeReturns: false,
+      excludePpn: true,
+      extra: { special: "loss", sort: "profit" },
+    });
+    const params = new URLSearchParams(href.slice(href.indexOf("?") + 1));
+    expect(params.get("special")).toBe("loss");
+    expect(params.get("loss")).toBe("1");
+    expect(params.get("brands")).toBe("Flimty");
+    expect(params.get("stores")).toBe("Bee & Flower");
+    expect(params.get("statuses")).toBe("COMPLETED");
+    expect(params.get("excludePpn")).toBe("1");
+    expect(params.get("excludeReturns")).toBe("1");
+    expect(params.get("excludeCancelled")).toBe("1");
+    const parsed = parsePesananSearch(params);
+    expect(parsed.excludePpn).toBe(true);
+    expect(parsed.special).toBe("loss");
+    expect(filtersToOrderQuery(parsed)).toMatchObject({ excludePpn: true, special: "loss", loss: true, brands: ["Flimty"] });
+    const plain = dashboardOrderHref({ from: "2026-11-01", to: "2026-11-30", extra: { special: "loss" } });
+    expect(new URLSearchParams(plain.slice(plain.indexOf("?") + 1)).get("excludePpn")).toBeNull();
+    expect(parsePesananSearch(new URLSearchParams("")).excludePpn).toBe(false);
+  });
+
   it("restores the column chooser from the URL, then local storage", () => {
     expect(readOrderColumns("sku,profit,nope", null)).toEqual(["sku", "profit"]);
     expect(readOrderColumns(null, JSON.stringify(["city", "province"]))).toEqual(["province", "city"]);

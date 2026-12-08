@@ -266,6 +266,8 @@ export type DashboardQuery = {
   categories?: string[];
   /** When false (default), Dashboard Toko and Dashboard Produk leave RETURNED orders out of the totals. */
   includeReturns?: boolean;
+  /** Exclude PPN: revenue ÷ 1,11 and HPP without the ×1,11 markup. Platform fees and marketing stay as they are. */
+  excludePpn?: boolean;
   /**
    * `produk` uses dashboard_produk: sums of sales lines after the bundle split.
    * Empty skus means every line SKU. Toko stays on dashboard_report.
@@ -342,6 +344,13 @@ export type DashboardOrderRow = {
   miss?: boolean;
 };
 
+export type DashboardLossOrders = {
+  orders: number;
+  /** Sum of the negative profits. Zero or negative. */
+  loss: number;
+  rows: DashboardOrderRow[];
+};
+
 export type DashboardOrderRanks = {
   gross: DashboardOrderRow[];
   net: DashboardOrderRow[];
@@ -397,6 +406,8 @@ export type DashboardReport = {
   worstOrders?: DashboardOrderRanks;
   /** Unpaid orders, largest revenue first. Not ranked by the sales metric. */
   unpaidOrders?: DashboardOrderRow[];
+  /** Orders with profit below zero for the current filter: count, summed loss (negative) and the 40 worst rows. Toko only. */
+  lossOrders?: DashboardLossOrders;
   matrix?: MatrixRow[];
   allocBase?: AllocBaseRow[];
   productChannels?: ProductChannelRow[];
@@ -461,6 +472,8 @@ export type OrderQuery = {
   excludeReturns?: boolean;
   /** Drop cancelled lines. Used by the thin-margin links. */
   excludeCancelled?: boolean;
+  /** Exclude PPN: revenue ÷ 1,11 and HPP without the ×1,11 markup (same switch as the dashboard). */
+  excludePpn?: boolean;
   /** Exact SKU match. Does not use the search box substring. */
   skus?: string[];
   q: string;
@@ -612,6 +625,9 @@ export type OrderDetail = {
 export type OrderPage = {
   total: number;
   orders: number;
+  /** Only with special=loss: number of loss orders and their summed (negative) profit for the current filter. */
+  lossOrders?: number;
+  lossTotal?: number;
   page: number;
   pages: number;
   rows: OrderPageRow[];

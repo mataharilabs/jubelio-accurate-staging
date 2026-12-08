@@ -371,6 +371,7 @@ export class SupabaseStore implements DataStore {
         brands: query.brands ?? [],
         categories: query.categories ?? [],
         includeReturns: Boolean(query.includeReturns),
+        excludePpn: Boolean(query.excludePpn),
       },
     };
     let data: DashboardReport;
@@ -475,6 +476,11 @@ export class SupabaseStore implements DataStore {
       topOrders: mapOrderRanks(raw.topOrders),
       worstOrders: mapOrderRanks(raw.worstOrders),
       unpaidOrders: raw.unpaidOrders == null ? undefined : raw.unpaidOrders.map(mapDashboardOrder),
+      lossOrders: raw.lossOrders == null ? undefined : {
+        orders: Number(raw.lossOrders.orders ?? 0),
+        loss: Number(raw.lossOrders.loss ?? 0),
+        rows: (raw.lossOrders.rows ?? []).map(mapDashboardOrder),
+      },
       matrix: (raw.matrix ?? []).map((row) => ({
         store: String(row.store ?? ""),
         channel: String(row.channel ?? ""),
@@ -555,6 +561,7 @@ export class SupabaseStore implements DataStore {
       sort: query.sort ?? "",
       excludeReturns: query.excludeReturns ? "1" : "",
       excludeCancelled: query.excludeCancelled ? "1" : "",
+      excludePpn: query.excludePpn ? "1" : "",
       skus: query.skus ?? [],
     } });
     if (error) {
@@ -571,6 +578,7 @@ export class SupabaseStore implements DataStore {
     return {
       total: Number(raw.total ?? 0),
       orders: Number(raw.orders ?? 0),
+      ...(raw.lossOrders == null ? {} : { lossOrders: Number(raw.lossOrders), lossTotal: Number(raw.lossTotal ?? 0) }),
       page: Number(raw.page ?? 0),
       pages: Number(raw.pages ?? 1),
       rows: (raw.rows ?? []).map(mapOrderRow),

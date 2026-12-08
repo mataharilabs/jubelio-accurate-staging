@@ -293,6 +293,7 @@ export function OrdersView() {
       sort: current.sort,
       excludeReturns: current.excludeReturns,
       excludeCancelled: current.excludeCancelled,
+      excludePpn: current.excludePpn,
       skus: current.skus ? current.skus.split(",").map((item) => item.trim()).filter(Boolean) : [],
       nos: picked.size ? [...picked] : undefined,
     }).then(() => { reportedOk("Ekspor selesai."); }).catch((err: Error) => setError(reported(err, "Ekspor gagal.")));
@@ -470,14 +471,17 @@ export function OrdersView() {
             {withCurrent(filters.brands, options?.brands ?? []).map((item) => <option key={item} value={item}>{item}</option>)}
           </select>
         </div>
-        <div className="f"><label>Khusus</label>
+        <div className="f"><label>Profit pesanan</label>
           <select aria-label="Filter khusus" value={filters.special} onChange={(event) => apply({ special: event.target.value as PesananFilters["special"] }).catch((err: Error) => setError(reported(err)))}>
             <option value="">Semua</option>
-            <option value="profit">Profit pesanan positif</option>
-            <option value="loss">Rugi (profit pesanan negatif)</option>
-            <option value="zero">Profit pesanan nol</option>
+            <option value="profit">Untung (profit positif)</option>
+            <option value="loss">Rugi (profit negatif)</option>
+            <option value="zero">Impas (profit nol)</option>
             <option value="hppMissing">HPP belum lengkap</option>
           </select>
+        </div>
+        <div className="f"><label>&nbsp;</label>
+          <button type="button" className={`tog ${filters.excludePpn ? "on" : ""}`} aria-pressed={filters.excludePpn} onClick={() => apply({ excludePpn: !filtersRef.current.excludePpn }).catch((err: Error) => setError(reported(err)))}><i /><b>Exclude PPN</b></button>
         </div>
         <div className="f"><label>Kolom</label>
           <details>
@@ -490,13 +494,19 @@ export function OrdersView() {
           </details>
         </div>
       </div>
-      {filters.excludeReturns || filters.excludeCancelled || filters.skus || filters.brands ? (
+      {filters.excludeReturns || filters.excludeCancelled || filters.excludePpn || filters.skus || filters.brands ? (
         <div className="note" style={{ marginBottom: 12, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
           {filters.excludeReturns ? <button type="button" className="pill p-warn" onClick={() => apply({ excludeReturns: false }).catch((err: Error) => setError(reported(err)))}>Tanpa retur ×</button> : null}
           {filters.excludeCancelled ? <button type="button" className="pill p-warn" onClick={() => apply({ excludeCancelled: false }).catch((err: Error) => setError(reported(err)))}>Tanpa batal ×</button> : null}
+          {filters.excludePpn ? <button type="button" className="pill p-warn" onClick={() => apply({ excludePpn: false }).catch((err: Error) => setError(reported(err)))}>Exclude PPN: revenue ÷ 1,11, HPP tanpa ×1,11 ×</button> : null}
           {filters.skus ? <button type="button" className="pill p-gray" onClick={() => apply({ skus: "" }).catch((err: Error) => setError(reported(err)))}>SKU: {filters.skus} ×</button> : null}
           {filters.brands ? <button type="button" className="pill p-gray" onClick={() => apply({ brands: "" }).catch((err: Error) => setError(reported(err)))}>Merek: {filters.brands} ×</button> : null}
           <span className="mut">Klik untuk melepas filter dari dashboard.</span>
+        </div>
+      ) : null}
+      {filters.special === "loss" && data && data.lossOrders != null ? (
+        <div className="warnbox" style={{ marginBottom: 12 }}>
+          <b>{numId(data.lossOrders)} pesanan rugi</b> · total kerugian <b>{rp(Math.abs(data.lossTotal ?? 0))}</b> (jumlah profit negatif untuk filter ini). Angka sama dengan kartu Pesanan Rugi di dashboard untuk filter yang sama.
         </div>
       ) : null}
       <div className="note" style={{ marginBottom: 12 }}>Profit Produk = revenue baris − HPP − Biaya Platform Produk. Profit Pesanan memakai Total Biaya Platform seluruh pesanan dan diulang di setiap baris. % Biaya Platform Produk = bagian SKU / revenue baris. % Biaya Platform = total biaya pesanan / revenue pesanan. % Profit = Profit Produk / revenue baris. Marketing tidak dipotong. PPh dan iklan GMV Max tidak mengurangi profit. Revenue nol ditampilkan “—”.</div>
