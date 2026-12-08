@@ -57,7 +57,13 @@ export function UnpaidSettlementCard({
   return (
     <div className="card mt">
       <h3>Belum ada settlement</h3>
-      <p className="small mut">Pesanan bukan retur dan bukan batal, revenue bukan nol, tanpa baris di order_fees maupun order_payments. Angka ini sama dengan jumlah pesanan di Master Pesanan untuk filter yang sama.</p>
+      <p className="small mut">
+        {scope.includeReturns
+          ? "Status Retur dipilih, jadi pesanan retur yang belum ada settlement ikut dihitung. Batal tetap tidak masuk."
+          : "Bukan retur dan bukan batal."}
+        {" "}Revenue bukan nol, tanpa baris di order_fees maupun order_payments. Angka ini sama dengan jumlah pesanan di Master Pesanan untuk filter yang sama.
+        {scope.excludePpn ? " Revenue tanpa PPN (÷ 1,11)." : ""}
+      </p>
       {error ? <div className="warnbox">{error}</div> : null}
       {loading && !unpaid ? <div className="table-loading" role="status"><Spinner /> Menghitung pesanan…</div> : null}
       {unpaid ? (

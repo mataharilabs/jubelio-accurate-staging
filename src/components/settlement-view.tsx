@@ -30,6 +30,7 @@ const EMPTY: SettlementListFilters = {
   store: "",
   source: "",
   status: "",
+  excludePpn: false,
 };
 
 export function SettlementView() {
@@ -137,6 +138,7 @@ export function SettlementView() {
           <h3>Total diterima ≠ Revenue</h3>
           <p className="small mut">
             Pesanan yang sudah ada pembayaran tercatat dan selisihnya terhadap revenue lebih dari Rp {SELISIH_TOLERANCE_RP}. Impor marketplace tanpa nominal pembayaran tidak masuk hitungan ini. Angka sama dengan Master Pesanan, status Lunas (ada selisih).
+            {scope.excludePpn ? " Revenue tanpa PPN (÷ 1,11)." : ""}
           </p>
           {summaryState.loading && !selisih ? <div className="table-loading" role="status">Menghitung selisih…</div> : null}
           {selisih ? (
@@ -169,6 +171,9 @@ export function SettlementView() {
             <option value="manual">Manual</option>
           </select>
         </div>
+        <div className="f"><label>&nbsp;</label>
+          <button type="button" className={`tog ${filters.excludePpn ? "on" : ""}`} aria-pressed={filters.excludePpn} onClick={() => apply({ excludePpn: !filters.excludePpn })}><i /><b>Exclude PPN</b></button>
+        </div>
         <div className="f"><label>Status</label>
           <select aria-label="Status settlement" value={filters.status} onChange={(event) => apply({ status: event.target.value as SettlementListFilters["status"] })}>
             <option value="">Semua</option>
@@ -182,7 +187,7 @@ export function SettlementView() {
         <div className="f"><label>&nbsp;</label><button className="btn" onClick={() => apply({ q: draftQ })}>Cari</button></div>
         <div className="f"><label>&nbsp;</label><ActionButton className="btn" onClick={() => download().catch((err: Error) => setError(reported(err)))}>Excel</ActionButton></div>
       </div>
-      <p className="small mut">Kartu di atas mengikuti tanggal, toko, channel, dan cari. Sumber dan status hanya menyaring tabel.</p>
+      <p className="small mut">Kartu di atas mengikuti tanggal, toko, channel, cari, dan Exclude PPN. Retur dan batal tidak masuk kartu belum settlement. Sumber dan status hanya menyaring tabel.</p>
       <TableShell loading={loading}>
         <div className="tscroll">
           <table className="small cards">

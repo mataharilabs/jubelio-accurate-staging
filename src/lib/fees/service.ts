@@ -266,6 +266,7 @@ function scopePayload(scope: SettlementScope) {
     skus: scope.skus,
     excludeReturns: !scope.includeReturns,
     excludeCancelled: true,
+    excludePpn: scope.excludePpn,
     dataStatus: "active",
   };
 }
@@ -337,6 +338,7 @@ export async function listSettlements(filters: SettlementListFilters & { page: n
         brands: [],
         skus: [],
         includeReturns: true,
+        excludePpn: filters.excludePpn,
       }),
       source: filters.source,
       status: filters.status,

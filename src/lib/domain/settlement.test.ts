@@ -43,6 +43,7 @@ const scope: SettlementScope = {
   brands: ["Bee"],
   skus: ["SKU-1"],
   includeReturns: false,
+  excludePpn: false,
 };
 
 describe("settlement gaps match Master Pesanan", () => {
@@ -61,8 +62,8 @@ describe("settlement gaps match Master Pesanan", () => {
   ];
 
   it("keeps unpaid orders aligned with payment=unpaid, excluding retur and batal", () => {
-    const summary = summarizeSettlementGaps(orders, { includeReturns: false });
-    const listed = orders.filter((item) => isUnpaidSettlementOrder(item, { includeReturns: false }));
+    const summary = summarizeSettlementGaps(orders, { includeReturns: false, excludePpn: false });
+    const listed = orders.filter((item) => isUnpaidSettlementOrder(item, { includeReturns: false, excludePpn: false }));
     expect(listed.map((item) => item.noPesanan)).toEqual(["open"]);
     expect(summary.unpaidOrders).toBe(listed.length);
     expect(summary.unpaidRevenue).toBe(100);
@@ -71,23 +72,23 @@ describe("settlement gaps match Master Pesanan", () => {
 
   it("includes a returned order only when the dashboard includes returns", () => {
     const returned = order({ noPesanan: "returned", lines: [{ status: "RETURNED", revenue: 40 }] });
-    expect(isUnpaidSettlementOrder(returned, { includeReturns: false })).toBe(false);
-    expect(isUnpaidSettlementOrder(returned, { includeReturns: true })).toBe(true);
+    expect(isUnpaidSettlementOrder(returned, { includeReturns: false, excludePpn: false })).toBe(false);
+    expect(isUnpaidSettlementOrder(returned, { includeReturns: true, excludePpn: false })).toBe(true);
   });
 
   it("counts paid_selisih the same way as Master Pesanan, including the Rp 1 tolerance", () => {
     expect(paymentStatusOf({ revenue: 100, hasFee: false, paymentSum: 100 + SELISIH_TOLERANCE_RP, cancelled: false })).toBe("paid");
     expect(paymentStatusOf({ revenue: 100, hasFee: true, paymentSum: null, cancelled: false })).toBe("paid");
-    const summary = summarizeSettlementGaps(orders, { includeReturns: false });
-    const listed = orders.filter((item) => isSelisihSettlementOrder(item));
+    const summary = summarizeSettlementGaps(orders, { includeReturns: false, excludePpn: false });
+    const listed = orders.filter((item) => isSelisihSettlementOrder(item, false));
     expect(listed.map((item) => item.noPesanan)).toEqual(["gap", "both", "template"]);
     expect(summary.selisihOrders).toBe(listed.length);
     expect(summary.selisihDifference).toBe((110 - 100) + (90 - 100) + (80 - 100));
   });
 
   it("does not let the table source or status change the card scope", () => {
-    const base = settlementGapScope({ from: "2026-10-01", to: "2026-10-31", q: "SO-1", channel: "Shopee", store: "Toko A", source: "", status: "" });
-    const narrowed = settlementGapScope({ ...base, channel: "Shopee", store: "Toko A", source: "manual", status: "paid_selisih", q: "SO-1", from: "2026-10-01", to: "2026-10-31" });
+    const base = settlementGapScope({ from: "2026-10-01", to: "2026-10-31", q: "SO-1", channel: "Shopee", store: "Toko A", source: "", status: "", excludePpn: false });
+    const narrowed = settlementGapScope({ from: "2026-10-01", to: "2026-10-31", q: "SO-1", channel: "Shopee", store: "Toko A", source: "manual", status: "paid_selisih", excludePpn: false });
     expect(settlementSummaryQuery(base).toString()).toBe(settlementSummaryQuery(narrowed).toString());
   });
 
@@ -105,6 +106,7 @@ describe("settlement gaps match Master Pesanan", () => {
     expect(params.get("stores")).toBe(query.get("stores"));
     expect(params.get("statuses")).toBe(query.get("statuses"));
     expect(params.get("preset")).toBe("oct2026");
+    expect(params.get("excludePpn")).toBeNull();
     const row = new URLSearchParams(unpaidSettlementHref(scope, { store: "Toko B", channel: "Lazada" }).split("?")[1]);
     expect(row.get("stores")).toBe("Toko B");
     expect(row.get("channels")).toBe("Lazada");
@@ -147,8 +149,24 @@ describe("one settlement row per source", () => {
   });
 
   it("round-trips the list filters", () => {
-    const filters = { from: "2026-10-01", to: "2026-10-31", q: "SO-1", channel: "Shopee", store: "Toko A", source: "marketplace" as const, status: "paid" as const, page: 2, limit: 50 };
+    const filters = { from: "2026-10-01", to: "2026-10-31", q: "SO-1", channel: "Shopee", store: "Toko A", source: "marketplace" as const, status: "paid" as const, excludePpn: false, page: 2, limit: 50 };
     expect(parseSettlementListSearch(settlementListQuery(filters))).toEqual(filters);
+  });
+});
+
+describe("exclude PPN", () => {
+  it("divides revenue by 1.11 before the selisih check and puts the flag on both card links", () => {
+    const gap = order({ noPesanan: "ppn", lines: [{ status: "COMPLETED", revenue: 111 }], manualAmount: 100 });
+    expect(isSelisihSettlementOrder(gap, false)).toBe(true);
+    expect(isSelisihSettlementOrder(gap, true)).toBe(false);
+    const summary = summarizeSettlementGaps([gap], { includeReturns: false, excludePpn: true });
+    expect(summary.selisihOrders).toBe(0);
+    expect(summary.unpaidRevenue).toBe(0);
+    const withPpn = { ...scope, excludePpn: true };
+    expect(new URLSearchParams(unpaidSettlementHref(withPpn).split("?")[1]).get("excludePpn")).toBe("1");
+    expect(new URLSearchParams(selisihSettlementHref(withPpn).split("?")[1]).get("excludePpn")).toBe("1");
+    expect(settlementSummaryQuery(withPpn).get("excludePpn")).toBe("1");
+    expect(parseSettlementSummarySearch(settlementSummaryQuery(withPpn)).excludePpn).toBe(true);
   });
 });
 
@@ -159,6 +177,9 @@ describe("settlement migration", () => {
     expect(sql).toContain("when p.pay_amount is not null and abs(p.pay_amount - o.net) > 1 then 'paid_selisih'");
     expect(sql).toContain("when (f.no_pesanan is not null) or p.pay_amount is not null then 'paid'");
     expect(sql).toContain("when not o.cancelled and o.net <> 0 then 'unpaid'");
+    expect(sql).toContain("when exclude_ppn then 1.11 else 1 end");
+    expect(sql).not.toContain("function public.orders_page");
+    expect(sql).not.toContain("function public.dashboard_report");
     const body = sql.replace(/--.*$/gm, "");
     expect(body).not.toMatch(/insert into|update |delete from|alter table/i);
     expect(body).not.toMatch(/\bbatches\b|\bsales_lines\b/);

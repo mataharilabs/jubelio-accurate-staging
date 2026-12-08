@@ -526,6 +526,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
                     brands: linked.brands,
                     skus: linked.skus,
                     includeReturns: linked.includeReturns,
+                    excludePpn: linked.excludePpn,
                   } : null;
                   return (
                     <div key={title}>

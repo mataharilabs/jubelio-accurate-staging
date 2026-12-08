@@ -1,8 +1,13 @@
 -- Settlement list and the two gap counts.
 -- Additive: create or replace functions only. No tables, columns, indexes, or data changes.
 -- Does not touch batches, sales_lines, order_versions, or order_lines.
--- Apply by hand in the SQL Editor after 0029 (and after 0030 if that file exists).
+-- Apply by hand in the SQL Editor after 0030. Does not replace orders_page or dashboard_report.
 -- Do not run this from the app, do not call /api/seed, and do not apply it from CI.
+--
+-- Exclude PPN (p.excludePpn) divides line revenue by 1.11 before the payment
+-- comparison and before the card totals, the same way orders_page does.
+-- Row JSON uses to_jsonb, not a wide jsonb_build_object, so it stays under
+-- Postgres' 100-argument limit.
 --
 -- The payment status CASE below is the same one orders_page has used since 0019:
 --   when pay_amount is not null and abs(pay_amount - net) > 1 then 'paid_selisih'
@@ -46,7 +51,8 @@ as $function$
       case
         when p ? 'excludeCancelled' then coalesce(p->>'excludeCancelled', '') in ('1', 'true', 't')
         else true
-      end as exclude_cancelled
+      end as exclude_cancelled,
+      coalesce(p->>'excludePpn', '') in ('1', 'true', 't') as exclude_ppn
   ),
   lines as (
     select
@@ -125,7 +131,7 @@ as $function$
   orders as (
     select
       a.no_pesanan,
-      coalesce(sum(a.line_revenue), 0) as net,
+      coalesce(sum(a.line_revenue), 0) / (select case when exclude_ppn then 1.11 else 1 end from bounds) as net,
       bool_or(upper(btrim(coalesce(a.status, ''))) like 'CANCEL%') as cancelled,
       max(a.channel) as channel,
       max(a.store_name) as store_name,
@@ -216,6 +222,7 @@ as $function$
       coalesce(nullif(p->>'dataStatus', ''), 'active') as data_status,
       case when coalesce(p->>'source', '') in ('marketplace', 'manual') then p->>'source' else '' end as source,
       case when coalesce(p->>'status', '') in ('paid', 'paid_selisih') then p->>'status' else '' end as status,
+      coalesce(p->>'excludePpn', '') in ('1', 'true', 't') as exclude_ppn,
       greatest(coalesce((p->>'page')::integer, 0), 0) as page_no,
       least(greatest(coalesce((p->>'pageSize')::integer, 25), 1), 2000) as size
   ),
@@ -286,7 +293,7 @@ as $function$
     select
       a.no_pesanan,
       min(a.order_day) as order_day,
-      coalesce(sum(a.line_revenue), 0) as net,
+      coalesce(sum(a.line_revenue), 0) / (select case when exclude_ppn then 1.11 else 1 end from bounds) as net,
       bool_or(upper(btrim(coalesce(a.status, ''))) like 'CANCEL%') as cancelled,
       max(a.channel) as channel,
       max(a.store_name) as store_name

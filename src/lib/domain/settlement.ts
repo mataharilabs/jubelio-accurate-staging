@@ -4,11 +4,10 @@ import { dashboardOrderHref, paymentStatusOf, SELISIH_TOLERANCE_RP } from "@/lib
 /**
  * Settlement gaps use the same payment status as Master Pesanan.
  *
- * Belum ada settlement = `payment=unpaid` plus exclude retur and batal:
- * no active `order_fees` row, no active `order_payments` row, the order is
- * not cancelled, revenue is not zero, and at least one line survives the
- * return/cancel filters. Revenue on the card is the order net (every active
- * line), the same net the status compares.
+ * Belum ada settlement = `payment=unpaid`, batal excluded, retur excluded
+ * unless the dashboard Status Pesanan is Retur (`includeReturns`). No active
+ * `order_fees` row, no active `order_payments` row, revenue is not zero, and
+ * at least one line survives those filters.
  *
  * Total diterima ≠ Revenue = `payment=paid_selisih`:
  * sum of active `order_payments.amount_rp` differs from that net by more than
@@ -17,6 +16,9 @@ import { dashboardOrderHref, paymentStatusOf, SELISIH_TOLERANCE_RP } from "@/lib
  * The shown difference is sum(payment − revenue) over those orders.
  * Returned and cancelled orders stay in this status when the payment differs,
  * because Master Pesanan checks the payment before the cancel flag.
+ *
+ * Exclude PPN divides that revenue by 1.11 before the comparison and before
+ * the amounts shown on the cards, the same way `orders_page` does.
  */
 export { SELISIH_TOLERANCE_RP };
 
@@ -36,6 +38,7 @@ export type SettlementListFilters = {
   store: string;
   source: "" | SettlementSource;
   status: "" | "paid" | "paid_selisih";
+  excludePpn: boolean;
 };
 
 /** Filters Master Pesanan can reproduce. Source and list status are not part of this. */
@@ -51,8 +54,13 @@ export type SettlementScope = {
   statuses: string[];
   brands: string[];
   skus: string[];
-  /** Dashboard "Sertakan retur". The settlement page passes false. */
+  /**
+   * True only when Dashboard Toko Status Pesanan is Retur.
+   * Every other status, and the Settlement page, leave returns out.
+   */
   includeReturns: boolean;
+  /** Dashboard / Settlement Exclude PPN. Revenue is divided by 1.11. */
+  excludePpn: boolean;
 };
 
 export function emptySettlementScope(): SettlementScope {
@@ -69,6 +77,7 @@ export function emptySettlementScope(): SettlementScope {
     brands: [],
     skus: [],
     includeReturns: false,
+    excludePpn: false,
   };
 }
 
@@ -83,6 +92,7 @@ export function settlementGapScope(filters: SettlementListFilters, extra: Partia
     stores: filters.store ? [filters.store] : [],
     ...extra,
     includeReturns: extra.includeReturns ?? false,
+    excludePpn: extra.excludePpn ?? filters.excludePpn,
   };
 }
 
@@ -113,6 +123,7 @@ export function settlementSummaryQuery(scope: SettlementScope): URLSearchParams 
   setList(params, "skus", scope.skus);
   if (!scope.includeReturns) params.set("excludeReturns", "1");
   params.set("excludeCancelled", "1");
+  if (scope.excludePpn) params.set("excludePpn", "1");
   return params;
 }
 
@@ -131,6 +142,8 @@ export function parseSettlementSummarySearch(params: URLSearchParams): Settlemen
   scope.skus = readList(params, "skus");
   const excludeReturns = params.get("excludeReturns");
   scope.includeReturns = !(excludeReturns === "1" || excludeReturns === "true");
+  const excludePpn = params.get("excludePpn");
+  scope.excludePpn = excludePpn === "1" || excludePpn === "true";
   return scope;
 }
 
@@ -143,6 +156,7 @@ export function settlementListQuery(filters: SettlementListFilters & { page: num
   if (filters.store) params.set("stores", filters.store);
   if (filters.source) params.set("source", filters.source);
   if (filters.status) params.set("status", filters.status);
+  if (filters.excludePpn) params.set("excludePpn", "1");
   params.set("page", String(filters.page));
   params.set("limit", String(filters.limit));
   return params;
@@ -161,6 +175,7 @@ export function parseSettlementListSearch(params: URLSearchParams): SettlementLi
     store: readList(params, "stores")[0] ?? "",
     source: source === "marketplace" || source === "manual" ? source : "",
     status: status === "paid" || status === "paid_selisih" ? status : "",
+    excludePpn: params.get("excludePpn") === "1" || params.get("excludePpn") === "true",
     page: Number.isFinite(page) && page > 0 ? Math.floor(page) : 0,
     limit: Number.isFinite(limit) ? limit : 25,
   };
@@ -179,6 +194,7 @@ export function unpaidSettlementHref(scope: SettlementScope, focus?: { channel?:
     skus: scope.skus,
     brands: scope.brands,
     includeReturns: scope.includeReturns,
+    excludePpn: scope.excludePpn,
     extra: {
       payment: "unpaid",
       unpaid: true,
@@ -203,6 +219,7 @@ export function selisihSettlementHref(scope: SettlementScope): string {
     skus: scope.skus,
     brands: scope.brands,
     includeReturns: true,
+    excludePpn: scope.excludePpn,
     extra: {
       payment: "paid_selisih",
       excludeCancelled: false,
@@ -222,8 +239,10 @@ export type SettlementOrderFact = {
   templateAmount: number | null;
 };
 
-export function orderRevenue(lines: readonly { revenue: number }[]): number {
-  return lines.reduce((sum, line) => sum + line.revenue, 0);
+/** Order net. Exclude PPN divides by 1.11, matching orders_page. */
+export function orderRevenue(lines: readonly { revenue: number }[], excludePpn = false): number {
+  const net = lines.reduce((sum, line) => sum + line.revenue, 0);
+  return excludePpn ? net / 1.11 : net;
 }
 
 export function paymentSumOf(order: Pick<SettlementOrderFact, "manualAmount" | "templateAmount">): number | null {
@@ -236,7 +255,7 @@ export function orderCancelled(lines: readonly { status: string }[]): boolean {
 }
 
 /** True when the order would be in the Master Pesanan list for payment=unpaid with the same return/cancel flags. */
-export function isUnpaidSettlementOrder(order: SettlementOrderFact, scope: Pick<SettlementScope, "includeReturns">): boolean {
+export function isUnpaidSettlementOrder(order: SettlementOrderFact, scope: Pick<SettlementScope, "includeReturns" | "excludePpn">): boolean {
   const excludeReturns = !scope.includeReturns;
   const inScope = order.lines.some((line) => {
     const status = line.status.trim().toUpperCase();
@@ -246,16 +265,16 @@ export function isUnpaidSettlementOrder(order: SettlementOrderFact, scope: Pick<
   });
   if (!inScope) return false;
   return paymentStatusOf({
-    revenue: orderRevenue(order.lines),
+    revenue: orderRevenue(order.lines, scope.excludePpn),
     hasFee: order.hasFee,
     paymentSum: paymentSumOf(order),
     cancelled: orderCancelled(order.lines),
   }) === "unpaid";
 }
 
-export function isSelisihSettlementOrder(order: SettlementOrderFact): boolean {
+export function isSelisihSettlementOrder(order: SettlementOrderFact, excludePpn = false): boolean {
   return paymentStatusOf({
-    revenue: orderRevenue(order.lines),
+    revenue: orderRevenue(order.lines, excludePpn),
     hasFee: order.hasFee,
     paymentSum: paymentSumOf(order),
     cancelled: orderCancelled(order.lines),
@@ -270,23 +289,23 @@ export type SettlementGapSummary = {
   selisihDifference: number;
 };
 
-export function summarizeSettlementGaps(orders: readonly SettlementOrderFact[], scope: Pick<SettlementScope, "includeReturns">): SettlementGapSummary {
+export function summarizeSettlementGaps(orders: readonly SettlementOrderFact[], scope: Pick<SettlementScope, "includeReturns" | "excludePpn">): SettlementGapSummary {
   const unpaid = orders.filter((order) => isUnpaidSettlementOrder(order, scope));
   const groups = new Map<string, { channel: string; storeName: string; orders: number; revenue: number }>();
   for (const order of unpaid) {
     const key = `${order.channel}\u0000${order.storeName}`;
     const current = groups.get(key) ?? { channel: order.channel, storeName: order.storeName, orders: 0, revenue: 0 };
     current.orders += 1;
-    current.revenue += orderRevenue(order.lines);
+    current.revenue += orderRevenue(order.lines, scope.excludePpn);
     groups.set(key, current);
   }
-  const selisih = orders.filter((order) => isSelisihSettlementOrder(order));
+  const selisih = orders.filter((order) => isSelisihSettlementOrder(order, scope.excludePpn));
   return {
     unpaidOrders: unpaid.length,
-    unpaidRevenue: unpaid.reduce((sum, order) => sum + orderRevenue(order.lines), 0),
+    unpaidRevenue: unpaid.reduce((sum, order) => sum + orderRevenue(order.lines, scope.excludePpn), 0),
     groups: [...groups.values()].sort((a, b) => b.revenue - a.revenue || b.orders - a.orders || a.storeName.localeCompare(b.storeName, "id")),
     selisihOrders: selisih.length,
-    selisihDifference: selisih.reduce((sum, order) => sum + ((paymentSumOf(order) ?? 0) - orderRevenue(order.lines)), 0),
+    selisihDifference: selisih.reduce((sum, order) => sum + ((paymentSumOf(order) ?? 0) - orderRevenue(order.lines, scope.excludePpn)), 0),
   };
 }
 
@@ -298,9 +317,10 @@ export type SettlementRowDraft = {
 };
 
 /** One results row per source. Marketplace received is the template payment, not a fee total. */
-export function expandSettlementRows(order: SettlementOrderFact): SettlementRowDraft[] {
+export function expandSettlementRows(order: SettlementOrderFact, excludePpn = false): SettlementRowDraft[] {
+  const net = orderRevenue(order.lines, excludePpn);
   const status = paymentStatusOf({
-    revenue: orderRevenue(order.lines),
+    revenue: net,
     hasFee: order.hasFee,
     paymentSum: paymentSumOf(order),
     cancelled: orderCancelled(order.lines),
@@ -310,7 +330,7 @@ export function expandSettlementRows(order: SettlementOrderFact): SettlementRowD
     rows.push({
       source: "marketplace",
       received: order.templateAmount,
-      diff: order.templateAmount == null ? null : order.templateAmount - orderRevenue(order.lines),
+      diff: order.templateAmount == null ? null : order.templateAmount - net,
       paymentStatus: status,
     });
   }
@@ -318,7 +338,7 @@ export function expandSettlementRows(order: SettlementOrderFact): SettlementRowD
     rows.push({
       source: "manual",
       received: order.manualAmount,
-      diff: order.manualAmount - orderRevenue(order.lines),
+      diff: order.manualAmount - net,
       paymentStatus: status,
     });
   }
