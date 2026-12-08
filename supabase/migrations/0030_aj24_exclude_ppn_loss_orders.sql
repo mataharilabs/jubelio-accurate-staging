@@ -1494,7 +1494,10 @@ as $function$
         'profitProduk', profit_produk,
         'grossProfit', profit_produk,
         'profit', order_profit,
-        'orderProfit', order_profit,
+        'orderProfit', order_profit
+      )
+      -- jsonb_build_object takes at most 100 arguments, so the 5 cause components are merged with ||.
+      || jsonb_build_object(
         'classGross', class_gross,
         'classNet', class_net,
         'classHpp', class_hpp,
