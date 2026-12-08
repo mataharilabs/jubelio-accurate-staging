@@ -8,9 +8,19 @@
 -- orders_page: excludePpn, and special = profit / loss / zero judge the profit of the lines the filters kept when a
 --   sku or brand filter is set (matches the dashboard); otherwise the whole-order profit (unchanged).
 --   special = 'loss' also returns lossOrders and lossTotal for the current filter.
+--   Each row also returns classGross / classNet / classHpp / classFee / classHppMissing: the same
+--   components as that class profit (kept lines when a sku or brand filter is set, otherwise the
+--   whole order). classHppMissing is true when any in-scope line has unit cost NULL or 0.
+--   The cause label is NOT chosen here. src/lib/domain/loss-cause.ts is the only classifier.
 --
--- Additive only. create or replace for three functions. No tables, batches or sales_lines touched.
--- Do not apply from the app. Apply this file in the usual migration path.
+-- loss_analysis(jsonb): same filters and the same class profit as orders_page, for the Rugi panel.
+--   Returns loss-order components plus per store+channel and per SKU aggregates (counts, loss,
+--   unit HPP, the channel with the biggest SKU loss, and that channel's fee/revenue).
+--   It does not pick a cause label and does not compute the safe price; the app does, from these inputs.
+--
+-- Additive only. create or replace. No tables, batches or sales_lines touched.
+-- Do not apply from the app. Apply this file in the usual migration path. The UI shows
+-- "Menunggu migrasi 0030" until this file has been applied.
 
 create or replace function public.dashboard_report(p jsonb)
 returns jsonb
@@ -1186,7 +1196,7 @@ as $function$
     where not b.fast
   ),
   all_lines as (
-    select s.no_pesanan, s.sku, s.line_qty, s.line_revenue / b.ppn_div as line_revenue, s.status, date_trunc('month', s.order_day)::date as cost_month, b.hpp_mult
+    select s.no_pesanan, s.sku, s.line_qty, s.line_revenue / b.ppn_div as line_revenue, s.sub_total / b.ppn_div as sub_total, s.status, date_trunc('month', s.order_day)::date as cost_month, b.hpp_mult
     from public.v_order_lines_master s
     cross join bounds b
     where s.no_pesanan in (select no_pesanan from scope_orders)
@@ -1270,7 +1280,9 @@ as $function$
     select
       a.no_pesanan,
       a.line_revenue,
+      a.sub_total,
       a.status,
+      c.unit_cost,
       case when c.unit_cost is null then 0 else round(c.unit_cost * a.hpp_mult) * a.line_qty end as hpp_amt
     from all_lines a
     left join costs c on c.sku = a.sku and c.cost_month = a.cost_month
@@ -1278,8 +1290,10 @@ as $function$
   order_profit as (
     select
       a.no_pesanan,
+      coalesce(sum(a.sub_total), 0) as gross,
       sum(a.line_revenue) as net,
       sum(a.hpp_amt) as hpp,
+      bool_or(a.unit_cost is null or a.unit_cost = 0) as hpp_gap,
       coalesce(max(r.fee), 0) as order_fee,
       sum(a.line_revenue) - sum(a.hpp_amt) - coalesce(max(r.fee), 0) as profit,
       coalesce(bool_or(r.has_fee), false) as has_fee,
@@ -1319,8 +1333,16 @@ as $function$
   ),
   -- Profit of the lines the filters kept. With a sku/brand filter this is what the dashboard
   -- counts for the order (it only sees the filtered lines); otherwise it is the whole order.
+  -- hpp is the unit cost. hpp_gap is unit cost NULL or 0, which the cause treats as HPP belum lengkap.
   scoped_profit as (
-    select no_pesanan, sum(line_revenue - hpp_amt - line_fee) as profit
+    select
+      no_pesanan,
+      coalesce(sum(sub_total), 0) as gross,
+      coalesce(sum(line_revenue), 0) as net,
+      coalesce(sum(hpp_amt), 0) as hpp,
+      coalesce(sum(line_fee), 0) as fee,
+      bool_or(hpp is null or hpp = 0) as hpp_gap,
+      sum(line_revenue - hpp_amt - line_fee) as profit
     from priced
     group by no_pesanan
   ),
@@ -1329,6 +1351,11 @@ as $function$
       pr.*,
       os.profit as order_profit,
       (case when b.scoped_filter then sp.profit else os.profit end) as class_profit,
+      (case when b.scoped_filter then coalesce(sp.gross, 0) else os.gross end) as class_gross,
+      (case when b.scoped_filter then coalesce(sp.net, 0) else os.net end) as class_net,
+      (case when b.scoped_filter then coalesce(sp.hpp, 0) else os.hpp end) as class_hpp,
+      (case when b.scoped_filter then coalesce(sp.fee, 0) else os.order_fee end) as class_fee,
+      (case when b.scoped_filter then coalesce(sp.hpp_gap, false) else coalesce(os.hpp_gap, false) end) as class_hpp_gap,
       os.net as order_revenue,
       os.order_fee,
       os.payment_status,
@@ -1468,6 +1495,11 @@ as $function$
         'grossProfit', profit_produk,
         'profit', order_profit,
         'orderProfit', order_profit,
+        'classGross', class_gross,
+        'classNet', class_net,
+        'classHpp', class_hpp,
+        'classFee', class_fee,
+        'classHppMissing', class_hpp_gap,
         'pctHpp', pct_hpp,
         'pctFeeProduk', pct_fee_produk,
         'pctFee', pct_fee,
@@ -1497,3 +1529,387 @@ as $function$
     ), '[]'::jsonb)
   );
 $function$;
+
+-- Loss analysis for the Rugi panel. Same filters and the same class profit as orders_page above.
+-- Class profit = revenue − HPP − platform fees. With a sku or brand filter that is the kept lines
+-- (line fee shares); otherwise it is the whole order (order fee). Exclude PPN divides revenue and
+-- gross by 1.11 and uses round(unit_cost) × qty with no ×1.11. Fees are not adjusted.
+-- A loss order has that profit < 0 and is not cancelled.
+-- HPP belum lengkap (classHppMissing) is unit cost NULL or 0 on any in-scope line.
+-- The cause label and the safe selling price are applied in src/lib/domain/loss-cause.ts.
+-- Per SKU, channel is the one with the most negative line profit, and feeRatio is that channel's
+-- Σ class fee / Σ class revenue over non-cancelled orders in this filter (all orders if every
+-- order is cancelled). unitHpp is Σ HPP / Σ qty on lines with a real unit cost, same population.
+-- allOrders on a group includes cancelled orders. lossOrders does not.
+create or replace function public.loss_analysis(p jsonb)
+returns jsonb
+language sql
+stable
+security invoker
+set search_path = public
+set work_mem = '32MB'
+as $function$
+  with bounds as (
+    select
+      coalesce(nullif(p->>'from', '')::date, nullif(p->>'day', '')::date, date '0001-01-01') as dfrom,
+      coalesce(nullif(p->>'to', '')::date, nullif(p->>'day', '')::date, date '9999-12-31') as dto,
+      lower(btrim(coalesce(p->>'q', ''))) as q,
+      coalesce(nullif(p->>'dataStatus', ''), 'active') as data_status,
+      coalesce(p->>'sync', '') as sync_mode,
+      coalesce(p->>'excludeReturns', '') in ('1', 'true', 't') as exclude_returns,
+      coalesce(p->>'excludeCancelled', '') in ('1', 'true', 't') as exclude_cancelled,
+      (coalesce(jsonb_array_length(p->'brands'), 0) > 0 or coalesce(jsonb_array_length(p->'skus'), 0) > 0) as scoped_filter,
+      case
+        when coalesce(p->>'payment', '') in ('paid', 'unpaid', 'paid_selisih') then p->>'payment'
+        when coalesce(p->>'unpaid', '') in ('1', 'true', 't') then 'unpaid'
+        else ''
+      end as payment,
+      case when coalesce(p->>'excludePpn', '') in ('1', 'true', 't') then 1.11 else 1 end as ppn_div,
+      case when coalesce(p->>'excludePpn', '') in ('1', 'true', 't') then 1 else 1.11 end as hpp_mult
+  ),
+  base_raw as (
+    select
+      s.no_pesanan, s.order_day, s.channel, s.store_name, s.sku, s.product_name, s.line_qty,
+      s.sub_total / b.ppn_div as sub_total,
+      s.line_revenue / b.ppn_div as line_revenue,
+      s.status,
+      b.hpp_mult
+    from public.v_order_lines_master s
+    left join public.sync_states st on st.no_pesanan = s.no_pesanan
+    left join public.products pr on pr.sku = s.sku
+    left join public.brands br on br.id = pr.brand_id
+    cross join bounds b
+    where s.order_day between b.dfrom and b.dto
+      and (b.data_status = 'all' or s.data_status = b.data_status)
+      and (
+        coalesce(jsonb_array_length(p->'statuses'), 0) = 0
+        or s.status in (select jsonb_array_elements_text(p->'statuses'))
+      )
+      and (
+        coalesce(jsonb_array_length(p->'channels'), 0) = 0
+        or s.channel in (select jsonb_array_elements_text(p->'channels'))
+      )
+      and (
+        coalesce(jsonb_array_length(p->'stores'), 0) = 0
+        or s.store_name in (select jsonb_array_elements_text(p->'stores'))
+      )
+      and (
+        coalesce(jsonb_array_length(p->'provinces'), 0) = 0
+        or s.province in (select jsonb_array_elements_text(p->'provinces'))
+      )
+      and (
+        coalesce(jsonb_array_length(p->'cities'), 0) = 0
+        or s.city in (select jsonb_array_elements_text(p->'cities'))
+      )
+      and (
+        coalesce(jsonb_array_length(p->'brands'), 0) = 0
+        or coalesce(br.name, '') in (select jsonb_array_elements_text(p->'brands'))
+      )
+      and (
+        coalesce(jsonb_array_length(p->'skus'), 0) = 0
+        or s.sku in (select jsonb_array_elements_text(p->'skus'))
+      )
+      and (
+        b.sync_mode = ''
+        or (
+          b.sync_mode = 'need'
+          and s.data_status <> 'deleted'
+          and (st.synced_at is null or s.content_updated_at > st.synced_at)
+        )
+        or (
+          b.sync_mode = 'done'
+          and st.synced_at is not null
+          and (s.content_updated_at is null or s.content_updated_at <= st.synced_at)
+        )
+      )
+      and (
+        b.q = ''
+        or strpos(lower(concat_ws(' ', s.no_pesanan, s.sku, s.product_name, s.customer_name, s.store_name, s.city, s.channel)), b.q) > 0
+      )
+      and (
+        not b.exclude_returns
+        or upper(btrim(coalesce(s.status, ''))) <> 'RETURNED'
+      )
+      and (
+        not b.exclude_cancelled
+        or not (upper(btrim(coalesce(s.status, ''))) like 'CANCEL%')
+      )
+  ),
+  order_set as (
+    select distinct no_pesanan from base_raw
+  ),
+  all_lines as (
+    select
+      s.no_pesanan, s.sku, s.line_qty,
+      s.line_revenue / b.ppn_div as line_revenue,
+      s.sub_total / b.ppn_div as sub_total,
+      s.status,
+      date_trunc('month', s.order_day)::date as cost_month,
+      b.hpp_mult
+    from public.v_order_lines_master s
+    cross join bounds b
+    where s.no_pesanan in (select no_pesanan from order_set)
+      and (b.data_status = 'all' or s.data_status = b.data_status)
+  ),
+  costs as (
+    select k.sku, k.cost_month, c.unit_cost
+    from (
+      select distinct sku, date_trunc('month', order_day)::date as cost_month
+      from base_raw
+      where sku is not null and order_day is not null
+      union
+      select distinct sku, cost_month from all_lines
+      where sku is not null and cost_month is not null
+    ) k
+    left join lateral public.effective_product_cost(k.sku, k.cost_month) c on true
+  ),
+  base as (
+    select
+      r.no_pesanan, r.channel, r.store_name, r.sku, r.product_name, r.line_qty, r.sub_total, r.line_revenue,
+      c.unit_cost,
+      case when c.unit_cost is null then 0 else round(c.unit_cost * r.hpp_mult) * r.line_qty end as hpp_amt
+    from base_raw r
+    left join costs c on c.sku = r.sku and c.cost_month = date_trunc('month', r.order_day)::date
+  ),
+  ids as (
+    select coalesce(array_agg(no_pesanan), '{}'::text[]) as ids from order_set
+  ),
+  sku_fees as (
+    select * from public.sku_fee_shares((select ids from ids), true)
+  ),
+  raw_fee as (
+    select f.no_pesanan,
+      coalesce(sum(f.amount_rp) filter (
+        where f.reduces_profit
+          and (
+            strpos(lower(coalesce(f.fee_name_original, '')), 'gmv') = 0
+            or regexp_replace(lower(btrim(coalesce(f.fee_name_original, ''))), '\s+', ' ', 'g') not in ('biaya iklan gmv max', 'voucher gmv max')
+          )
+      ), 0) as fee,
+      count(*) > 0 as has_fee
+    from public.order_fees f
+    where f.deleted_at is null
+      and f.no_pesanan in (select no_pesanan from order_set)
+    group by f.no_pesanan
+  ),
+  raw_pay as (
+    select no_pesanan, sum(amount_rp) as amount
+    from public.order_payments
+    where deleted_at is null
+      and no_pesanan in (select no_pesanan from order_set)
+    group by no_pesanan
+  ),
+  lined as (
+    select
+      b.*,
+      coalesce(sf.fee, 0) as sku_fee,
+      sum(b.line_revenue) over (partition by b.no_pesanan, b.sku) as sku_revenue,
+      count(*) over (partition by b.no_pesanan, b.sku) as sku_lines
+    from base b
+    left join sku_fees sf on sf.no_pesanan = b.no_pesanan and sf.sku = b.sku
+  ),
+  priced as (
+    select
+      l.*,
+      case
+        when l.sku_revenue <> 0 then l.sku_fee * l.line_revenue / l.sku_revenue
+        when l.sku_lines > 0 then l.sku_fee / l.sku_lines
+        else 0
+      end as line_fee
+    from lined l
+  ),
+  order_lines_all as (
+    select
+      a.no_pesanan,
+      a.line_revenue,
+      a.sub_total,
+      a.status,
+      c.unit_cost,
+      case when c.unit_cost is null then 0 else round(c.unit_cost * a.hpp_mult) * a.line_qty end as hpp_amt
+    from all_lines a
+    left join costs c on c.sku = a.sku and c.cost_month = a.cost_month
+  ),
+  order_profit as (
+    select
+      a.no_pesanan,
+      coalesce(sum(a.sub_total), 0) as gross,
+      coalesce(sum(a.line_revenue), 0) as net,
+      coalesce(sum(a.hpp_amt), 0) as hpp,
+      coalesce(max(r.fee), 0) as order_fee,
+      coalesce(sum(a.line_revenue), 0) - coalesce(sum(a.hpp_amt), 0) - coalesce(max(r.fee), 0) as profit,
+      coalesce(bool_or(r.has_fee), false) as has_fee,
+      max(pay.amount) as pay_amount,
+      bool_or(a.unit_cost is null or a.unit_cost = 0) as hpp_gap,
+      bool_or(upper(btrim(coalesce(a.status, ''))) like 'CANCEL%') as cancelled
+    from order_lines_all a
+    left join raw_fee r on r.no_pesanan = a.no_pesanan
+    left join raw_pay pay on pay.no_pesanan = a.no_pesanan
+    group by a.no_pesanan
+  ),
+  order_status as (
+    select
+      op.*,
+      case
+        when op.pay_amount is not null and abs(op.pay_amount - op.net) > 1 then 'paid_selisih'
+        when op.has_fee or op.pay_amount is not null then 'paid'
+        when not op.cancelled and op.net <> 0 then 'unpaid'
+        else null
+      end as payment_status
+    from order_profit op
+  ),
+  scoped as (
+    select
+      no_pesanan,
+      coalesce(sum(sub_total), 0) as gross,
+      coalesce(sum(line_revenue), 0) as net,
+      coalesce(sum(hpp_amt), 0) as hpp,
+      coalesce(sum(line_fee), 0) as fee,
+      bool_or(unit_cost is null or unit_cost = 0) as hpp_gap,
+      coalesce(sum(line_revenue - hpp_amt - line_fee), 0) as profit
+    from priced
+    group by no_pesanan
+  ),
+  order_head as (
+    select no_pesanan, coalesce(max(store_name), '') as store, coalesce(max(channel), '') as channel
+    from base_raw
+    group by no_pesanan
+  ),
+  population as (
+    select
+      os.no_pesanan,
+      h.store,
+      h.channel,
+      os.cancelled,
+      case when b.scoped_filter then coalesce(sc.gross, 0) else os.gross end as gross,
+      case when b.scoped_filter then coalesce(sc.net, 0) else os.net end as net,
+      case when b.scoped_filter then coalesce(sc.hpp, 0) else os.hpp end as hpp,
+      case when b.scoped_filter then coalesce(sc.fee, 0) else os.order_fee end as fee,
+      case when b.scoped_filter then coalesce(sc.hpp_gap, false) else coalesce(os.hpp_gap, false) end as hpp_missing,
+      case when b.scoped_filter then coalesce(sc.profit, 0) else os.profit end as profit
+    from order_status os
+    join order_head h on h.no_pesanan = os.no_pesanan
+    left join scoped sc on sc.no_pesanan = os.no_pesanan
+    cross join bounds b
+    where b.payment = '' or os.payment_status = b.payment
+  ),
+  loss as (
+    select * from population
+    where profit < 0 and not cancelled
+  ),
+  sku_order as (
+    select
+      pr.no_pesanan,
+      pr.sku,
+      max(pr.product_name) as name,
+      max(pop.channel) as channel,
+      bool_or(pop.cancelled) as cancelled,
+      bool_or(l.no_pesanan is not null) as is_loss,
+      coalesce(sum(pr.hpp_amt) filter (where pr.unit_cost is not null and pr.unit_cost <> 0), 0) as hpp_known,
+      coalesce(sum(pr.line_qty) filter (where pr.unit_cost is not null and pr.unit_cost <> 0), 0) as qty_known,
+      bool_or(pr.unit_cost is null or pr.unit_cost = 0) as hpp_missing,
+      coalesce(sum(pr.line_revenue - pr.hpp_amt - pr.line_fee), 0) as line_profit
+    from priced pr
+    join population pop on pop.no_pesanan = pr.no_pesanan
+    left join loss l on l.no_pesanan = pr.no_pesanan
+    where coalesce(pr.sku, '') <> ''
+    group by pr.no_pesanan, pr.sku
+  ),
+  fee_orders as (
+    select * from population
+    where not cancelled
+       or (select count(*) from population where not cancelled) = 0
+  ),
+  channel_fee as (
+    select channel, coalesce(sum(net), 0) as net, coalesce(sum(fee), 0) as fee
+    from fee_orders
+    group by channel
+  ),
+  sku_cost as (
+    select
+      sku,
+      max(name) as name,
+      count(distinct no_pesanan) as all_orders,
+      coalesce(sum(hpp_known) filter (where not cancelled), 0) as hpp_live,
+      coalesce(sum(qty_known) filter (where not cancelled), 0) as qty_live,
+      coalesce(sum(hpp_known), 0) as hpp_all,
+      coalesce(sum(qty_known), 0) as qty_all,
+      bool_or(hpp_missing) filter (where not cancelled) as missing_live,
+      bool_or(hpp_missing) as missing_all
+    from sku_order
+    group by sku
+  ),
+  sku_loss as (
+    select sku, coalesce(sum(line_profit), 0) as loss, count(*) as loss_orders
+    from sku_order
+    where is_loss and line_profit < 0
+    group by sku
+  ),
+  sku_worst as (
+    select distinct on (sku) sku, channel
+    from (
+      select sku, channel, sum(line_profit) as loss
+      from sku_order
+      where is_loss and line_profit < 0
+      group by sku, channel
+    ) ranked_channel
+    order by sku, loss asc, channel
+  )
+  select jsonb_build_object(
+    'allOrders', (select count(*) from population),
+    'orders', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'gross', gross,
+        'net', net,
+        'hpp', hpp,
+        'fee', fee,
+        'profit', profit,
+        'hppMissing', hpp_missing
+      ) order by profit asc, no_pesanan)
+      from loss
+    ), '[]'::jsonb),
+    'byStoreChannel', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'store', store,
+        'channel', channel,
+        'lossOrders', loss_orders,
+        'allOrders', all_orders,
+        'loss', loss
+      ) order by loss asc, store, channel)
+      from (
+        select
+          pop.store,
+          pop.channel,
+          count(l.no_pesanan) as loss_orders,
+          count(*) as all_orders,
+          coalesce(sum(l.profit), 0) as loss
+        from population pop
+        left join loss l on l.no_pesanan = pop.no_pesanan
+        group by pop.store, pop.channel
+        having count(l.no_pesanan) > 0
+      ) store_channel
+    ), '[]'::jsonb),
+    'bySku', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'sku', sl.sku,
+        'name', sc.name,
+        'lossOrders', sl.loss_orders,
+        'allOrders', sc.all_orders,
+        'loss', sl.loss,
+        'unitHpp', case
+          when sc.qty_live > 0 then sc.hpp_live / sc.qty_live
+          when sc.qty_all > 0 then sc.hpp_all / sc.qty_all
+          else null
+        end,
+        'hppMissing', coalesce(sc.missing_live, sc.missing_all, false),
+        'channel', sw.channel,
+        'feeRatio', case when cf.net > 0 then cf.fee / cf.net else null end
+      ) order by sl.loss asc, sl.sku)
+      from sku_loss sl
+      join sku_cost sc on sc.sku = sl.sku
+      join sku_worst sw on sw.sku = sl.sku
+      left join channel_fee cf on cf.channel = sw.channel
+    ), '[]'::jsonb)
+  );
+$function$;
+
+grant execute on function public.loss_analysis(jsonb) to authenticated, service_role;

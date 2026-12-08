@@ -3,6 +3,7 @@ import type { OrderQuery } from "@/lib/db/types";
 import {
   dashboardOrderHref,
   feeCountsInProfit,
+  lossDrillSearch,
   filtersToOrderQuery,
   formatPct,
   linePercents,
@@ -287,6 +288,49 @@ describe("pesanan URL contract", () => {
     const plain = dashboardOrderHref({ from: "2026-11-01", to: "2026-11-30", extra: { special: "loss" } });
     expect(new URLSearchParams(plain.slice(plain.indexOf("?") + 1)).get("excludePpn")).toBeNull();
     expect(parsePesananSearch(new URLSearchParams("")).excludePpn).toBe(false);
+  });
+
+  it("opens Master Pesanan on a loss row without dropping brand, status, or Exclude PPN", () => {
+    const filters = parsePesananSearch(new URLSearchParams("from=2026-11-01&to=2026-11-30&special=loss&brands=Flimty&excludePpn=1&statuses=COMPLETED&stores=Toko%20A&channels=Shopee"));
+    const storeHref = lossDrillSearch(filters, { store: "Toko B", channel: "TikTok" });
+    const storeParams = new URLSearchParams(storeHref.slice(storeHref.indexOf("?") + 1));
+    expect(storeParams.get("special")).toBe("loss");
+    expect(storeParams.get("stores")).toBe("Toko B");
+    expect(storeParams.get("channels")).toBe("TikTok");
+    expect(storeParams.get("brands")).toBe("Flimty");
+    expect(storeParams.get("excludePpn")).toBe("1");
+    expect(storeParams.get("statuses")).toBe("COMPLETED");
+    const skuHref = lossDrillSearch(filters, { sku: "SKU-1" });
+    const skuParams = new URLSearchParams(skuHref.slice(skuHref.indexOf("?") + 1));
+    expect(skuParams.get("skus")).toBe("SKU-1");
+    expect(skuParams.get("stores")).toBe("Toko A");
+    expect(skuParams.get("channels")).toBe("Shopee");
+    expect(skuParams.get("special")).toBe("loss");
+  });
+
+  it("judges Rugi on the kept lines when a SKU filter is set and attaches the analysis", () => {
+    const winner = line("A", 100, 10, 5, { noPesanan: "ORD", lineId: "a", subTotal: 100, productName: "Menang" });
+    const loser = line("B", 20, 50, 5, { noPesanan: "ORD", lineId: "b", subTotal: 40, productName: "Kalah" });
+    const money = new Map<string, OrderMoneyFact>([[
+      "ORD",
+      { fee: 10, hasFee: true, paymentSum: null, paidAt: null, paidAtSource: null },
+    ]]);
+    const whole = pageOrderLines([winner, loser], money, query({ special: "loss" }));
+    expect(whole.rows).toHaveLength(0);
+    expect(whole.lossOrders).toBe(0);
+    expect(whole.lossAnalysis?.orders).toBe(0);
+    const scoped = pageOrderLines([winner, loser], money, query({ special: "loss", skus: ["B"] }));
+    expect(scoped.rows.map((row) => row.sku)).toEqual(["B"]);
+    expect(scoped.rows[0].profit).toBeCloseTo(orderProfitAmount(120, 60, 10), 2);
+    expect(scoped.rows[0].classNet).toBe(20);
+    expect(scoped.rows[0].classHpp).toBe(50);
+    expect(scoped.rows[0].classFee).toBe(5);
+    expect(scoped.rows[0].classGross).toBe(40);
+    expect(scoped.lossOrders).toBe(1);
+    expect(scoped.lossTotal).toBeCloseTo(-35, 2);
+    expect(scoped.lossAnalysis?.orders).toBe(1);
+    expect(scoped.lossAnalysis?.bySku[0]).toMatchObject({ sku: "B", lossOrders: 1 });
+    expect(scoped.lossAnalysis?.causes[0]?.cause).toBe("Diskon besar");
   });
 
   it("restores the column chooser from the URL, then local storage", () => {

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { downloadExport } from "@/components/download";
+import { LossAnalysisPanel } from "@/components/loss-analysis-panel";
 import { ActionButton, reported, reportedOk, Spinner, TableShell } from "@/components/ui/feedback";
 import { Pager, usePageSize } from "@/components/ui/pager";
 import { api, track } from "@/lib/api-client";
@@ -25,6 +26,7 @@ import {
   type PesananFilters,
 } from "@/lib/domain/order-list";
 import { currentMonthRange, lastNDays, previousMonthRange, yesterdayWib } from "@/lib/domain/phase3";
+import { classifyLossCause, lossPercents, type LossCause } from "@/lib/domain/loss-cause";
 import { numId, rp } from "@/lib/format";
 import { OFFICIAL_CITIES, OFFICIAL_PROVINCES } from "@/lib/region/names";
 
@@ -62,6 +64,39 @@ function blankOrder(): ManualDraft {
 function withCurrent(value: string, options: string[]): string[] {
   if (!value || options.includes(value)) return options;
   return [value, ...options];
+}
+
+const CAUSE_CLASS: Record<LossCause, string> = {
+  "Diskon besar": "p-bad",
+  "Biaya platform tinggi": "p-bad",
+  "HPP belum lengkap": "p-warn",
+  "Harga jual di bawah HPP": "p-bad",
+};
+
+function lossCauseView(row: OrderPageRow): { cause: LossCause | null; discountPct: number | null; feePct: number | null } {
+  if (row.classGross == null || row.classNet == null || row.classHpp == null || row.classFee == null) {
+    return { cause: null, discountPct: null, feePct: null };
+  }
+  const input = {
+    gross: row.classGross,
+    revenue: row.classNet,
+    hpp: row.classHpp,
+    fee: row.classFee,
+    hppMissing: row.classHppMissing === true,
+  };
+  return { cause: classifyLossCause(input), ...lossPercents(input) };
+}
+
+function LossCauseCells({ row }: { row: OrderPageRow }) {
+  const view = lossCauseView(row);
+  if (!view.cause) return <><td data-label="Penyebab">Menunggu migrasi 0030</td><td data-label="Diskon %" className="n">—</td><td data-label="% Biaya" className="n">—</td></>;
+  return (
+    <>
+      <td data-label="Penyebab"><span className={`pill ${CAUSE_CLASS[view.cause]}`}>{view.cause}</span></td>
+      <td data-label="Diskon %" className="n">{formatPct(view.discountPct)}</td>
+      <td data-label="% Biaya" className="n">{formatPct(view.feePct)}</td>
+    </>
+  );
 }
 
 function cell(row: OrderPageRow, id: OrderColumnId) {
@@ -504,9 +539,23 @@ export function OrdersView() {
           <span className="mut">Klik untuk melepas filter dari dashboard.</span>
         </div>
       ) : null}
-      {filters.special === "loss" && data && data.lossOrders != null ? (
+      {filters.special === "loss" && data?.lossAnalysis ? (
+        <LossAnalysisPanel
+          analysis={data.lossAnalysis}
+          filters={filters}
+          excludePpn={filters.excludePpn}
+          onOpen={(event, href) => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+            event.preventDefault();
+            const params = new URLSearchParams(href.split("?")[1] ?? "");
+            apply(parsePesananSearch(params, filtersRef.current.limit)).catch((err: Error) => setError(reported(err)));
+          }}
+        />
+      ) : null}
+      {filters.special === "loss" && data && data.lossAnalysis == null ? (
         <div className="warnbox" style={{ marginBottom: 12 }}>
-          <b>{numId(data.lossOrders)} pesanan rugi</b> · total kerugian <b>{rp(Math.abs(data.lossTotal ?? 0))}</b> (jumlah profit negatif untuk filter ini). Angka sama dengan kartu Pesanan Rugi di dashboard untuk filter yang sama.
+          {data.lossOrders != null ? <div><b>{numId(data.lossOrders)} pesanan rugi</b> · total kerugian <b>{rp(Math.abs(data.lossTotal ?? 0))}</b>.</div> : null}
+          Menunggu migrasi 0030. Penyebab rugi, rincian toko dan SKU, serta harga jual aman muncul setelah migrasi dijalankan.
         </div>
       ) : null}
       <div className="note" style={{ marginBottom: 12 }}>Profit Produk = revenue baris − HPP − Biaya Platform Produk. Profit Pesanan memakai Total Biaya Platform seluruh pesanan dan diulang di setiap baris. % Biaya Platform Produk = bagian SKU / revenue baris. % Biaya Platform = total biaya pesanan / revenue pesanan. % Profit = Profit Produk / revenue baris. Marketing tidak dipotong. PPh dan iklan GMV Max tidak mengurangi profit. Revenue nol ditampilkan “—”.</div>
@@ -526,6 +575,13 @@ export function OrdersView() {
                     </th>
                   );
                 })}
+                {filters.special === "loss" ? (
+                  <>
+                    <th title="Satu label. HPP belum lengkap menang bila ada unit cost 0 atau kosong. Diskon besar bila diskon > 20% atau diskon adalah kontributor rupiah terbesar. Biaya platform tinggi bila biaya/revenue > 20% atau biaya adalah kontributor terbesar. Selain itu harga jual di bawah HPP.">Penyebab</th>
+                    <th className="n" title="(Penjualan kotor − revenue) / penjualan kotor, pada basis profit yang sama dengan filter Rugi.">Diskon %</th>
+                    <th className="n" title="Biaya platform / revenue, pada basis profit yang sama dengan filter Rugi.">% Biaya</th>
+                  </>
+                ) : null}
                 <th></th>
               </tr>
             </thead>
@@ -537,6 +593,7 @@ export function OrdersView() {
                   <tr key={row.lineId} className={deleted ? "deleted" : ""}>
                     <td><input type="checkbox" aria-label={`Pilih ${row.noPesanan}`} checked={picked.has(row.noPesanan)} onChange={(event) => setPicked((current) => { const next = new Set(current); if (event.target.checked) next.add(row.noPesanan); else next.delete(row.noPesanan); return next; })} /></td>
                     {shown.map((column) => <td key={column.id} data-label={column.label} className={column.numeric ? "n" : undefined}>{cell(row, column.id)}</td>)}
+                    {filters.special === "loss" ? <LossCauseCells row={row} /> : null}
                     <td className="nowrap">
                       <button className="btn sm" onClick={() => openView(row.noPesanan)}>Lihat</button>
                       {canEdit ? <ActionButton
@@ -548,7 +605,7 @@ export function OrdersView() {
                     </td>
                   </tr>
                 );
-              }) : loading ? null : <tr><td colSpan={shown.length + 2} className="mut">Tidak ada pesanan pada saringan ini.</td></tr>}
+              }) : loading ? null : <tr><td colSpan={shown.length + (filters.special === "loss" ? 5 : 2)} className="mut">Tidak ada pesanan pada saringan ini.</td></tr>}
             </tbody>
           </table>
         </div>

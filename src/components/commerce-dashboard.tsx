@@ -504,7 +504,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
                     rows={lossRows}
                     summary={lossReady ? (
                       <Link href={lossHref} className="loss-summary">
-                        <b>{numId(report?.lossOrders?.orders ?? 0)} pesanan rugi</b> · total kerugian <b className="dn">{rp(Math.abs(report?.lossOrders?.loss ?? 0))}</b> · buka di Master Pesanan →
+                        <b>{numId(report?.lossOrders?.orders ?? 0)} pesanan rugi</b> · total kerugian <b className="dn">{rp(Math.abs(report?.lossOrders?.loss ?? 0))}</b> · analisis rugi di Master Pesanan →
                       </Link>
                     ) : null}
                   />
@@ -554,7 +554,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
               <li><b>Produk</b> dihitung dari baris penjualan per SKU. Paket yang sudah dipecah ikut sebagai SKU komponen, sama dengan Profit Produk. Filter produk kosong berarti semua SKU.</li>
               <li><b>Biaya platform</b> dari impor pembayaran. PPh dicatat tetapi tidak mengurangi profit. Biaya iklan GMV Max dan Voucher GMV Max dicatat tetapi tidak dipotong di sini.</li>
               <li><b>Marketing</b> dipotong di kartu Profit, tren, toko, dan channel. Iklan tidak punya SKU, jadi baris produk, wilayah, brand, dan pesanan tetap revenue − HPP − biaya platform. Saat Dashboard Produk menyaring SKU, marketing tidak dipotong dari Profit karena tidak bisa dipecah ke SKU itu. TikTok Ads dibagi ke TikTok dan Tokopedia menurut revenue toko itu. Shopee Ads, CPAS, dan Meta Ads masuk ke Shopee. Filter channel hanya memotong iklan channel itu.</li>
-              <li>Pesanan <b>batal</b> tidak dihitung. <b>Retur</b> tetap ada di data dan ditampilkan sebagai angka info. Angka utama mengikutkannya hanya bila Sertakan retur nyala. Pesanan Dihapus tidak dihitung. Pesanan -R (harga 0) ikut sebagai biaya promosi bila revenue-nya nol.</li>
+              <li>Pesanan <b>batal</b> tidak dihitung. <b>Retur</b> tetap ada di data dan ditampilkan sebagai angka info. Angka utama mengikutkannya hanya bila status RETURNED dipilih. Pesanan Dihapus tidak dihitung. Pesanan -R (harga 0) ikut sebagai biaya promosi bila revenue-nya nol.</li>
               <li>Profit bertanda <b>Sementara</b> bila biaya platform belum menutup 100% revenue marketplace. Irisan diagram memakai nilai positif; baris negatif tetap di daftar.</li>
             </ul>
           </div>
