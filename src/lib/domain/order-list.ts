@@ -1,4 +1,5 @@
 import type { OrderPage, OrderPageRow, OrderQuery } from "@/lib/db/types";
+import { lossAnalysisFacts, presentLossAnalysis, type LossPopulationOrder, type LossPopulationSku } from "@/lib/domain/loss-cause";
 import { isCancelledStatus } from "@/lib/fees/money";
 import { clampPageSize } from "@/lib/page-size";
 import { needsAccurateSync } from "@/lib/domain/phase3";
@@ -168,6 +169,8 @@ export type PesananFilters = {
   special: "" | OrderSpecial;
   excludeReturns: boolean;
   excludeCancelled: boolean;
+  /** Exclude PPN (revenue ÷ 1,11, HPP without ×1,11). Carried over from the dashboard switch. */
+  excludePpn: boolean;
   skus: string;
   brands: string;
   sort: string;
@@ -192,6 +195,7 @@ export function emptyPesananFilters(limit = 25): PesananFilters {
     special: "",
     excludeReturns: false,
     excludeCancelled: false,
+    excludePpn: false,
     skus: "",
     brands: "",
     sort: "",
@@ -237,6 +241,7 @@ export function parsePesananSearch(params: URLSearchParams, fallbackLimit = 25):
   else if (flag(params, "loss")) filters.special = "loss";
   filters.excludeReturns = flag(params, "excludeReturns");
   filters.excludeCancelled = flag(params, "excludeCancelled");
+  filters.excludePpn = flag(params, "excludePpn");
   filters.sort = params.get("sort") ?? "";
   const page = Number(params.get("page") ?? "0");
   filters.page = Number.isFinite(page) && page > 0 ? Math.floor(page) : 0;
@@ -264,6 +269,7 @@ export function pesananSearchParams(filters: PesananFilters, compact = false): U
   if (filters.special === "loss") params.set("loss", "1");
   if (filters.excludeReturns) params.set("excludeReturns", "1");
   if (filters.excludeCancelled) params.set("excludeCancelled", "1");
+  if (filters.excludePpn) params.set("excludePpn", "1");
   const parsedSort = parseSort(filters.sort);
   const sort = formatSort(parsedSort.field, parsedSort.desc);
   if (sort) params.set("sort", sort);
@@ -293,6 +299,7 @@ export function filtersToOrderQuery(filters: PesananFilters): OrderQuery {
     sort: formatSort(parseSort(filters.sort).field, parseSort(filters.sort).desc),
     excludeReturns: filters.excludeReturns,
     excludeCancelled: filters.excludeCancelled,
+    excludePpn: filters.excludePpn,
     q: filters.q,
     page: filters.page,
     pageSize: filters.limit,
@@ -311,6 +318,7 @@ export function dashboardOrderHref(input: {
   skus?: string[];
   brands?: string[];
   includeReturns?: boolean;
+  excludePpn?: boolean;
   extra?: {
     loss?: boolean;
     unpaid?: boolean;
@@ -341,6 +349,7 @@ export function dashboardOrderHref(input: {
   filters.brands = (extra.brand ? [extra.brand] : input.brands ?? []).join(",");
   filters.skus = extra.skus ?? (input.skus ?? []).join(",");
   filters.excludeReturns = input.includeReturns === false;
+  filters.excludePpn = input.excludePpn === true;
   // Dashboard figures never include cancelled orders. Opt out only with an explicit false.
   filters.excludeCancelled = extra.excludeCancelled !== false;
   filters.special = extra.special ?? (extra.loss ? "loss" : "");
@@ -348,6 +357,21 @@ export function dashboardOrderHref(input: {
   filters.sort = extra.sort ?? "";
   filters.q = extra.q ?? "";
   const params = pesananSearchParams(filters, true);
+  const query = params.toString();
+  return query ? `/pesanan?${query}` : "/pesanan";
+}
+
+/** Master Pesanan URL for one loss-analysis row. Keeps the current filters and adds the store, channel, or SKU. */
+export function lossDrillSearch(filters: PesananFilters, drill: { store?: string; channel?: string; sku?: string }): string {
+  const next: PesananFilters = {
+    ...filters,
+    special: "loss",
+    page: 0,
+    stores: drill.store != null ? drill.store : filters.stores,
+    channels: drill.channel != null ? drill.channel : filters.channels,
+    skus: drill.sku != null ? drill.sku : filters.skus,
+  };
+  const params = pesananSearchParams(next, true);
   const query = params.toString();
   return query ? `/pesanan?${query}` : "/pesanan";
 }
@@ -430,6 +454,32 @@ export type OrderMoneyFact = {
 
 function includes(list: string[] | undefined, value: string): boolean {
   return !list?.length || list.includes(value);
+}
+
+function populationSkus(lines: ListLine[]): LossPopulationSku[] {
+  const map = new Map<string, LossPopulationSku>();
+  for (const line of lines) {
+    if (!line.sku) continue;
+    const known = line.hpp != null && Number.isFinite(line.hpp) && line.hpp !== 0;
+    const current = map.get(line.sku) ?? {
+      sku: line.sku,
+      name: line.productName,
+      qty: 0,
+      hppKnown: 0,
+      qtyKnown: 0,
+      hppMissing: false,
+      profit: 0,
+    };
+    current.qty += line.qty;
+    if (line.productName) current.name = line.productName;
+    if (known) {
+      current.hppKnown += line.hppAmount;
+      current.qtyKnown += line.qty;
+    } else current.hppMissing = true;
+    current.profit += line.lineRevenue - line.hppAmount - line.lineFee;
+    map.set(line.sku, current);
+  }
+  return [...map.values()];
 }
 
 function scopeLine(line: ListLine, query: OrderQuery): boolean {
@@ -515,6 +565,8 @@ export function pageOrderLines(lines: ListLine[], money: Map<string, OrderMoneyF
   }
   const special = query.special || (query.loss ? "loss" : "");
   const payment = query.payment || (query.unpaid ? "unpaid" : "");
+  const scoped = Boolean(query.skus?.length || query.brands?.length);
+  const population: LossPopulationOrder[] = [];
   const rows: OrderPageRow[] = [];
   for (const [noPesanan, group] of grouped) {
     const visible = group.filter((line) => scopeLine(line, query));
@@ -532,9 +584,29 @@ export function pageOrderLines(lines: ListLine[], money: Map<string, OrderMoneyF
       cancelled,
     });
     if (payment && status !== payment) continue;
-    if (special === "profit" && !(profit > 0)) continue;
-    if (special === "loss" && !(profit < 0 && !cancelled)) continue;
-    if (special === "zero" && profit !== 0) continue;
+    const classLines = scoped ? visible : group;
+    const classGross = classLines.reduce((sum, line) => sum + (line.subTotal ?? 0), 0);
+    const classNet = scoped ? visible.reduce((sum, line) => sum + line.lineRevenue, 0) : revenue;
+    const classHpp = scoped ? visible.reduce((sum, line) => sum + line.hppAmount, 0) : hpp;
+    const classFee = scoped ? visible.reduce((sum, line) => sum + line.lineFee, 0) : fee;
+    const classHppMissing = classLines.some((line) => line.hpp == null || !Number.isFinite(line.hpp) || line.hpp === 0);
+    const classProfit = classNet - classHpp - classFee;
+    population.push({
+      store: visible[0]?.storeName ?? "",
+      channel: visible[0]?.channel ?? "",
+      cancelled,
+      gross: classGross,
+      revenue: classNet,
+      hpp: classHpp,
+      fee: classFee,
+      hppMissing: classHppMissing,
+      profit: classProfit,
+      skus: populationSkus(visible),
+    });
+    // Same cut as orders_page: sku/brand filters judge the kept lines; otherwise the whole order.
+    if (special === "profit" && !(classProfit > 0)) continue;
+    if (special === "loss" && !(classProfit < 0 && !cancelled)) continue;
+    if (special === "zero" && classProfit !== 0) continue;
     const via = paidViaOf({ hasFee: Boolean(fact?.hasFee), paymentSum: fact?.paymentSum ?? null });
     for (const line of visible) {
       if (special === "hppMissing" && !line.hppMissing) continue;
@@ -576,6 +648,11 @@ export function pageOrderLines(lines: ListLine[], money: Map<string, OrderMoneyF
         grossProfit: profitProduk,
         profit,
         orderProfit: profit,
+        classGross,
+        classNet,
+        classHpp,
+        classFee,
+        classHppMissing,
         pctHpp: percents.pctHpp,
         pctFeeProduk: percents.pctFeeProduk,
         pctFee: orderFeePercent(revenue, fee),
@@ -600,9 +677,23 @@ export function pageOrderLines(lines: ListLine[], money: Map<string, OrderMoneyF
   const pageSize = Math.max(1, query.pageSize || 25);
   const page = Math.max(0, query.page || 0);
   const slice = rows.slice(page * pageSize, page * pageSize + pageSize);
+  const lossIds = new Set<string>();
+  let lossTotal = 0;
+  if (special === "loss") {
+    for (const row of rows) {
+      if (lossIds.has(row.noPesanan)) continue;
+      lossIds.add(row.noPesanan);
+      lossTotal += (row.classNet ?? 0) - (row.classHpp ?? 0) - (row.classFee ?? 0);
+    }
+  }
   return {
     total: rows.length,
     orders: new Set(rows.map((row) => row.noPesanan)).size,
+    ...(special === "loss" ? {
+      lossOrders: lossIds.size,
+      lossTotal,
+      lossAnalysis: presentLossAnalysis(lossAnalysisFacts(population)),
+    } : {}),
     page,
     pages: Math.max(1, Math.ceil(rows.length / pageSize)),
     rows: slice,

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { BarChart, CHART_PAL, OTHERS_COLOR, ShareDonut } from "@/components/charts";
 import { CompletenessBanner, ScrollRank, type RankItem } from "@/components/dashboard-profit";
@@ -79,11 +80,14 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
   const [to, setTo] = useState(initial.to);
   const [compare, setCompare] = useState(true);
   const [metric, setMetric] = useState<Metric>(DEFAULT_DASHBOARD_METRIC);
-  const [includeReturns, setIncludeReturns] = useState(false);
+  const [excludePpn, setExcludePpn] = useState(false);
+  const urlReady = useRef(false);
   const [optionsReady, setOptionsReady] = useState(false);
   const [store, setStore] = useState("");
   const [channel, setChannel] = useState("");
   const [status, setStatus] = useState("");
+  // Status Pesanan decides on returns: RETURNED shows them, every other choice leaves them out.
+  const includeReturns = status === "RETURNED";
   const [skus, setSkus] = useState<string[]>([]);
   const [geo, setGeo] = useState<"provinces" | "cities">("provinces");
   const [report, setReport] = useState<DashboardReport | null>(null);
@@ -93,6 +97,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
     to: string;
     preset: Preset;
     includeReturns: boolean;
+    excludePpn: boolean;
     statuses: string[];
     channels: string[];
     stores: string[];
@@ -118,6 +123,19 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
     }
   }, [mode]);
 
+  // Exclude PPN lives in the URL (?excludePpn=1) so a reload or a shared link keeps it.
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("excludePpn") === "1") setExcludePpn(true);
+  }, []);
+  useEffect(() => {
+    // Skip the first run so the initial false does not wipe ?excludePpn=1 before it is read.
+    if (!urlReady.current) { urlReady.current = true; return; }
+    const url = new URL(window.location.href);
+    if (excludePpn) url.searchParams.set("excludePpn", "1");
+    else url.searchParams.delete("excludePpn");
+    window.history.replaceState(window.history.state, "", url);
+  }, [excludePpn]);
+
   const query = useMemo<DashboardQuery>(() => ({
     from,
     to,
@@ -132,8 +150,9 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
     brands: [],
     categories: [],
     includeReturns,
+    excludePpn,
     scope: mode,
-  }), [from, to, channel, store, status, skus, includeReturns, mode]);
+  }), [from, to, channel, store, status, skus, includeReturns, excludePpn, mode]);
 
   useEffect(() => {
     const compareWindow = previousEqualWindow(from, to);
@@ -155,6 +174,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
         to,
         preset,
         includeReturns,
+        excludePpn,
         statuses: query.statuses,
         channels: query.channels,
         stores: query.stores,
@@ -167,7 +187,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
       setError(null);
     }).catch((err: Error) => { if (!cancel) setError(reported(err, "Gagal memuat dashboard.")); }).finally(() => { if (!cancel) setLoading(false); });
     return () => { cancel = true; };
-  }, [query, compare, from, to, status, optionsReady, preset, includeReturns, store]);
+  }, [query, compare, from, to, status, optionsReady, preset, includeReturns, excludePpn, store]);
 
   function applyPreset(next: Preset) {
     setPreset(next);
@@ -191,7 +211,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
     setTo(range.to);
     setCompare(true);
     setMetric(DEFAULT_DASHBOARD_METRIC);
-    setIncludeReturns(false);
+    setExcludePpn(false);
     setStore("");
     setChannel("");
     setStatus("");
@@ -207,7 +227,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
   const priorContribution = C ? C.net - C.fee : undefined;
 
   function orderHref(extra: { loss?: boolean; unpaid?: boolean; channel?: string; store?: string; province?: string; city?: string; brand?: string; skus?: string; sort?: string; payment?: "paid" | "unpaid" | "paid_selisih"; special?: "profit" | "loss" | "zero" | "hppMissing"; q?: string } = {}) {
-    const source = linked ?? { from, to, preset, includeReturns, statuses: query.statuses, channels: query.channels, stores: query.stores, provinces: query.provinces, cities: query.cities, skus: query.skus, brands: query.brands, store };
+    const source = linked ?? { from, to, preset, includeReturns, excludePpn, statuses: query.statuses, channels: query.channels, stores: query.stores, provinces: query.provinces, cities: query.cities, skus: query.skus, brands: query.brands, store };
     return dashboardOrderHref({
       from: source.from,
       to: source.to,
@@ -220,6 +240,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
       skus: source.skus,
       brands: source.brands,
       includeReturns: source.includeReturns,
+      excludePpn: source.excludePpn,
       extra: { ...extra, excludeCancelled: true },
     });
   }
@@ -340,13 +361,25 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
     warn: row.miss ? "HPP belum lengkap" : undefined,
   }));
   const allHref = orderHref({});
+  const lossReady = report?.lossOrders != null;
+  const lossHref = orderHref({ special: "loss", sort: "profit" });
+  const lossRows: RankItem[] = (report?.lossOrders?.rows ?? []).map((row) => ({
+    key: `loss:${row.noPesanan}`,
+    href: orderHref({ q: row.noPesanan, special: "loss", sort: "profit" }),
+    title: row.noPesanan || "—",
+    meta: [row.storeName, row.channel, row.day].filter(Boolean).join(" · "),
+    value: row.profit,
+    profit: row.profit,
+    valueIsProfit: true,
+    warn: row.miss ? "HPP belum lengkap" : undefined,
+  }));
 
   return (
     <div>
       {error ? <div className="warnbox">{error}</div> : null}
       <div className="pagehead">
         <div className="desc">
-          <b>Profit</b> = Revenue − HPP − Biaya platform − Marketing. Marketing dari Master Marketing Spending, filter toko, channel, dan periode yang sama. <b>Kontribusi sebelum HPP</b> = Revenue − Biaya platform. Batal tidak dihitung. Retur tampil terpisah dan {includeReturns ? "sedang ikut di angka" : "tidak masuk angka utama"}.
+          <b>Profit</b> = Revenue − HPP − Biaya platform − Marketing. Marketing dari Master Marketing Spending, filter toko, channel, dan periode yang sama. <b>Kontribusi sebelum HPP</b> = Revenue − Biaya platform. Batal tidak dihitung. Retur tampil terpisah dan {includeReturns ? "sedang ikut di angka (status RETURNED dipilih)" : "tidak masuk angka utama; pilih status RETURNED untuk melihatnya"}.{excludePpn ? " Mode Exclude PPN aktif: Revenue ÷ 1,11 dan HPP tanpa ×1,11. Biaya platform dan marketing tidak diubah." : ""}
           {mode === "produk" ? " Angka produk dihitung dari baris penjualan per SKU, sesudah paket dipecah." : ""}
         </div>
         <div className="actions">
@@ -386,13 +419,13 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
         </div>
         <div className="f"><label>Status pesanan</label>
           <select value={status} onChange={(event) => setStatus(event.target.value)}>
-            <option value="">Tanpa batal{includeReturns ? "" : " & retur"}</option>
-            {includeReturns ? <option value="RETURNED">RETURNED</option> : null}
+            <option value="">Tanpa batal &amp; retur</option>
             {(options?.statuses ?? ["PROCESSING", "SHIPPED", "COMPLETED"]).filter((item) => !/return|cancel/i.test(item)).map((item) => <option key={item}>{item}</option>)}
+            <option value="RETURNED">Retur (RETURNED)</option>
           </select>
         </div>
         <div className="f"><label>&nbsp;</label>
-          <button className={`tog ${includeReturns ? "on" : ""}`} onClick={() => setIncludeReturns((value) => !value)}><i /><b>Sertakan retur</b></button>
+          <button type="button" className={`tog ${excludePpn ? "on" : ""}`} aria-pressed={excludePpn} onClick={() => setExcludePpn((value) => !value)}><i /><b>Exclude PPN</b></button>
         </div>
         <div className="f"><label>Channel</label>
           <select value={channel} onChange={(event) => setChannel(event.target.value)}><option value="">Semua channel</option>{(options?.channels ?? []).map((item) => <option key={item}>{item}</option>)}</select>
@@ -407,14 +440,14 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
           <div className="grid g5">
             <Kpi label="Penjualan Kotor" value={rpCompact(A.gross)} hint="sebelum diskon" current={A.gross} prior={C?.gross} compare={compare} />
             <Kpi label="Diskon" value={rpCompact(A.disc)} hint={A.gross ? `${((A.disc / A.gross) * 100).toFixed(1).replace(".", ",")}% dari kotor` : ""} current={A.disc} prior={C?.disc} compare={compare} invert />
-            <Kpi label="Revenue Bersih" value={rpCompact(A.net)} hint="kotor − diskon" current={A.net} prior={C?.net} compare={compare} />
-            <Kpi label="Total HPP" value={rpCompact(A.hpp)} hint={A.missingSkus ? `${A.missingSkus} SKU belum ada HPP (dihitung 0)` : "DPP × 1,11 (inkl. PPN)"} current={A.hpp} prior={C?.hpp} compare={compare} invert />
+            <Kpi label="Revenue Bersih" value={rpCompact(A.net)} hint={excludePpn ? "kotor − diskon · tanpa PPN (÷ 1,11)" : "kotor − diskon"} current={A.net} prior={C?.net} compare={compare} />
+            <Kpi label="Total HPP" value={rpCompact(A.hpp)} hint={A.missingSkus ? `${A.missingSkus} SKU belum ada HPP (dihitung 0)` : excludePpn ? "DPP tanpa PPN (tanpa × 1,11)" : "DPP × 1,11 (inkl. PPN)"} current={A.hpp} prior={C?.hpp} compare={compare} invert />
             <Kpi label="Total Biaya Platform" value={rpCompact(A.fee)} hint="dari impor pembayaran · pajak tidak dipotong" current={A.fee} prior={C?.fee} compare={compare} invert />
             <Kpi label="Total Marketing Spending" value={rpCompact(A.marketing)} hint={marketingInProfit ? "dari Master Marketing Spending · filter toko, channel, dan periode yang sama" : "dari Master Marketing Spending · tidak dipecah per SKU, tidak dipotong saat produk disaring"} current={A.marketing} prior={C?.marketing} compare={compare} invert />
             <Kpi label="Kontribusi sebelum HPP" value={rpCompact(contribution)} hint="revenue − biaya platform" current={contribution} prior={priorContribution} compare={compare} />
             <Kpi label="Profit" value={rpCompact(headline)} hint={A.net ? `margin ${((headline / A.net) * 100).toFixed(1).replace(".", ",")}% · ${marketingInProfit ? "setelah marketing" : "marketing tidak dipecah per SKU"}` : "revenue − HPP − biaya platform − marketing"} current={headline} prior={priorHeadline} compare={compare} tone={headline > 0 ? "ok" : headline < 0 ? "bad" : undefined} />
             <Kpi label="Retur (info)" value={A.returnsOrders == null ? "—" : numId(A.returnsOrders)} hint={A.returnsNet == null ? "menunggu migrasi 0018" : rp(A.returnsNet)} current={A.returnsOrders ?? 0} prior={C?.returnsOrders} compare={compare && A.returnsOrders != null} money={false} />
-            <Kpi label="Jumlah Pesanan" value={numId(A.orders)} hint="tanpa batal, tanpa retur kecuali dinyalakan" current={A.orders} prior={C?.orders} compare={compare} money={false} />
+            <Kpi label="Jumlah Pesanan" value={numId(A.orders)} hint="tanpa batal, tanpa retur kecuali status RETURNED dipilih" current={A.orders} prior={C?.orders} compare={compare} money={false} />
             <Kpi label="Qty Terjual" value={`${numId(A.qty)} pcs`} hint="" current={A.qty} prior={C?.qty} compare={compare} money={false} />
             <Kpi label="AOV" value={rpCompact(A.aov)} hint="Revenue Bersih ÷ Jumlah Pesanan" current={A.aov} prior={C?.aov} compare={compare} />
           </div>
@@ -459,7 +492,23 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
                 if (title === "Top 10 Produk") return <ScrollRank key={title} title={title} hint={rowHint} moreHref={allHref} loading={loading} empty="Tidak ada produk pada periode ini." rows={dimItems(report?.products ?? [], "sku")} />;
                 if (title === "Top 10 Brand") return <ScrollRank key={title} title={title} hint={rowHint} moreHref={allHref} loading={loading} empty="Tidak ada brand pada periode ini." rows={dimItems((report?.brands ?? []).filter((row) => row.key), "brand")} chart={contributionChart((report?.brands ?? []).filter((row) => row.key), "brand", allHref)} />;
                 if (title === "Top 10 Pesanan Terbaik") return <ScrollRank key={title} title={title} hint={ordersReady ? `${rowHint} · terbaik di atas` : "Menunggu migrasi 0020"} moreHref={orderHref({ sort: metricSortParam(metric, "best") })} loading={loading} empty={ordersReady ? "Tidak ada pesanan pada periode ini." : "Daftar pesanan belum tersedia."} rows={orderItems(report?.topOrders?.[metric], "best")} />;
-                if (title === "Top 10 Pesanan Terburuk") return <ScrollRank key={title} title={title} hint={ordersReady ? `paling rendah menurut ${METRIC_LABEL[metric]} · profit pesanan tanpa marketing` : "Menunggu migrasi 0020"} moreHref={orderHref({ sort: metricSortParam(metric, "worst") })} loading={loading} empty={ordersReady ? "Tidak ada pesanan pada periode ini." : "Daftar pesanan belum tersedia."} rows={orderItems(report?.worstOrders?.[metric], "worst")} />;
+                if (title === "Top 10 Pesanan Terburuk") return (
+                  <ScrollRank
+                    key={title}
+                    title={title}
+                    hint={lossReady ? "pesanan rugi saja (profit < 0) · terendah di atas · profit pesanan tanpa marketing" : "Menunggu migrasi 0030"}
+                    moreHref={lossHref}
+                    moreLabel="Lihat semua pesanan rugi"
+                    loading={loading}
+                    empty={lossReady ? "Tidak ada pesanan rugi pada filter ini." : "Daftar pesanan rugi belum tersedia."}
+                    rows={lossRows}
+                    summary={lossReady ? (
+                      <Link href={lossHref} className="loss-summary">
+                        <b>{numId(report?.lossOrders?.orders ?? 0)} pesanan rugi</b> · total kerugian <b className="dn">{rp(Math.abs(report?.lossOrders?.loss ?? 0))}</b> · analisis rugi di Master Pesanan →
+                      </Link>
+                    ) : null}
+                  />
+                );
                 if (title === "Top 10 Marketing Spending") return <ScrollRank key={title} title={title} hint="pengeluaran iklan terbesar pada periode ini" moreHref={marketingHref({ from: linked?.from ?? from, to: linked?.to ?? to, store: (linked?.store ?? store) || undefined })} moreLabel="Buka marketing" loading={loading} empty="Tidak ada marketing pada periode ini." rows={marketingRows} />;
                 if (title === "Pesanan Belum Terbayarkan") return (
                   <ScrollRank
@@ -505,7 +554,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
               <li><b>Produk</b> dihitung dari baris penjualan per SKU. Paket yang sudah dipecah ikut sebagai SKU komponen, sama dengan Profit Produk. Filter produk kosong berarti semua SKU.</li>
               <li><b>Biaya platform</b> dari impor pembayaran. PPh dicatat tetapi tidak mengurangi profit. Biaya iklan GMV Max dan Voucher GMV Max dicatat tetapi tidak dipotong di sini.</li>
               <li><b>Marketing</b> dipotong di kartu Profit, tren, toko, dan channel. Iklan tidak punya SKU, jadi baris produk, wilayah, brand, dan pesanan tetap revenue − HPP − biaya platform. Saat Dashboard Produk menyaring SKU, marketing tidak dipotong dari Profit karena tidak bisa dipecah ke SKU itu. TikTok Ads dibagi ke TikTok dan Tokopedia menurut revenue toko itu. Shopee Ads, CPAS, dan Meta Ads masuk ke Shopee. Filter channel hanya memotong iklan channel itu.</li>
-              <li>Pesanan <b>batal</b> tidak dihitung. <b>Retur</b> tetap ada di data dan ditampilkan sebagai angka info. Angka utama mengikutkannya hanya bila Sertakan retur nyala. Pesanan Dihapus tidak dihitung. Pesanan -R (harga 0) ikut sebagai biaya promosi bila revenue-nya nol.</li>
+              <li>Pesanan <b>batal</b> tidak dihitung. <b>Retur</b> tetap ada di data dan ditampilkan sebagai angka info. Angka utama mengikutkannya hanya bila status RETURNED dipilih. Pesanan Dihapus tidak dihitung. Pesanan -R (harga 0) ikut sebagai biaya promosi bila revenue-nya nol.</li>
               <li>Profit bertanda <b>Sementara</b> bila biaya platform belum menutup 100% revenue marketplace. Irisan diagram memakai nilai positif; baris negatif tetap di daftar.</li>
             </ul>
           </div>

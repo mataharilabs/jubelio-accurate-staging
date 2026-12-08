@@ -55,6 +55,7 @@ export async function POST(request: Request) {
       sort?: string;
       excludeReturns?: boolean;
       excludeCancelled?: boolean;
+      excludePpn?: boolean;
       skus?: string[];
       nos?: string[];
       allowLargePdf?: boolean;
@@ -89,6 +90,7 @@ export async function POST(request: Request) {
         sort: typeof body.sort === "string" ? body.sort : "",
         excludeReturns: Boolean(body.excludeReturns),
         excludeCancelled: Boolean(body.excludeCancelled),
+        excludePpn: Boolean(body.excludePpn),
         skus: body.skus ?? [],
       });
       if (body.nos?.length) {

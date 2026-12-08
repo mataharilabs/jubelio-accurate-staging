@@ -2,6 +2,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { CleanLine } from "@/lib/cleanup/rapikan";
 import { sanitizeSettings } from "@/lib/db/defaults";
 import { bucketLabel } from "@/lib/domain/aggregate";
+import { presentLossAnalysis, type LossAnalysisFacts, type LossOrderFact, type LossSkuFact, type LossStoreChannelFact } from "@/lib/domain/loss-cause";
 import { coveredByLegacyWeight, prepareAutoBundles } from "@/lib/domain/bundle-weight";
 import { attachMarketing } from "@/lib/marketing/dashboard";
 import { applyLineEdit, diffVersions, orderRevenue } from "@/lib/domain/orders";
@@ -371,6 +372,7 @@ export class SupabaseStore implements DataStore {
         brands: query.brands ?? [],
         categories: query.categories ?? [],
         includeReturns: Boolean(query.includeReturns),
+        excludePpn: Boolean(query.excludePpn),
       },
     };
     let data: DashboardReport;
@@ -475,6 +477,11 @@ export class SupabaseStore implements DataStore {
       topOrders: mapOrderRanks(raw.topOrders),
       worstOrders: mapOrderRanks(raw.worstOrders),
       unpaidOrders: raw.unpaidOrders == null ? undefined : raw.unpaidOrders.map(mapDashboardOrder),
+      lossOrders: raw.lossOrders == null ? undefined : {
+        orders: Number(raw.lossOrders.orders ?? 0),
+        loss: Number(raw.lossOrders.loss ?? 0),
+        rows: (raw.lossOrders.rows ?? []).map(mapDashboardOrder),
+      },
       matrix: (raw.matrix ?? []).map((row) => ({
         store: String(row.store ?? ""),
         channel: String(row.channel ?? ""),
@@ -533,7 +540,7 @@ export class SupabaseStore implements DataStore {
   }
 
   async listOrders(query: OrderQuery): Promise<OrderPage> {
-    const { data, error } = await this.sb.rpc("orders_page", { p: {
+    const payload = {
       day: query.day,
       from: query.from ?? null,
       to: query.to ?? null,
@@ -555,8 +562,10 @@ export class SupabaseStore implements DataStore {
       sort: query.sort ?? "",
       excludeReturns: query.excludeReturns ? "1" : "",
       excludeCancelled: query.excludeCancelled ? "1" : "",
+      excludePpn: query.excludePpn ? "1" : "",
       skus: query.skus ?? [],
-    } });
+    };
+    const { data, error } = await this.sb.rpc("orders_page", { p: payload });
     if (error) {
       const text = error.message ?? "";
       if (error.code === "PGRST202" || /orders_page|does not exist|schema cache/i.test(text)) {
@@ -568,13 +577,25 @@ export class SupabaseStore implements DataStore {
     if (raw.contract !== "0019") {
       throw new AppError("Jalankan supabase/migrations/0019_orders_master.sql di SQL Editor.");
     }
-    return {
+    const page: OrderPage = {
       total: Number(raw.total ?? 0),
       orders: Number(raw.orders ?? 0),
+      ...(raw.lossOrders == null ? {} : { lossOrders: Number(raw.lossOrders), lossTotal: Number(raw.lossTotal ?? 0) }),
       page: Number(raw.page ?? 0),
       pages: Number(raw.pages ?? 1),
       rows: (raw.rows ?? []).map(mapOrderRow),
     };
+    if ((query.special ?? "") === "loss" || query.loss) {
+      const analysis = await this.sb.rpc("loss_analysis", { p: payload });
+      if (analysis.error) {
+        const text = analysis.error.message ?? "";
+        const missing = analysis.error.code === "PGRST202" || (/loss_analysis/i.test(text) && /does not exist|schema cache/i.test(text));
+        if (!missing) explain(analysis.error, "menghitung analisis rugi");
+      } else if (analysis.data) {
+        page.lossAnalysis = presentLossAnalysis(mapLossFacts(analysis.data as Row));
+      }
+    }
+    return page;
   }
 
   async orderDetail(noPesanan: string): Promise<OrderDetail> {
@@ -1472,6 +1493,39 @@ function mapDashboardOrder(row: DashboardReport["unpaidOrders"] extends (infer T
   };
 }
 
+function mapLossFacts(raw: Row): LossAnalysisFacts {
+  const list = (value: unknown): Row[] => Array.isArray(value) ? value as Row[] : [];
+  return {
+    allOrders: num(raw.allOrders),
+    orders: list(raw.orders).map((order): LossOrderFact => ({
+      gross: num(order.gross),
+      revenue: num(order.net),
+      hpp: num(order.hpp),
+      fee: num(order.fee),
+      hppMissing: Boolean(order.hppMissing),
+      profit: num(order.profit),
+    })),
+    byStoreChannel: list(raw.byStoreChannel).map((row): LossStoreChannelFact => ({
+      store: str(row.store),
+      channel: str(row.channel),
+      lossOrders: num(row.lossOrders),
+      allOrders: num(row.allOrders),
+      loss: num(row.loss),
+    })),
+    bySku: list(raw.bySku).map((row): LossSkuFact => ({
+      sku: str(row.sku),
+      name: str(row.name),
+      lossOrders: num(row.lossOrders),
+      allOrders: num(row.allOrders),
+      loss: num(row.loss),
+      unitHpp: numOrNull(row.unitHpp),
+      hppMissing: Boolean(row.hppMissing),
+      channel: str(row.channel),
+      feeRatio: numOrNull(row.feeRatio),
+    })),
+  };
+}
+
 function mapOrderRanks(raw: DashboardReport["topOrders"]): DashboardReport["topOrders"] {
   if (raw == null) return undefined;
   return {
@@ -1521,6 +1575,11 @@ function mapOrderRow(row: OrderPageRow): OrderPageRow {
     grossProfit: profitProduk,
     profit,
     orderProfit: profit,
+    ...(row.classGross == null ? {} : { classGross: num(row.classGross) }),
+    ...(row.classNet == null ? {} : { classNet: num(row.classNet) }),
+    ...(row.classHpp == null ? {} : { classHpp: num(row.classHpp) }),
+    ...(row.classFee == null ? {} : { classFee: num(row.classFee) }),
+    ...(row.classHppMissing == null ? {} : { classHppMissing: Boolean(row.classHppMissing) }),
     pctHpp: numOrNull(row.pctHpp),
     pctFeeProduk: numOrNull(row.pctFeeProduk),
     pctFee: numOrNull(row.pctFee),
