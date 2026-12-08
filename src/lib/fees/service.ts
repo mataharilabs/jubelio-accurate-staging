@@ -1,4 +1,6 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import type { PaymentStatus } from "@/lib/domain/order-list";
+import type { SettlementListFilters, SettlementScope, SettlementSource } from "@/lib/domain/settlement";
 import { AppError } from "@/lib/errors";
 import { supabaseConfigured, supabaseServiceKey, supabaseUrl } from "@/lib/env";
 import { applySalesLines } from "@/lib/fees/allocate";
@@ -13,11 +15,15 @@ function client(): SupabaseClient {
 
 function missingMigration(error: { message?: string; code?: string } | null): boolean {
   const text = error?.message ?? "";
-  return error?.code === "PGRST202" || error?.code === "42883" || error?.code === "42P01" || /fee_imports|order_fees|order_payments|fees_apply|payments_apply|payments_page|payment_order_lookup|match_fee_orders|fee_report|sku_fee_shares|does not exist|schema cache/i.test(text);
+  return error?.code === "PGRST202" || error?.code === "42883" || error?.code === "42P01" || /fee_imports|order_fees|order_payments|fees_apply|payments_apply|payments_page|payment_order_lookup|match_fee_orders|fee_report|sku_fee_shares|settlement_summary|settlements_page|does not exist|schema cache/i.test(text);
 }
 
 function explain(error: { message?: string; code?: string } | null, action: string): never {
-  if (missingMigration(error)) throw new AppError("Jalankan supabase/migrations/0016_order_fees.sql di SQL Editor.");
+  if (missingMigration(error)) {
+    const text = error?.message ?? "";
+    if (/settlement_summary|settlements_page/.test(text)) throw new AppError("Jalankan supabase/migrations/0031_settlement_unified.sql di SQL Editor.");
+    throw new AppError("Jalankan supabase/migrations/0016_order_fees.sql di SQL Editor.");
+  }
   throw new AppError(error?.message || `Gagal ${action}.`);
 }
 
@@ -205,5 +211,145 @@ export async function feeReport(input: {
     page: Number(raw.page ?? 0),
     pages: Number(raw.pages ?? 1),
     rows: Array.isArray(raw.rows) ? raw.rows : [],
+  };
+}
+
+function finite(value: unknown, fallback = 0): number {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : fallback;
+}
+
+function finiteOrNull(value: unknown): number | null {
+  if (value == null || value === "") return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+export type SettlementSummary = {
+  unpaid: {
+    orders: number;
+    revenue: number;
+    groups: { channel: string; storeName: string; orders: number; revenue: number }[];
+  };
+  selisih: { orders: number; difference: number };
+};
+
+export type SettlementListRow = {
+  key: string;
+  noPesanan: string;
+  orderDay: string;
+  settledAt: string;
+  channel: string;
+  storeName: string;
+  source: SettlementSource;
+  marketplace: string;
+  revenue: number;
+  received: number | null;
+  diff: number | null;
+  paymentStatus: PaymentStatus | null;
+  method: string;
+  note: string;
+  paymentIds: string[];
+};
+
+function scopePayload(scope: SettlementScope) {
+  return {
+    from: scope.from || null,
+    to: scope.to || null,
+    q: scope.q,
+    channels: scope.channels,
+    stores: scope.stores,
+    provinces: scope.provinces,
+    cities: scope.cities,
+    statuses: scope.statuses,
+    brands: scope.brands,
+    skus: scope.skus,
+    excludeReturns: !scope.includeReturns,
+    excludeCancelled: true,
+    dataStatus: "active",
+  };
+}
+
+export async function settlementSummary(scope: SettlementScope): Promise<SettlementSummary> {
+  const { data, error } = await client().rpc("settlement_summary", { p: scopePayload(scope) });
+  if (error) explain(error, "membaca ringkasan settlement");
+  const raw = (data ?? {}) as {
+    unpaid?: { orders?: number; revenue?: number; groups?: { channel?: string; storeName?: string; orders?: number; revenue?: number }[] };
+    selisih?: { orders?: number; difference?: number };
+  };
+  return {
+    unpaid: {
+      orders: finite(raw.unpaid?.orders),
+      revenue: finite(raw.unpaid?.revenue),
+      groups: (raw.unpaid?.groups ?? []).map((row) => ({
+        channel: String(row.channel ?? ""),
+        storeName: String(row.storeName ?? ""),
+        orders: finite(row.orders),
+        revenue: finite(row.revenue),
+      })),
+    },
+    selisih: {
+      orders: finite(raw.selisih?.orders),
+      difference: finite(raw.selisih?.difference),
+    },
+  };
+}
+
+function paymentStatus(value: unknown): PaymentStatus | null {
+  return value === "paid" || value === "unpaid" || value === "paid_selisih" ? value : null;
+}
+
+function listRow(row: Record<string, unknown>): SettlementListRow {
+  const source: SettlementSource = row.source === "manual" ? "manual" : "marketplace";
+  const ids = Array.isArray(row.paymentIds) ? row.paymentIds.map(String) : [];
+  return {
+    key: String(row.key ?? `${row.noPesanan}:${source}`),
+    noPesanan: String(row.noPesanan ?? ""),
+    orderDay: String(row.orderDay ?? ""),
+    settledAt: String(row.settledAt ?? ""),
+    channel: String(row.channel ?? ""),
+    storeName: String(row.storeName ?? ""),
+    source,
+    marketplace: String(row.marketplace ?? ""),
+    revenue: finite(row.revenue),
+    received: finiteOrNull(row.received),
+    diff: finiteOrNull(row.diff),
+    paymentStatus: paymentStatus(row.paymentStatus),
+    method: String(row.method ?? ""),
+    note: String(row.note ?? ""),
+    paymentIds: ids,
+  };
+}
+
+export async function listSettlements(filters: SettlementListFilters & { page: number; pageSize: number }): Promise<{ total: number; page: number; pages: number; rows: SettlementListRow[] }> {
+  const { data, error } = await client().rpc("settlements_page", {
+    p: {
+      ...scopePayload({
+        from: filters.from,
+        to: filters.to,
+        preset: "",
+        q: filters.q,
+        channels: filters.channel ? [filters.channel] : [],
+        stores: filters.store ? [filters.store] : [],
+        provinces: [],
+        cities: [],
+        statuses: [],
+        brands: [],
+        skus: [],
+        includeReturns: true,
+      }),
+      source: filters.source,
+      status: filters.status,
+      page: filters.page,
+      pageSize: filters.pageSize,
+    },
+  });
+  if (error) explain(error, "membaca settlement");
+  const raw = (data ?? {}) as { total?: number; page?: number; pages?: number; rows?: Record<string, unknown>[] };
+  return {
+    total: finite(raw.total),
+    page: finite(raw.page),
+    pages: Math.max(1, finite(raw.pages, 1)),
+    rows: (raw.rows ?? []).map(listRow),
   };
 }

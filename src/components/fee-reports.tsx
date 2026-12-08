@@ -42,12 +42,16 @@ async function saveBlob(response: Response, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
-export function FeeReports() {
+export function FeeReports({ scope }: { scope?: { from: string; to: string; channel: string; store: string } } = {}) {
   const [kind, setKind] = useState<Kind>("group");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
-  const [channel, setChannel] = useState("");
-  const [storeName, setStoreName] = useState("");
+  const [ownFrom, setFrom] = useState("");
+  const [ownTo, setTo] = useState("");
+  const [ownChannel, setChannel] = useState("");
+  const [ownStore, setStoreName] = useState("");
+  const from = scope ? scope.from : ownFrom;
+  const to = scope ? scope.to : ownTo;
+  const channel = scope ? scope.channel : ownChannel;
+  const storeName = scope ? scope.store : ownStore;
   const [channels, setChannels] = useState<string[]>([]);
   const [stores, setStores] = useState<string[]>([]);
   const [page, setPage] = useState(0);
@@ -89,10 +93,11 @@ export function FeeReports() {
 
   useEffect(() => {
     if (!ready) return;
+    setPage(0);
     load(0, kind, from, to, channel, storeName, pageSize).catch(() => undefined);
-    // The filter state is read on each ready/pageSize change; later changes call load directly.
+    // Filter state is read when the shared settlement scope or page size changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready]);
+  }, [ready, pageSize, scope?.from, scope?.to, scope?.channel, scope?.store]);
 
   async function download(format: "xlsx" | "pdf") {
     const response = await track(fetch(`/api/fees/export?${query(0)}&format=${format}`));
@@ -105,26 +110,31 @@ export function FeeReports() {
   return (
     <div className="card mt">
       <h3>Laporan biaya</h3>
+      {scope ? <p className="small mut">Tanggal, toko, dan channel mengikuti filter settlement di atas.</p> : null}
       <div className="filterbar">
         <div className="f"><label>Laporan</label>
           <select aria-label="Jenis laporan biaya" value={kind} onChange={(event) => { const next = event.target.value as Kind; setKind(next); setPage(0); load(0, next).catch(() => undefined); }}>
             {(Object.keys(TITLE) as Kind[]).map((item) => <option key={item} value={item}>{TITLE[item]}</option>)}
           </select>
         </div>
-        <div className="f"><label>Dari</label><input type="date" value={from} onChange={(event) => { setFrom(event.target.value); setPage(0); load(0, kind, event.target.value, to).catch(() => undefined); }} /></div>
-        <div className="f"><label>Sampai</label><input type="date" value={to} onChange={(event) => { setTo(event.target.value); setPage(0); load(0, kind, from, event.target.value).catch(() => undefined); }} /></div>
-        <div className="f"><label>Channel</label>
-          <select value={channel} onChange={(event) => { setChannel(event.target.value); setPage(0); load(0, kind, from, to, event.target.value, storeName).catch(() => undefined); }}>
-            <option value="">Semua</option>
-            {channels.map((item) => <option key={item}>{item}</option>)}
-          </select>
-        </div>
-        <div className="f"><label>Toko</label>
-          <select value={storeName} onChange={(event) => { setStoreName(event.target.value); setPage(0); load(0, kind, from, to, channel, event.target.value).catch(() => undefined); }}>
-            <option value="">Semua</option>
-            {stores.map((item) => <option key={item}>{item}</option>)}
-          </select>
-        </div>
+        {scope ? null : (
+          <>
+            <div className="f"><label>Dari</label><input type="date" value={from} onChange={(event) => { setFrom(event.target.value); setPage(0); load(0, kind, event.target.value, to).catch(() => undefined); }} /></div>
+            <div className="f"><label>Sampai</label><input type="date" value={to} onChange={(event) => { setTo(event.target.value); setPage(0); load(0, kind, from, event.target.value).catch(() => undefined); }} /></div>
+            <div className="f"><label>Channel</label>
+              <select value={channel} onChange={(event) => { setChannel(event.target.value); setPage(0); load(0, kind, from, to, event.target.value, storeName).catch(() => undefined); }}>
+                <option value="">Semua</option>
+                {channels.map((item) => <option key={item}>{item}</option>)}
+              </select>
+            </div>
+            <div className="f"><label>Toko</label>
+              <select value={storeName} onChange={(event) => { setStoreName(event.target.value); setPage(0); load(0, kind, from, to, channel, event.target.value).catch(() => undefined); }}>
+                <option value="">Semua</option>
+                {stores.map((item) => <option key={item}>{item}</option>)}
+              </select>
+            </div>
+          </>
+        )}
         <div className="f"><label>&nbsp;</label><ActionButton className="btn" onClick={() => download("xlsx")}>Excel</ActionButton></div>
         <div className="f"><label>&nbsp;</label><ActionButton className="btn" onClick={() => download("pdf")}>PDF</ActionButton></div>
       </div>

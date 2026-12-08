@@ -54,7 +54,7 @@ function groupAmount(rows: FeeDraft[], group: FeeGroup): number {
   return rows.filter((row) => row.feeGroup === group && Math.abs(row.amountRp) >= 0.005).reduce((sum, row) => sum + row.amountRp, 0);
 }
 
-export function PembayaranView() {
+export function PembayaranView({ onSaved }: { onSaved?: () => void }) {
   const [fileName, setFileName] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [phase, setPhase] = useState<string | null>(null);
@@ -142,6 +142,7 @@ export function PembayaranView() {
       }
       setSaved(reportedOk(`Tersimpan ${inserted} baris biaya dan ${paid} pembayaran.${replaced ? ` ${replaced} baris biaya lama diganti.` : ""} Pesanan yang tidak ditemukan tidak disimpan.`));
       setPreview(null);
+      onSaved?.();
     } catch (err) {
       setError(reported(err, "Gagal menyimpan biaya."));
     } finally {

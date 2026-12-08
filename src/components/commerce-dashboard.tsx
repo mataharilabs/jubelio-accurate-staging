@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { BarChart, CHART_PAL, OTHERS_COLOR, ShareDonut } from "@/components/charts";
 import { CompletenessBanner, ScrollRank, type RankItem } from "@/components/dashboard-profit";
+import { UnpaidSettlementPanel } from "@/components/unpaid-settlement-card";
 import { downloadExport } from "@/components/download";
 import { ActionButton, reported, reportedOk, Spinner } from "@/components/ui/feedback";
 import { api } from "@/lib/api-client";
@@ -26,6 +27,7 @@ import {
   type DashboardMetric,
 } from "@/lib/domain/dashboard-toko";
 import { dashboardOrderHref } from "@/lib/domain/order-list";
+import type { SettlementScope } from "@/lib/domain/settlement";
 import { currentMonthRange, lastNDays, previousEqualWindow, previousMonthRange } from "@/lib/domain/phase3";
 import { feeCoverageRatio } from "@/lib/marketing/allocate";
 import { numId, rp, rpCompact } from "@/lib/format";
@@ -510,17 +512,35 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
                   />
                 );
                 if (title === "Top 10 Marketing Spending") return <ScrollRank key={title} title={title} hint="pengeluaran iklan terbesar pada periode ini" moreHref={marketingHref({ from: linked?.from ?? from, to: linked?.to ?? to, store: (linked?.store ?? store) || undefined })} moreLabel="Buka marketing" loading={loading} empty="Tidak ada marketing pada periode ini." rows={marketingRows} />;
-                if (title === "Pesanan Belum Terbayarkan") return (
-                  <ScrollRank
-                    key={title}
-                    title={title}
-                    hint={report?.unpaidOrders == null ? "Menunggu migrasi 0020" : "Top 20 · belum ada settlement atau pembayaran, bukan batal, revenue bukan nol"}
-                    moreHref={orderHref({ payment: "unpaid", unpaid: true })}
-                    loading={loading}
-                    empty={report?.unpaidOrders == null ? "Daftar pesanan belum tersedia." : "Tidak ada pesanan belum terbayar pada periode ini."}
-                    rows={unpaidRows}
-                  />
-                );
+                if (title === "Pesanan Belum Terbayarkan") {
+                  const settlementScope: SettlementScope | null = linked ? {
+                    from: linked.from,
+                    to: linked.to,
+                    preset: linked.preset,
+                    q: "",
+                    channels: linked.channels,
+                    stores: linked.stores,
+                    provinces: linked.provinces,
+                    cities: linked.cities,
+                    statuses: linked.statuses,
+                    brands: linked.brands,
+                    skus: linked.skus,
+                    includeReturns: linked.includeReturns,
+                  } : null;
+                  return (
+                    <div key={title}>
+                      {settlementScope ? <UnpaidSettlementPanel scope={settlementScope} /> : null}
+                      <ScrollRank
+                        title={title}
+                        hint={report?.unpaidOrders == null ? "Menunggu migrasi 0020" : "Top 20 menurut laporan dashboard. Ringkasan di atas yang sama dengan Master Pesanan."}
+                        moreHref={orderHref({ payment: "unpaid", unpaid: true })}
+                        loading={loading}
+                        empty={report?.unpaidOrders == null ? "Daftar pesanan belum tersedia." : "Tidak ada pesanan belum terbayar pada periode ini."}
+                        rows={unpaidRows}
+                      />
+                    </div>
+                  );
+                }
                 return null;
               })}
             </>
