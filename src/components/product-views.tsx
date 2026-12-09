@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { ActionButton, reported, reportedOk, Spinner, TableShell } from "@/components/ui/feedback";
+import { CategoryMarginPanel } from "@/components/category-margin";
 import { Pager, useClientPage } from "@/components/ui/pager";
 import { api } from "@/lib/api-client";
 import { canMaintainMaster } from "@/lib/auth/permissions";
@@ -297,6 +298,7 @@ export function CatalogEditor({ kind, title }: { kind: "kategori" | "merek"; tit
           <ActionButton className="btn danger" onClick={() => api(`/api/catalog/${kind}`, { method: "POST", body: JSON.stringify({ id: removing.id, name: removing.name, active: false, replacementId: replaceId || null }) }).then(() => { setRemoving(null); reportedOk(`${title} dihapus.`); return load(); }).catch((err: Error) => setError(reported(err, "Gagal menghapus.")))}>Ya, hapus</ActionButton>
         </div>
       </div></div> : null}
+      {kind === "kategori" ? <CategoryMarginPanel /> : null}
     </div>
   );
 }

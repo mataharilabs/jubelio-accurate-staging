@@ -66,6 +66,32 @@ describe("scenarioWorkbook", () => {
     expect(notes).toContain("Bagian voucher penjual");
   });
 
+  it("exports the AJ-30 options: ignored voucher, Exclude PPN, and the PPN line in the waterfall", () => {
+    const payload = {
+      ...defaultCalculatorInput(),
+      sellingPrice: 111_000,
+      hpp: 55_500,
+      quantity: 1,
+      excludePpn: true,
+      channels: [{ channel: "POS", adminPct: 0, paymentPct: 2, servicePct: 0, fixedPerOrder: 0 }],
+      voucher: { discount: { mode: "percent", value: 10 }, maxDiscount: null, minSpend: null, platformPct: 0, sellerPct: 100 },
+    };
+    const ignored = XLSX.utils.sheet_to_json<Record<string, unknown>>(scenarioWorkbook([{ name: "PPN", sku: "A", payload: { ...payload, ignoreVoucher: true } }]).Sheets.Skenario)[0];
+    expect(ignored["Abaikan voucher co-funded"]).toBe("Ya");
+    expect(ignored["Exclude PPN"]).toBe("Ya");
+    expect(ignored.Voucher).toBe("Voucher diabaikan");
+    expect(ignored["PPN dikeluarkan"]).toBe(-11_000);
+    expect(ignored["HPP total"]).toBe(-50_000);
+    expect(ignored["Biaya pembayaran"]).toBe(-2_220);
+    expect(ignored.Profit).toBe(100_000 - 50_000 - 2_220);
+    const waterfall = ["Nilai penjualan sebelum voucher", "Bagian voucher penjual", "PPN dikeluarkan", "HPP total", "Biaya pembayaran"]
+      .reduce((total, key) => total + Number(ignored[key] || 0), 0);
+    expect(waterfall).toBe(ignored.Profit);
+    const plain = XLSX.utils.sheet_to_json<Record<string, unknown>>(scenarioWorkbook([{ name: "Biasa", sku: "A", payload: { ...payload, excludePpn: undefined } }]).Sheets.Skenario)[0];
+    expect(plain["Exclude PPN"]).toBe("Tidak");
+    expect(plain["PPN dikeluarkan"]).toBe(0);
+  });
+
   it("uses each duplicate channel's own rates", () => {
     const payload = {
       ...defaultCalculatorInput(),
