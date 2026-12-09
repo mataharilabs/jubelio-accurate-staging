@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api-client";
 import { ActionButton, reported, reportedOk, Spinner, TableShell } from "@/components/ui/feedback";
 import { Pager, useClientPage, usePageSize } from "@/components/ui/pager";
+import { parseQuantity, percentOverLimitWarnings } from "@/lib/calculator/percent-input";
 import {
   applyHistoryPrefill,
   formatHistoryMonth,
@@ -155,7 +156,7 @@ function toInput(form: FormState): CalculatorInput {
       servicePct: parseNum(row.service),
       fixedPerOrder: parseNum(row.fixed),
     })),
-    quantity: parseNum(form.qty),
+    quantity: parseQuantity(form.qty),
     targetMarginPct: form.target.trim() ? parseNum(form.target) : 10,
   };
 }
@@ -437,6 +438,11 @@ export function CalculatorView() {
   if (allowed === false) return <div className="note">Tidak punya izin untuk kalkulator. Perlu izin melihat dashboard.</div>;
 
   const shareSum = parseNum(form.platformPct) + parseNum(form.sellerPct);
+  const percentWarnings = percentOverLimitWarnings([
+    { label: "Marketing", mode: form.marketingMode, value: form.marketing },
+    { label: "Diskon penjual", mode: form.discountMode, value: form.discount, zerosSales: true },
+    { label: "Diskon pembeli (voucher)", mode: form.voucherMode, value: form.voucher, zerosSales: true },
+  ]);
 
   return (
     <div className="grid">
@@ -577,6 +583,7 @@ export function CalculatorView() {
           <div className="f"><label htmlFor="calc-target">Target margin (%)</label><input id="calc-target" type="number" step="0.1" value={form.target} onChange={(event) => setForm({ ...form, target: event.target.value })} /></div>
         </div>
         <p className="small mut mt">Biaya packing tetap per pesanan, seperti biaya tetap platform. Tidak dikali jumlah unit, dan mengurangi profit penjual.</p>
+        {percentWarnings.map((warning) => <div key={warning} className="badbox mt" role="alert">{warning}</div>)}
       </section>
 
       <section className="card">
@@ -617,6 +624,7 @@ export function CalculatorView() {
       <section className="card">
         <h3>Perkiraan profit per channel <small>target margin {formatNumber(model.targetMarginPct, 2)}%</small></h3>
         <p className="small mut">Angka ini memakai rumus yang sama dengan Simulasi lengkap. <span title={REVENUE_HINT}>{REVENUE_HINT}</span></p>
+        {percentWarnings.map((warning) => <div key={warning} className="badbox mt" role="alert">{warning}</div>)}
         <TableShell>
           <div className="tscroll">
             <table className="cards">
@@ -677,7 +685,7 @@ export function CalculatorView() {
         <h3>Jumlah unit <small>memengaruhi syarat voucher co-funded</small></h3>
         <p className="small mut">Voucher berlaku bila (harga jual − diskon jual) × jumlah unit ≥ min. belanja setelah diskon. Biaya packing dan biaya tetap platform dikenakan sekali untuk pesanan ini.</p>
         <div className="filters">
-          <div className="f"><label htmlFor="calc-qty">Jumlah unit</label><input id="calc-qty" type="number" min="0" step="1" value={form.qty} onChange={(event) => setForm({ ...form, qty: event.target.value })} /></div>
+          <div className="f"><label htmlFor="calc-qty">Jumlah unit</label><input id="calc-qty" type="number" min="0" step="1" placeholder="1" value={form.qty} onChange={(event) => setForm({ ...form, qty: event.target.value })} /></div>
         </div>
       </section>
 
