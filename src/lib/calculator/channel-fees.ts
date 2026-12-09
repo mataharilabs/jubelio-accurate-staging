@@ -60,6 +60,31 @@ export function channelFeesAreZero(rows: readonly ChannelFeeRow[]): boolean {
   return rows.every((row) => !(row.adminPct > 0 || row.paymentPct > 0 || row.servicePct > 0 || row.fixedPerOrder > 0));
 }
 
+/** PUT body for shared fees. Null when the JSON is missing, not an object, or fees is not an array of objects. */
+export function channelFeePayload(body: unknown): unknown[] | null {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  const fees = (body as { fees?: unknown }).fees;
+  if (!Array.isArray(fees)) return null;
+  if (fees.some((row) => !row || typeof row !== "object" || Array.isArray(row))) return null;
+  return fees;
+}
+
+/**
+ * True only when channel_fee_defaults itself is missing (unapplied migration).
+ * A missing column, check constraint, or another relation must not look like that.
+ */
+export function isMissingChannelFeeTable(error: { message?: string; code?: string } | null | undefined): boolean {
+  if (!error) return false;
+  const text = error.message ?? "";
+  if (/column|constraint/i.test(text)) return false;
+  if (/relation ["'](?:public\.)?channel_fee_defaults["'] does not exist/i.test(text)) return true;
+  if (/could not find the table ['"](?:public\.)?channel_fee_defaults['"]/i.test(text)) return true;
+  const code = error.code ?? "";
+  if (code !== "42P01" && code !== "PGRST205") return false;
+  if (!text) return true;
+  return /channel_fee_defaults/i.test(text);
+}
+
 /** Database row (snake_case) to the shared fee shape. */
 export function channelFeeFromDb(row: Record<string, unknown>): ChannelFeeRow | null {
   const name = typeof row.channel === "string" ? row.channel.trim() : "";

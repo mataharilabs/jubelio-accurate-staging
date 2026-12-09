@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { channelFeeFromDb, channelFeesAreZero, normalizeChannelFees, zeroChannelFees } from "@/lib/calculator/channel-fees";
+import { channelFeeFromDb, channelFeePayload, channelFeesAreZero, isMissingChannelFeeTable, normalizeChannelFees, zeroChannelFees } from "@/lib/calculator/channel-fees";
 import { CALCULATOR_CHANNELS } from "@/lib/domain/profit-calculator";
 
 describe("shared channel fees", () => {
@@ -35,6 +35,31 @@ describe("shared channel fees", () => {
     expect(rows[0]?.adminPct).toBe(7);
     expect(rows[7]).toMatchObject({ channel: "Offline Market", adminPct: 3 });
     expect(rows).toHaveLength(8);
+  });
+
+  it("accepts an object body whose fees are objects, and rejects null or a non-array", () => {
+    const rows = [{ channel: "Shopee", adminPct: 7 }];
+    expect(channelFeePayload({ fees: rows })).toBe(rows);
+    expect(channelFeePayload({ fees: [] })).toEqual([]);
+    expect(channelFeePayload(null)).toBeNull();
+    expect(channelFeePayload([])).toBeNull();
+    expect(channelFeePayload({})).toBeNull();
+    expect(channelFeePayload({ fees: null })).toBeNull();
+    expect(channelFeePayload({ fees: [null] })).toBeNull();
+    expect(channelFeePayload({ fees: ["Shopee"] })).toBeNull();
+  });
+
+  it("treats only a missing channel_fee_defaults relation as an unapplied migration", () => {
+    expect(isMissingChannelFeeTable(null)).toBe(false);
+    expect(isMissingChannelFeeTable({ code: "42P01", message: 'relation "channel_fee_defaults" does not exist' })).toBe(true);
+    expect(isMissingChannelFeeTable({ code: "PGRST205", message: "Could not find the table 'public.channel_fee_defaults' in the schema cache" })).toBe(true);
+    expect(isMissingChannelFeeTable({ code: "42P01" })).toBe(true);
+    expect(isMissingChannelFeeTable({ code: "PGRST204", message: "Could not find the 'admin_pct' column of 'channel_fee_defaults' in the schema cache" })).toBe(false);
+    expect(isMissingChannelFeeTable({ code: "23514", message: 'new row for relation "channel_fee_defaults" violates check constraint "channel_fee_defaults_nonneg"' })).toBe(false);
+    expect(isMissingChannelFeeTable({ code: "42703", message: 'column "admin_pct" of relation "channel_fee_defaults" does not exist' })).toBe(false);
+    expect(isMissingChannelFeeTable({ code: "42P01", message: 'relation "other_table" does not exist' })).toBe(false);
+    expect(isMissingChannelFeeTable({ message: "schema cache" })).toBe(false);
+    expect(isMissingChannelFeeTable({ message: "does not exist" })).toBe(false);
   });
 
   it("reads a database row", () => {

@@ -37,6 +37,7 @@ describe("scenarioWorkbook", () => {
     expect(row.Voucher).toBe("Voucher berlaku");
     expect(row["Nilai penjualan"]).toBe(162_000);
     expect(row.Revenue).toBe(162_000);
+    expect(row["Revenue dasar margin"]).toBe(162_000);
     expect(row["Yang dibayar pembeli"]).toBe(162_000);
     expect(row["Diskon voucher"]).toBe(-18_000);
     expect(row["Bagian voucher penjual"]).toBe(-9_000);
@@ -84,12 +85,16 @@ describe("scenarioWorkbook", () => {
     expect(ignored["HPP total"]).toBe(-50_000);
     expect(ignored["Biaya pembayaran"]).toBe(-2_220);
     expect(ignored.Profit).toBe(100_000 - 50_000 - 2_220);
+    expect(ignored.Revenue).toBe(111_000);
+    expect(ignored["Revenue dasar margin"]).toBe(100_000);
+    expect(ignored["% profit dari revenue"]).toBe(47.78);
     const waterfall = ["Nilai penjualan sebelum voucher", "Bagian voucher penjual", "PPN dikeluarkan", "HPP total", "Biaya pembayaran"]
       .reduce((total, key) => total + Number(ignored[key] || 0), 0);
     expect(waterfall).toBe(ignored.Profit);
     const plain = XLSX.utils.sheet_to_json<Record<string, unknown>>(scenarioWorkbook([{ name: "Biasa", sku: "A", payload: { ...payload, excludePpn: undefined } }]).Sheets.Skenario)[0];
     expect(plain["Exclude PPN"]).toBe("Tidak");
     expect(plain["PPN dikeluarkan"]).toBe(0);
+    expect(plain["Revenue dasar margin"]).toBe(plain.Revenue);
   });
 
   it("uses each duplicate channel's own rates", () => {

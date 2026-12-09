@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { channelFeeFromDb, normalizeChannelFees, type ChannelFeeRow } from "@/lib/calculator/channel-fees";
+import { channelFeeFromDb, isMissingChannelFeeTable, normalizeChannelFees, type ChannelFeeRow } from "@/lib/calculator/channel-fees";
 import { AppError } from "@/lib/errors";
 import { supabaseConfigured, supabaseServiceKey, supabaseUrl } from "@/lib/env";
 
@@ -10,17 +10,12 @@ function client(): SupabaseClient {
   return createClient(supabaseUrl(), supabaseServiceKey(), { auth: { persistSession: false, autoRefreshToken: false } });
 }
 
-function missingTable(error: { message?: string; code?: string } | null): boolean {
-  const text = error?.message ?? "";
-  return error?.code === "42P01" || error?.code === "PGRST205" || /channel_fee_defaults|does not exist|schema cache/i.test(text);
-}
-
 export type SharedChannelFees = { fees: ChannelFeeRow[]; /** True when the migration has not been applied yet. Fees are 0. */ missing: boolean };
 
 export async function readSharedChannelFees(): Promise<SharedChannelFees> {
   const { data, error } = await client().from("channel_fee_defaults").select("channel, admin_pct, payment_pct, service_pct, fixed_per_order");
   if (error) {
-    if (missingTable(error)) return { fees: normalizeChannelFees([]), missing: true };
+    if (isMissingChannelFeeTable(error)) return { fees: normalizeChannelFees([]), missing: true };
     throw new AppError(error.message || "Gagal membaca biaya platform.");
   }
   const rows = (data ?? []).flatMap((row) => {
@@ -46,7 +41,7 @@ export async function writeSharedChannelFees(input: unknown, actor: string): Pro
     { onConflict: "channel" },
   );
   if (error) {
-    if (missingTable(error)) throw new AppError("Jalankan " + MIGRATION + " di SQL Editor.");
+    if (isMissingChannelFeeTable(error)) throw new AppError("Jalankan " + MIGRATION + " di SQL Editor.");
     throw new AppError(error.message || "Gagal menyimpan biaya platform.");
   }
   return fees;

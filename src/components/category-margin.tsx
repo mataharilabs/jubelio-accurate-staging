@@ -58,13 +58,14 @@ const STATUS_LABEL: Record<CategoryMarginRow["status"], string> = {
  * product that already has a category. HPP and harga jual come from existing product data;
  * there is no marketing, discount, or voucher here.
  */
-export function CategoryMarginPanel() {
+export function CategoryMarginPanel({ refresh = 0 }: { refresh?: number }) {
   const [feeForm, setFeeForm] = useState<FeeForm[]>(() => zeroChannelFees().map(toForm));
   const [canEdit, setCanEdit] = useState(false);
   const [feesMissing, setFeesMissing] = useState(false);
   const [data, setData] = useState<MarginResponse | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [savingFees, setSavingFees] = useState(false);
   const [excludePpn, setExcludePpn] = useState(false);
   const [target, setTarget] = useState(String(DEFAULT_TARGET_MARGIN_PCT));
   const [categoryId, setCategoryId] = useState("");
@@ -85,6 +86,15 @@ export function CategoryMarginPanel() {
     return () => { cancel = true; };
   }, []);
 
+  useEffect(() => {
+    if (refresh === 0) return;
+    let cancel = false;
+    api<MarginResponse>("/api/category-margin")
+      .then((margin) => { if (!cancel) setData(margin); })
+      .catch((err: Error) => { if (!cancel) setError(err.message); });
+    return () => { cancel = true; };
+  }, [refresh]);
+
   const fees = useMemo(() => feeForm.map(toFee), [feeForm]);
   const targetPct = target.trim() && Number.isFinite(Number(target)) ? Number(target) : DEFAULT_TARGET_MARGIN_PCT;
   const rows = useMemo(
@@ -103,13 +113,17 @@ export function CategoryMarginPanel() {
   }
 
   async function saveFees() {
+    const submitted = feeForm;
+    setSavingFees(true);
     try {
-      const saved = await api<{ fees: ChannelFeeRow[] }>("/api/channel-fees", { method: "PUT", body: JSON.stringify({ fees }) });
-      setFeeForm(normalizeChannelFees(saved.fees).map(toForm));
+      const saved = await api<{ fees: ChannelFeeRow[] }>("/api/channel-fees", { method: "PUT", body: JSON.stringify({ fees: submitted.map(toFee) }) });
+      setFeeForm((current) => current === submitted ? normalizeChannelFees(saved.fees).map(toForm) : current);
       setFeesMissing(false);
       reportedOk("Biaya platform disimpan. Calculator memakai angka yang sama.");
     } catch (err) {
       reported(err, "Gagal menyimpan biaya platform.");
+    } finally {
+      setSavingFees(false);
     }
   }
 
@@ -147,10 +161,10 @@ export function CategoryMarginPanel() {
                 {feeForm.map((row, index) => (
                   <tr key={row.channel}>
                     <td data-label="Channel">{row.channel}</td>
-                    <td className="n" data-label="Admin %"><input aria-label={"Admin " + row.channel} type="number" min="0" step="0.01" value={row.admin} onChange={(event) => patch(index, { admin: event.target.value })} style={{ width: 110 }} /></td>
-                    <td className="n" data-label="Pembayaran %"><input aria-label={"Pembayaran " + row.channel} type="number" min="0" step="0.01" value={row.payment} onChange={(event) => patch(index, { payment: event.target.value })} style={{ width: 110 }} /></td>
-                    <td className="n" data-label="Layanan %"><input aria-label={"Layanan " + row.channel} type="number" min="0" step="0.01" value={row.service} onChange={(event) => patch(index, { service: event.target.value })} style={{ width: 110 }} /></td>
-                    <td className="n" data-label="Tetap per pesanan"><input aria-label={"Tetap " + row.channel} type="number" min="0" step="1" value={row.fixed} onChange={(event) => patch(index, { fixed: event.target.value })} style={{ width: 120 }} /></td>
+                    <td className="n" data-label="Admin %"><input aria-label={"Admin " + row.channel} type="number" min="0" step="0.01" value={row.admin} disabled={savingFees} onChange={(event) => patch(index, { admin: event.target.value })} style={{ width: 110 }} /></td>
+                    <td className="n" data-label="Pembayaran %"><input aria-label={"Pembayaran " + row.channel} type="number" min="0" step="0.01" value={row.payment} disabled={savingFees} onChange={(event) => patch(index, { payment: event.target.value })} style={{ width: 110 }} /></td>
+                    <td className="n" data-label="Layanan %"><input aria-label={"Layanan " + row.channel} type="number" min="0" step="0.01" value={row.service} disabled={savingFees} onChange={(event) => patch(index, { service: event.target.value })} style={{ width: 110 }} /></td>
+                    <td className="n" data-label="Tetap per pesanan"><input aria-label={"Tetap " + row.channel} type="number" min="0" step="1" value={row.fixed} disabled={savingFees} onChange={(event) => patch(index, { fixed: event.target.value })} style={{ width: 120 }} /></td>
                   </tr>
                 ))}
               </tbody>

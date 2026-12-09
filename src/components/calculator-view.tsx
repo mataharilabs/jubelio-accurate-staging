@@ -225,6 +225,8 @@ export function CalculatorView() {
   const [sharedFees, setSharedFees] = useState<ChannelFeeRow[] | null>(null);
   const [canEditFees, setCanEditFees] = useState(false);
   const [sharedMissing, setSharedMissing] = useState(false);
+  const [sharedFeeError, setSharedFeeError] = useState("");
+  const [sharedFeeAttempt, setSharedFeeAttempt] = useState(0);
   const historyToken = useRef(0);
   const scenarioToken = useRef(0);
 
@@ -281,6 +283,7 @@ export function CalculatorView() {
   // Biaya platform bersama (juga dipakai Kategori). Hanya mengisi simulasi yang masih kosong.
   useEffect(() => {
     let cancel = false;
+    setSharedFeeError("");
     api<{ fees: ChannelFeeRow[]; missing: boolean; canEdit: boolean }>("/api/channel-fees")
       .then((result) => {
         if (cancel) return;
@@ -293,9 +296,14 @@ export function CalculatorView() {
           return pristine ? { ...current, channels: channelForms(fees) } : current;
         });
       })
-      .catch(() => { if (!cancel) setSharedFees(null); });
+      .catch((error: unknown) => {
+        if (cancel) return;
+        setSharedFees(null);
+        setSharedMissing(false);
+        setSharedFeeError(error instanceof Error ? error.message : "Gagal memuat biaya bersama.");
+      });
     return () => { cancel = true; };
-  }, []);
+  }, [sharedFeeAttempt]);
 
   async function saveSharedFees() {
     try {
@@ -647,6 +655,7 @@ export function CalculatorView() {
           <ActionButton className="btn" disabled={!sku || historyBusy} title={sku ? "Timpa tabel dari settlement 3 bulan terakhir" : "Pilih produk dulu"} onClick={() => applyHistory("fees", sku)}>Isi dari data histori</ActionButton>
         </div>
         {sharedMissing ? <div className="warnbox mt">Tabel biaya bersama belum dibuat di database (supabase/migrations/0034_aj30_channel_fees_category_margin.sql). Biaya awal semua channel 0 dan tombol simpan bersama belum bisa dipakai.</div> : null}
+        {sharedFeeError ? <div className="badbox mt" role="alert">{sharedFeeError} <button type="button" className="btn sm" onClick={() => setSharedFeeAttempt((attempt) => attempt + 1)}>Coba lagi</button></div> : null}
         <p className="small mut">POS dan Website dipakai untuk penjualan di luar marketplace; isi potongan biaya pembayarannya di kolom Pembayaran. Biaya bersama yang disimpan di sini dipakai juga di menu Kategori. Persen biaya dihitung dari nilai penjualan. Tetap adalah rupiah sekali per pesanan, termasuk ongkir yang ditanggung penjual. Histori mengisi harga jual, diskon, dan marketing masing-masing dari bulan dengan nilai tertinggi dalam 3 bulan kalender penuh sebelum bulan berjalan. Catatan di atas menyebut bulan tiap isian, misalnya Harga: Okt, Diskon: Nov, Marketing: Sep. Biaya platform memakai bulan settlement terbaru dalam jendela itu yang menutupi minimal setengah pesanan, bukan bulan dengan fee tertinggi. Bulan tanpa settlement tidak menimpa angka yang sudah ada. Pajak dan iklan GMV Max tidak masuk.</p>
         <TableShell loading={historyBusy}>
           <div className="tscroll">

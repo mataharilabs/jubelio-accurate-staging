@@ -268,14 +268,15 @@ export async function listProducts(query: ProductQuery = {}): Promise<ProductRow
     const db = readFile();
     rows = db.products.map((row) => withCost({ ...row, hppCarried: false }, db.costs, month));
   } else {
-    let request = client().from("products").select("*, categories(name), brands(name), product_costs(unit_cost, source, period_month, fetched_at)").order("sku");
-    if (query.brandId === "none") request = request.is("brand_id", null);
-    else if (query.brandId) request = request.eq("brand_id", query.brandId);
-    if (query.categoryId === "none") request = request.is("category_id", null);
-    else if (query.categoryId) request = request.eq("category_id", query.categoryId);
-    const { data, error } = await request;
-    if (error) fail(error, "membaca produk");
-    rows = (data ?? []).map((row) => mapProduct(row as Record<string, unknown>, (row.product_costs ?? []) as { unit_cost?: number; source?: CostSource; period_month?: string; fetched_at?: string }[], month));
+    const data = await pageQuery<Record<string, unknown>>("membaca produk", (from, to) => {
+      let request = client().from("products").select("*, categories(name), brands(name), product_costs(unit_cost, source, period_month, fetched_at)").order("sku");
+      if (query.brandId === "none") request = request.is("brand_id", null);
+      else if (query.brandId) request = request.eq("brand_id", query.brandId);
+      if (query.categoryId === "none") request = request.is("category_id", null);
+      else if (query.categoryId) request = request.eq("category_id", query.categoryId);
+      return request.range(from, to);
+    });
+    rows = data.map((row) => mapProduct(row, (row.product_costs ?? []) as { unit_cost?: number; source?: CostSource; period_month?: string; fetched_at?: string }[], month));
   }
   const ordered = query.ordered ? await loadOrderedSkus() : null;
   return rows.filter((row) => matchesProductQuery(row, query, ordered));

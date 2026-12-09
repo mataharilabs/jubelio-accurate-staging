@@ -63,7 +63,7 @@ as $fn$
       and v.order_day < win.m0
       and v.source not in ('cancel', 'manual_delete')
       and coalesce(v.data_status, 'active') = 'active'
-      and coalesce(v.status, '') not in ('RETURNED', 'CANCELED', 'CANCELLED', 'CANCEL')
+      and upper(btrim(coalesce(v.status, ''))) not in ('RETURNED', 'CANCELED', 'CANCELLED', 'CANCEL')
       and l.qty > 0
       and coalesce(l.unit_price, 0) > 0
       and l.sku in (select p.sku from public.products p where p.active and p.category_id is not null)

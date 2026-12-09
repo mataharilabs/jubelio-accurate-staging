@@ -238,10 +238,12 @@ export function CatalogEditor({ kind, title }: { kind: "kategori" | "merek"; tit
   const [dataStatus, setDataStatus] = useState<"active" | "deleted">("active");
   const [replaceId, setReplaceId] = useState("");
   const [removing, setRemoving] = useState<Catalog | null>(null);
-  async function load() {
+  const [marginRefresh, setMarginRefresh] = useState(0);
+  async function load(refreshMargin = false) {
     setLoading(true);
     try {
       setRows(await api<Catalog[]>(`/api/catalog/${kind}`));
+      if (refreshMargin) setMarginRefresh((value) => value + 1);
     } finally {
       setLoading(false);
     }
@@ -273,7 +275,7 @@ export function CatalogEditor({ kind, title }: { kind: "kategori" | "merek"; tit
       </div>
       <TableShell loading={loading}><table><thead><tr><th>Nama</th>{kind === "merek" ? <th>Kode</th> : <th>Keterangan</th>}<th>Status data</th><th>Diperbarui</th><th></th></tr></thead><tbody>
         {catalogPage.shown.map((row) => <tr key={row.id} className={row.active ? "" : "deleted"}><td>{row.name}</td><td>{kind === "merek" ? (row.code || "—") : (row.note || "—")}</td><td>{row.active ? <span className="pill p-ok">Aktif</span> : <span className="pill p-bad">Dihapus</span>}</td><td>{row.updatedAt ? new Date(row.updatedAt).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) : "—"}{row.updatedBy ? <div className="small mut">{row.updatedBy}</div> : null}</td><td>
-          {row.active ? <button className="btn sm danger" onClick={() => { setRemoving(row); setReplaceId(""); }}>Hapus</button> : <ActionButton className="btn sm" onClick={() => api(`/api/catalog/${kind}`, { method: "POST", body: JSON.stringify({ id: row.id, name: row.name, active: true }) }).then(() => { setError(null); reportedOk("Data dipulihkan."); return load(); }).catch((err: Error) => setError(reported(err, "Gagal memulihkan.")))}>Pulihkan</ActionButton>}
+          {row.active ? <button className="btn sm danger" onClick={() => { setRemoving(row); setReplaceId(""); }}>Hapus</button> : <ActionButton className="btn sm" onClick={() => api(`/api/catalog/${kind}`, { method: "POST", body: JSON.stringify({ id: row.id, name: row.name, active: true }) }).then(() => { setError(null); reportedOk("Data dipulihkan."); return load(true); }).catch((err: Error) => setError(reported(err, "Gagal memulihkan.")))}>Pulihkan</ActionButton>}
         </td></tr>)}
       </tbody></table>
       <Pager page={catalogPage.page} pageSize={catalogPage.pageSize} total={catalogPage.total} shown={catalogPage.shown.length} onPage={catalogPage.setPage} onPageSize={catalogPage.setPageSize} />
@@ -284,7 +286,7 @@ export function CatalogEditor({ kind, title }: { kind: "kategori" | "merek"; tit
         {kind === "merek" ? <div className="f mt"><label>Kode</label><input value={code} onChange={(event) => setCode(event.target.value)} /></div> : <div className="f mt"><label>Keterangan</label><textarea value={note} onChange={(event) => setNote(event.target.value)} rows={3} /></div>}
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 12 }}>
           <button className="btn" onClick={() => setOpen(false)}>Batal</button>
-          <ActionButton className="btn pri" onClick={() => api(`/api/catalog/${kind}`, { method: "POST", body: JSON.stringify({ name, code, note }) }).then(() => { setOpen(false); reportedOk(`${title} disimpan.`); return load(); }).catch((err: Error) => setError(reported(err, "Gagal menyimpan.")))}>Simpan</ActionButton>
+          <ActionButton className="btn pri" onClick={() => api(`/api/catalog/${kind}`, { method: "POST", body: JSON.stringify({ name, code, note }) }).then(() => { setOpen(false); reportedOk(`${title} disimpan.`); return load(true); }).catch((err: Error) => setError(reported(err, "Gagal menyimpan.")))}>Simpan</ActionButton>
         </div>
       </div></div> : null}
       {removing ? <div className="modal-bg on"><div className="modal">
@@ -295,10 +297,10 @@ export function CatalogEditor({ kind, title }: { kind: "kategori" | "merek"; tit
         </div>
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 12 }}>
           <button className="btn" onClick={() => setRemoving(null)}>Batal</button>
-          <ActionButton className="btn danger" onClick={() => api(`/api/catalog/${kind}`, { method: "POST", body: JSON.stringify({ id: removing.id, name: removing.name, active: false, replacementId: replaceId || null }) }).then(() => { setRemoving(null); reportedOk(`${title} dihapus.`); return load(); }).catch((err: Error) => setError(reported(err, "Gagal menghapus.")))}>Ya, hapus</ActionButton>
+          <ActionButton className="btn danger" onClick={() => api(`/api/catalog/${kind}`, { method: "POST", body: JSON.stringify({ id: removing.id, name: removing.name, active: false, replacementId: replaceId || null }) }).then(() => { setRemoving(null); reportedOk(`${title} dihapus.`); return load(true); }).catch((err: Error) => setError(reported(err, "Gagal menghapus.")))}>Ya, hapus</ActionButton>
         </div>
       </div></div> : null}
-      {kind === "kategori" ? <CategoryMarginPanel /> : null}
+      {kind === "kategori" ? <CategoryMarginPanel refresh={marginRefresh} /> : null}
     </div>
   );
 }
