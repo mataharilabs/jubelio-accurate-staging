@@ -16,6 +16,7 @@ const LINKS: NavLink[] = [
   { href: "/produk/daftar", label: "Produk", group: "Master Data" },
   { href: "/produk/merek", label: "Brand", group: "Master Data" },
   { href: "/produk/kategori", label: "Kategori", group: "Master Data" },
+  { href: "/price-list", label: "Price List", group: "Master Data" },
   { href: "/produk/hpp", label: "HPP", group: "Master Data", badge: "hpp" },
   { href: "/settlement", label: "Settlement", group: "Master Data" },
   { href: "/marketing", label: "Marketing Spending", group: "Master Data" },
@@ -39,6 +40,7 @@ const TITLES: Record<string, { crumb: string; title: string }> = {
   "/produk/daftar": { crumb: "Master Data", title: "Produk" },
   "/produk/merek": { crumb: "Master Data", title: "Brand" },
   "/produk/kategori": { crumb: "Master Data", title: "Kategori" },
+  "/price-list": { crumb: "Master Data", title: "Price List" },
   "/produk/hpp": { crumb: "Master Data", title: "HPP" },
   "/settlement": { crumb: "Master Data", title: "Settlement" },
   "/pembayaran": { crumb: "Master Data", title: "Settlement" },
@@ -127,7 +129,7 @@ export function Shell({ children, previewPath }: { children: React.ReactNode; pr
           {GROUPS.map((group) => (
             <div key={group}>
               <div className="sec">{group}</div>
-              {LINKS.filter((link) => link.group === group && (link.href !== "/calculator" || permissions == null || permissions.includes("dashboard.view"))).map((link) => {
+              {LINKS.filter((link) => link.group === group && (link.href !== "/calculator" || permissions == null || permissions.includes("dashboard.view")) && (link.href !== "/price-list" || permissions == null || permissions.includes("products.view"))).map((link) => {
                 const count = link.badge ? pending[link.badge] : 0;
                 return (
                   <Link key={link.href} href={link.href} className={activeHref === link.href ? "on" : ""} onClick={() => setOpen(false)}>
