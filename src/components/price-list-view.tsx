@@ -34,6 +34,7 @@ type State = {
   fees: ChannelFeeInput[];
   tablesMissing: boolean;
   feesMissing: boolean;
+  categoryFeesMissing: boolean;
   canEdit: boolean;
 };
 
@@ -61,7 +62,7 @@ function tone(value: number | null, target: number): string {
   return "";
 }
 
-const NOTICE = "HPP = HPP inkl. PPN dari master produk. Margin = laba per unit / revenue, 1 unit per pesanan, tanpa marketing, voucher, afiliasi, dan packing. Biaya platform memakai tabel Biaya platform per channel (menu Kategori dan Calculator); Internal, Reseller, dan Distributor tanpa biaya.";
+const NOTICE = "Margin = harga jual − HPP − biaya platform, per unit, dibagi revenue. HPP = HPP inkl. PPN dari master produk. Biaya platform = biaya kategori produk (menu Kategori); produk tanpa kategori atau kategori tanpa biaya khusus memakai biaya default. Internal dan Offline tanpa biaya platform. Tanpa marketing, voucher, afiliasi, dan packing; untuk itu pakai Calculator.";
 
 export function PriceListView() {
   const [state, setState] = useState<State | null>(null);
@@ -257,11 +258,12 @@ export function PriceListView() {
   return (
     <div className="grid">
       <div className="note">
-        Harga marketplace = SRP. Channel lain = SRP dikurangi diskon channel, lalu dibulatkan. Margin dihitung per channel dari HPP dan biaya platform channel itu. {NOTICE}
+        SRP dipakai untuk marketplace (Shopee, TikTok Shop, Tokopedia, Lazada, Blibli). Website, POS, Internal, Offline Tier 1, Offline Tier 2, dan Offline Distributor = SRP dikurangi diskon channel, lalu dibulatkan. Margin dihitung per channel dari HPP dan biaya platform channel itu. {NOTICE}
       </div>
       {error ? <div className="badbox">{error}</div> : null}
       {state.tablesMissing ? <div className="warnbox">Tabel Price List belum dibuat di database (supabase/migrations/0035_aj31_price_list.sql). SRP belum bisa dibaca atau disimpan, dan diskon channel memakai angka bawaan.</div> : null}
-      {state.feesMissing || noFees ? <div className="warnbox">Biaya platform per channel masih 0{state.feesMissing ? " (tabel biaya bersama belum dibuat, supabase/migrations/0034)" : ""}, jadi margin Marketplace, POS, dan Website belum realistis. Isi di menu Kategori atau Calculator.</div> : null}
+      {state.feesMissing || noFees ? <div className="warnbox">Biaya platform default masih 0{state.feesMissing ? " (tabel biaya default belum dibuat, supabase/migrations/0034)" : ""}, jadi margin Marketplace, POS, dan Website untuk produk tanpa biaya kategori belum realistis. Isi di menu Kategori.</div> : null}
+      {state.categoryFeesMissing ? <div className="note">Biaya per kategori belum aktif (supabase/migrations/0036_aj32_category_fees.sql belum dijalankan). Semua produk memakai biaya default.</div> : null}
 
       <section className="card">
         <div className="th3">
@@ -362,7 +364,8 @@ export function PriceListView() {
                   <tr key={row.sku}>
                     <td data-label="Produk">
                       <b>{row.name || row.sku}</b>
-                      <div className="small mut">{[row.sku, row.brandName, row.categoryName].filter(Boolean).join(" · ")}</div>
+                      <div className="small mut">{[row.sku, row.brandName, row.categoryName ?? "Tanpa kategori"].filter(Boolean).join(" · ")}</div>
+                      <div className="small mut">{row.feeSource === "category" ? "Biaya kategori" : "Biaya default"}</div>
                     </td>
                     <td className="n" data-label="HPP">{row.hpp == null ? <span className="mut">Belum ada HPP</span> : rp(excludePpn ? row.hpp / HPP_PPN_FACTOR : row.hpp)}</td>
                     {PRICE_LIST_CHANNELS.map((channel) => {
@@ -407,7 +410,7 @@ export function PriceListView() {
         <h3>Cetak PDF <small>harga saja, tanpa HPP dan margin</small></h3>
         <p className="small mut">
           PDF memakai filter Brand, Kategori, dan Cari di atas, hanya produk yang sudah punya SRP, dan data yang sudah disimpan.
-          Pilih kolom harga yang ikut, misalnya SRP dan Tier 1 saja untuk reseller.
+          Pilih kolom harga yang ikut, misalnya SRP dan Offline Tier 1 saja untuk reseller.
         </p>
         {unsaved ? <div className="warnbox mt">Ada perubahan SRP atau pengaturan yang belum disimpan. PDF memakai data yang tersimpan.</div> : null}
         <div className="filters mt">

@@ -9,13 +9,14 @@ import {
   filterPriceListProducts,
   normalizePriceListSettings,
   parseSrpInput,
+  PRICE_LIST_CHANNELS,
   priceListRow,
   priceListRows,
   roundPrice,
   type PriceListProduct,
 } from "@/lib/pricelist/pricing";
 
-const settings = defaultPriceListSettings();
+const settings = normalizePriceListSettings({ discounts: { pos: 5, website: 5, internal: 7, tier1: 10, tier2: 20, distributor: 30 } }); // AJ-31 discounts, so the arithmetic below stays readable
 const fees = normalizeChannelFees([
   { channel: "Shopee", adminPct: 7, paymentPct: 5, servicePct: 10, fixedPerOrder: 1250 },
   { channel: "TikTok Shop", adminPct: 6, paymentPct: 3, servicePct: 4 },
@@ -29,10 +30,23 @@ function product(patch: Partial<PriceListProduct> = {}): PriceListProduct {
 }
 
 describe("channel discounts and rounding", () => {
-  it("defaults to the discounts in the request", () => {
-    expect(DEFAULT_CHANNEL_DISCOUNTS).toEqual({ marketplace: 0, pos: 5, website: 5, internal: 7, tier1: 10, tier2: 20, distributor: 30 });
-    expect(settings.roundingStep).toBe(100);
-    expect(settings.roundingMode).toBe("nearest");
+  it("defaults to the AJ-32 discounts: Website 5, POS 10, Internal 12, Offline Tier 1 20, Tier 2 25, Distributor 30", () => {
+    expect(DEFAULT_CHANNEL_DISCOUNTS).toEqual({ marketplace: 0, website: 5, pos: 10, internal: 12, tier1: 20, tier2: 25, distributor: 30 });
+    const fresh = defaultPriceListSettings();
+    expect(fresh.roundingStep).toBe(100);
+    expect(fresh.roundingMode).toBe("nearest");
+    // The user's example: SRP 100.000.
+    expect(channelPrice(100_000, "marketplace", fresh)).toBe(100_000);
+    expect(channelPrice(100_000, "website", fresh)).toBe(95_000);
+    expect(channelPrice(100_000, "pos", fresh)).toBe(90_000);
+    expect(channelPrice(100_000, "internal", fresh)).toBe(88_000);
+    expect(channelPrice(100_000, "tier1", fresh)).toBe(80_000);
+    expect(channelPrice(100_000, "tier2", fresh)).toBe(75_000);
+    expect(channelPrice(100_000, "distributor", fresh)).toBe(70_000);
+  });
+
+  it("names the offline channels as in AJ-32 and lists them in the user's order", () => {
+    expect(PRICE_LIST_CHANNELS.map((channel) => channel.label)).toEqual(["Marketplace", "Website", "POS", "Internal", "Offline Tier 1", "Offline Tier 2", "Offline Distributor"]);
   });
 
   it("prices Marketplace as SRP and the others as SRP minus their discount", () => {
@@ -86,11 +100,11 @@ describe("channel discounts and rounding", () => {
     expect(n.discounts.tier1).toBe(0);
     expect(n.discounts.tier2).toBe(100);
     expect(n.discounts.distributor).toBe(30);
-    expect(n.discounts.internal).toBe(7);
+    expect(n.discounts.internal).toBe(12);
     expect(n.roundingStep).toBe(100);
     expect(n.roundingMode).toBe("nearest");
     expect(n.marketplaceFee).toBe("highest");
-    expect(normalizePriceListSettings(null)).toEqual(settings);
+    expect(normalizePriceListSettings(null)).toEqual(defaultPriceListSettings());
     expect(clampDiscount("12.345")).toBe(12.35);
   });
 });

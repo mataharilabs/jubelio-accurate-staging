@@ -8,6 +8,7 @@ import { channelFeesAreZero, normalizeChannelFees, type ChannelFeeRow } from "@/
 import { parseQuantity, percentOverLimitWarnings } from "@/lib/calculator/percent-input";
 import {
   applyHistoryPrefill,
+  CALCULATOR_CHANNELS,
   formatHistoryMonth,
   channelKey,
   defaultCalculatorInput,
@@ -16,18 +17,21 @@ import {
   simulateCalculator,
   type AmountMode,
   type CalculatorHistory,
+  type CalculatorSource,
   type CalculatorInput,
   type ChannelFeeInput,
   type ChannelSimulation,
   type HistoryChannel,
 } from "@/lib/domain/profit-calculator";
+import { applyPriceListPrices, OFFLINE_PRICE_CHANNELS, productChannels, productPrefill, type CalculatorProductData } from "@/lib/calculator/product-prefill";
 import { attachSavedScenario } from "@/lib/calculator/scenario-save";
+import { channelLabel, defaultPriceListSettings, normalizePriceListSettings, type PriceListSettings } from "@/lib/pricelist/pricing";
 import { sellerSimulationLines } from "@/lib/calculator/simulation-lines";
 import { formatDateTime, formatNumber, rp } from "@/lib/format";
 
 type ProductHit = { sku: string; name: string };
 type ScenarioRow = { id: string; name: string; sku: string | null; payload: CalculatorInput; createdBy: string; createdAt: string; updatedAt: string; canDelete?: boolean };
-type ChannelForm = { channel: string; admin: string; payment: string; service: string; fixed: string };
+type ChannelForm = { channel: string; admin: string; payment: string; service: string; fixed: string; price: string };
 type FormState = {
   hpp: string;
   price: string;
@@ -47,7 +51,17 @@ type FormState = {
   target: string;
   ignoreVoucher: boolean;
   excludePpn: boolean;
+  source: CalculatorSource;
   channels: ChannelForm[];
+};
+
+/** Only these channels are platform fees; Internal and Offline rows stay in the simulation only. */
+const STANDARD_KEYS = new Set<string>(CALCULATOR_CHANNELS.map((channel) => channelKey(channel)));
+
+const SOURCE_LABEL: Record<CalculatorSource, string> = {
+  product: "Data produk",
+  history: "Histori 3 bulan",
+  manual: "Isi manual",
 };
 
 const REVENUE_HINT = "Revenue = nilai penjualan / jumlah unit. Nilai penjualan = (harga jual − diskon jual) × unit − diskon voucher, dan voucher hanya mengurangi bila berlaku.";
@@ -89,7 +103,25 @@ function toChannelForm(row: ChannelFeeInput): ChannelForm {
     payment: text(row.paymentPct),
     service: text(row.servicePct),
     fixed: text(row.fixedPerOrder),
+    price: row.sellingPrice != null && row.sellingPrice > 0 ? text(row.sellingPrice) : "",
   };
+}
+
+/** Replace only the fee numbers, by channel. Channel prices and extra rows (Internal, Offline) stay. */
+function withFees(rows: ChannelForm[], fees: ChannelFeeRow[]): ChannelForm[] {
+  const byKey = new Map(fees.map((fee) => [channelKey(fee.channel), fee]));
+  const seen = new Set<string>();
+  const out = rows.map((row) => {
+    const key = channelKey(row.channel);
+    const fee = byKey.get(key);
+    if (!fee) return row;
+    seen.add(key);
+    return { ...row, admin: text(fee.adminPct), payment: text(fee.paymentPct), service: text(fee.servicePct), fixed: text(fee.fixedPerOrder) };
+  });
+  for (const fee of fees) {
+    if (!seen.has(channelKey(fee.channel))) out.push(toChannelForm(fee));
+  }
+  return out;
 }
 
 function feeRowsFromForm(rows: ChannelForm[]): ChannelFeeRow[] {
@@ -123,6 +155,7 @@ function blankForm(): FormState {
     target: "10",
     ignoreVoucher: false,
     excludePpn: false,
+    source: "manual",
     channels: channelForms(base.channels),
   };
 }
@@ -147,6 +180,7 @@ function formFromInput(value: CalculatorInput): FormState {
     target: text(value.targetMarginPct),
     ignoreVoucher: value.ignoreVoucher === true,
     excludePpn: value.excludePpn === true,
+    source: value.source ?? "manual",
     channels: channelForms(value.channels),
   };
 }
@@ -166,17 +200,22 @@ function toInput(form: FormState): CalculatorInput {
     },
     affiliatePct: parseNum(form.affiliate),
     packingPerOrder: parseNum(form.packing),
-    channels: form.channels.map((row) => ({
-      channel: row.channel,
-      adminPct: parseNum(row.admin),
-      paymentPct: parseNum(row.payment),
-      servicePct: parseNum(row.service),
-      fixedPerOrder: parseNum(row.fixed),
-    })),
+    channels: form.channels.map((row) => {
+      const price = parseNum(row.price);
+      return {
+        channel: row.channel,
+        adminPct: parseNum(row.admin),
+        paymentPct: parseNum(row.payment),
+        servicePct: parseNum(row.service),
+        fixedPerOrder: parseNum(row.fixed),
+        ...(price > 0 ? { sellingPrice: price } : {}),
+      };
+    }),
     quantity: parseQuantity(form.qty),
     targetMarginPct: form.target.trim() ? parseNum(form.target) : 10,
     ...(form.ignoreVoucher ? { ignoreVoucher: true } : {}),
     ...(form.excludePpn ? { excludePpn: true } : {}),
+    source: form.source,
   };
 }
 
@@ -227,12 +266,15 @@ export function CalculatorView() {
   const [sharedMissing, setSharedMissing] = useState(false);
   const [sharedFeeError, setSharedFeeError] = useState("");
   const [sharedFeeAttempt, setSharedFeeAttempt] = useState(0);
+  const [productData, setProductData] = useState<CalculatorProductData | null>(null);
+  const [productNotes, setProductNotes] = useState<string[]>([]);
+  const [listSettings, setListSettings] = useState<PriceListSettings>(defaultPriceListSettings);
   const historyToken = useRef(0);
   const scenarioToken = useRef(0);
 
   const model = useMemo(() => toInput(form), [form]);
   const results = useMemo(() => simulateCalculator(model), [model]);
-  const paged = useClientPage(results, "calculator-results", 10);
+  const paged = useClientPage(results, "calculator-results", 25);
   const pickedCount = Object.keys(picked).length;
   const shownScenarios = useMemo(() => {
     const term = scenarioQueryDebounced.toLowerCase();
@@ -305,12 +347,20 @@ export function CalculatorView() {
     return () => { cancel = true; };
   }, [sharedFeeAttempt]);
 
+  useEffect(() => {
+    let cancel = false;
+    api<{ settings: PriceListSettings }>("/api/price-list/settings")
+      .then((result) => { if (!cancel) setListSettings(normalizePriceListSettings(result.settings)); })
+      .catch(() => undefined);
+    return () => { cancel = true; };
+  }, []);
+
   async function saveSharedFees() {
     try {
-      const saved = await api<{ fees: ChannelFeeRow[] }>("/api/channel-fees", { method: "PUT", body: JSON.stringify({ fees: feeRowsFromForm(form.channels) }) });
+      const saved = await api<{ fees: ChannelFeeRow[] }>("/api/channel-fees", { method: "PUT", body: JSON.stringify({ fees: feeRowsFromForm(form.channels).filter((row) => STANDARD_KEYS.has(channelKey(row.channel))) }) });
       setSharedFees(normalizeChannelFees(saved.fees));
       setSharedMissing(false);
-      reportedOk("Biaya platform disimpan sebagai biaya bersama. Kategori memakai angka yang sama.");
+      reportedOk("Biaya platform disimpan sebagai biaya default. Kategori tanpa biaya khusus memakai angka ini.");
     } catch (error) {
       reported(error, "Gagal menyimpan biaya platform.");
     }
@@ -371,7 +421,12 @@ export function CalculatorView() {
     try {
       const history = await api<CalculatorHistory>("/api/calculator/history?sku=" + encodeURIComponent(targetSku));
       if (token !== historyToken.current) return;
-      setForm((current) => formFromInput(applyHistoryPrefill(toInput(current), history, scope)));
+      setForm((current) => {
+        const next = formFromInput(applyHistoryPrefill(toInput(current), history, scope));
+        // Histori memakai satu harga jual untuk semua channel.
+        return scope === "all" ? { ...next, source: "history", channels: next.channels.map((row) => ({ ...row, price: "" })) } : next;
+      });
+      if (scope === "all") setProductNotes([]);
       setProductName(history.name || nameFallback);
       setHistoryNote(describeHistory(history));
       setHistoryWarnings(history.warnings ?? []);
@@ -384,13 +439,81 @@ export function CalculatorView() {
     }
   }
 
-  function chooseProduct(hit: ProductHit) {
+  async function readProductData(targetSku: string): Promise<CalculatorProductData | null> {
+    try {
+      const data = await api<CalculatorProductData>("/api/calculator/product-data?sku=" + encodeURIComponent(targetSku));
+      setProductData(data);
+      setListSettings(normalizePriceListSettings(data.settings));
+      return data;
+    } catch (error) {
+      reported(error, "Gagal membaca data produk.");
+      setProductData(null);
+      return null;
+    }
+  }
+
+  /** Data produk: HPP master, price list, and the category's fees. A missing SRP falls back to the history price. */
+  async function applyProduct(targetSku: string, known?: CalculatorProductData | null) {
+    const token = historyToken.current + 1;
+    historyToken.current = token;
+    setHistoryBusy(true);
+    try {
+      const data = known ?? await readProductData(targetSku);
+      if (!data || token !== historyToken.current) return;
+      let historyPrice: number | null = null;
+      if (!(data.srp != null && data.srp > 0)) {
+        const history = await api<CalculatorHistory>("/api/calculator/history?sku=" + encodeURIComponent(targetSku)).catch(() => null);
+        historyPrice = history?.avgSellingPrice ?? null;
+      }
+      if (token !== historyToken.current) return;
+      setForm((current) => formFromInput(productPrefill(toInput(current), data, historyPrice).input));
+      const filled = productPrefill(toInput(form), data, historyPrice);
+      setProductName(data.name);
+      setProductNotes(filled.notes);
+      setHistoryNote("Data produk" + (data.categoryName ? ": kategori " + data.categoryName : "") + (filled.basis === "srp" ? ", SRP " + rp(data.srp) : "") + (data.hpp != null ? ", HPP inkl. PPN " + rp(data.hpp) : "") + ". Biaya platform: " + (data.feeSource === "category" ? "biaya kategori" : "biaya default") + ".");
+      setHistoryWarnings([]);
+      setFeeSources([]);
+      reportedOk("Input diisi dari data produk.");
+    } finally {
+      if (token === historyToken.current) setHistoryBusy(false);
+    }
+  }
+
+  async function chooseProduct(hit: ProductHit) {
     setSku(hit.sku);
     setProductName(hit.name);
     setQuery("");
     setOpenHits(false);
     setHits([]);
-    void applyHistory("all", hit.sku, hit.name);
+    setProductNotes([]);
+    const data = await readProductData(hit.sku);
+    if (data?.categoryId) await applyProduct(hit.sku, data);
+    else await applyHistory("all", hit.sku, hit.name);
+  }
+
+  function chooseSource(next: CalculatorSource) {
+    if (next === "product" && sku) void applyProduct(sku);
+    else if (next === "history" && sku) void applyHistory("all", sku);
+    else {
+      setForm((current) => ({ ...current, source: next }));
+      if (next === "manual") setProductNotes(["Isi manual: semua angka diketik sendiri. Tombol di tabel biaya tetap bisa dipakai untuk mengisi biaya atau harga channel."]);
+    }
+  }
+
+  function priceListChannels() {
+    const input = toInput(form);
+    const main = input.sellingPrice;
+    if (!(main > 0)) {
+      reported(new Error("Isi perkiraan harga jual (SRP) dulu."));
+      return;
+    }
+    const have = new Set(input.channels.map((row) => channelKey(row.channel)));
+    const extra = productChannels([]).filter((row) => !have.has(channelKey(row.channel)));
+    setForm({ ...form, channels: channelForms(applyPriceListPrices([...input.channels, ...extra], main, listSettings)) });
+  }
+
+  function clearChannelPrices() {
+    setForm((current) => ({ ...current, channels: current.channels.map((row) => ({ ...row, price: "" })) }));
   }
 
   function patchChannel(index: number, patch: Partial<ChannelForm>) {
@@ -561,10 +684,10 @@ export function CalculatorView() {
                       />
                     </td>
                     <td data-label="Nama">{row.name}</td>
-                    <td data-label="SKU">{row.sku || "Produk baru"}</td>
+                    <td data-label="SKU">{row.sku || "Produk baru"}<div className="small mut">{SOURCE_LABEL[row.payload.source ?? "manual"]}</div></td>
                     <td data-label="Diperbarui">{formatDateTime(row.updatedAt)}</td>
                     <td data-label="">
-                      <button type="button" className="btn sm" onClick={() => { editorGeneration.current += 1; setForm(formFromInput(row.payload)); setSku(row.sku ?? ""); setProductName(""); setHistoryNote(row.sku ? "" : "Simulasi produk baru."); setHistoryWarnings([]); setFeeSources([]); setScenarioName(row.name); setLoadedScenarioId(row.id); }}>Muat</button>
+                      <button type="button" className="btn sm" onClick={() => { editorGeneration.current += 1; setForm(formFromInput(row.payload)); setSku(row.sku ?? ""); setProductName(""); setProductData(null); setProductNotes([]); setHistoryNote((row.sku ? "" : "Simulasi produk baru. ") + "Sumber data saat disimpan: " + SOURCE_LABEL[row.payload.source ?? "manual"] + ". Angka dimuat apa adanya; pilih sumber data lagi untuk mengambil data terbaru."); setHistoryWarnings([]); setFeeSources([]); setScenarioName(row.name); setLoadedScenarioId(row.id); }}>Muat</button>
                       {row.canDelete === false ? null : <button type="button" className="btn sm danger" onClick={() => void removeScenario(row.id).catch((error) => reported(error))}>Hapus</button>}
                     </td>
                   </tr>
@@ -601,7 +724,7 @@ export function CalculatorView() {
                     className="btn"
                     style={{ display: "flex", width: "100%", marginBottom: 4, textAlign: "left" }}
                     onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => chooseProduct(hit)}
+                    onClick={() => void chooseProduct(hit)}
                   >
                     <b>{hit.sku}</b> <span className="mut">{hit.name || "—"}</span>
                   </button>
@@ -610,8 +733,30 @@ export function CalculatorView() {
             ) : null}
           </div>
           {sku ? <div className="f"><label>Terpilih</label><div><b>{sku}</b> <span className="mut">{productName}</span></div></div> : null}
-          {sku ? <button type="button" className="btn" onClick={() => { setSku(""); setProductName(""); setHistoryNote(""); setHistoryWarnings([]); setFeeSources([]); }}>Lepas produk</button> : null}
+          {sku ? <button type="button" className="btn" onClick={() => { setSku(""); setProductName(""); setHistoryNote(""); setHistoryWarnings([]); setFeeSources([]); setProductData(null); setProductNotes([]); setForm((current) => ({ ...current, source: "manual" })); }}>Lepas produk</button> : null}
         </div>
+        <div className="filters mt">
+          <div className="f">
+            <label>Sumber data</label>
+            <div className="seg">
+              {(["product", "history", "manual"] as CalculatorSource[]).map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  className={form.source === option ? "on" : ""}
+                  disabled={historyBusy || (option !== "manual" && !sku)}
+                  title={option === "product" ? "HPP master, SRP dan harga per channel dari Price List, biaya platform dari kategori produk" : option === "history" ? "Harga, diskon, marketing, dan biaya dari penjualan 3 bulan kalender penuh terakhir" : "Ketik semua angka sendiri, misalnya untuk produk baru"}
+                  onClick={() => chooseSource(option)}
+                >
+                  {SOURCE_LABEL[option]}
+                </button>
+              ))}
+            </div>
+          </div>
+          {productData ? <div className="f"><label>Kategori</label><div>{productData.categoryName || <span className="mut">Belum ada kategori</span>}</div></div> : null}
+        </div>
+        <p className="small mut mt">Data produk dipakai bila produk sudah punya kategori: HPP dari master, SRP dan harga Website, POS, Internal, Offline dari Price List, biaya platform dari kategori. Tanpa kategori, Calculator memakai Histori 3 bulan. Isi manual untuk produk baru.</p>
+        {productNotes.map((note) => <div key={note} className="warnbox mt">{note}</div>)}
         {historyNote ? <div className="small mut mt">{historyNote}</div> : null}
         {historyWarnings.map((warning) => <div key={warning} className="badbox mt">{warning}</div>)}
         {feeSources.length ? <div className="small mut mt">{feeSources.map((row) => `${row.channel}: ${formatHistoryMonth(row.month || "")}, cakupan ${row.coverage == null ? "—" : `${Math.round(row.coverage * 1000) / 10}%`}`).join(" · ")}</div> : null}
@@ -621,7 +766,7 @@ export function CalculatorView() {
         <h3>Asumsi per unit</h3>
         <div className="filters">
           <div className="f"><label htmlFor="calc-hpp">Perkiraan HPP inkl. PPN</label><input id="calc-hpp" type="number" min="0" step="1" value={form.hpp} onChange={(event) => setForm({ ...form, hpp: event.target.value })} /></div>
-          <div className="f"><label htmlFor="calc-price">Perkiraan harga jual</label><input id="calc-price" type="number" min="0" step="1" value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })} /></div>
+          <div className="f"><label htmlFor="calc-price">Perkiraan harga jual (SRP)</label><input id="calc-price" type="number" min="0" step="1" value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })} /></div>
           <div className="f">
             <label htmlFor="calc-mkt">{form.marketingMode === "percent" ? "Marketing (% dari nilai penjualan)" : "Marketing (Rp per unit)"}</label>
             <div className="seg">
@@ -650,19 +795,23 @@ export function CalculatorView() {
         <div className="th3">
           <b>Biaya platform per channel</b>
           <span className="sp" style={{ flex: 1 }} />
-          <button type="button" className="btn" disabled={!sharedFees} title="Ganti tabel dengan biaya bersama yang dipakai juga di Kategori" onClick={() => sharedFees && setForm((current) => ({ ...current, channels: channelForms(sharedFees) }))}>Pakai biaya bersama</button>
-          {canEditFees ? <ActionButton className="btn" title="Simpan tabel ini sebagai biaya bersama untuk Calculator dan Kategori" onClick={saveSharedFees}>Simpan sebagai biaya bersama</ActionButton> : null}
+          {productData?.categoryId ? <button type="button" className="btn" title={"Isi biaya dari kategori " + (productData.categoryName ?? "")} onClick={() => setForm((current) => ({ ...current, channels: withFees(current.channels, productData.fees) }))}>Pakai biaya kategori</button> : null}
+          <button type="button" className="btn" disabled={!sharedFees} title="Isi biaya dari biaya default (dipakai kategori yang belum punya biaya khusus)" onClick={() => sharedFees && setForm((current) => ({ ...current, channels: withFees(current.channels, sharedFees) }))}>Pakai biaya default</button>
+          {canEditFees ? <ActionButton className="btn" title="Simpan tabel ini sebagai biaya default. Biaya khusus kategori diatur di menu Kategori." onClick={saveSharedFees}>Simpan sebagai biaya default</ActionButton> : null}
+          <button type="button" className="btn" title="Harga Website, POS, Internal, dan Offline = perkiraan harga jual (SRP) dikurangi diskon channel di Price List. Marketplace = SRP." onClick={priceListChannels}>Harga channel dari price list</button>
+          <button type="button" className="btn" title="Semua channel memakai perkiraan harga jual" onClick={clearChannelPrices}>Satu harga untuk semua</button>
           <ActionButton className="btn" disabled={!sku || historyBusy} title={sku ? "Timpa tabel dari settlement 3 bulan terakhir" : "Pilih produk dulu"} onClick={() => applyHistory("fees", sku)}>Isi dari data histori</ActionButton>
         </div>
         {sharedMissing ? <div className="warnbox mt">Tabel biaya bersama belum dibuat di database (supabase/migrations/0034_aj30_channel_fees_category_margin.sql). Biaya awal semua channel 0 dan tombol simpan bersama belum bisa dipakai.</div> : null}
         {sharedFeeError ? <div className="badbox mt" role="alert">{sharedFeeError} <button type="button" className="btn sm" onClick={() => setSharedFeeAttempt((attempt) => attempt + 1)}>Coba lagi</button></div> : null}
-        <p className="small mut">POS dan Website dipakai untuk penjualan di luar marketplace; isi potongan biaya pembayarannya di kolom Pembayaran. Biaya bersama yang disimpan di sini dipakai juga di menu Kategori. Persen biaya dihitung dari nilai penjualan. Tetap adalah rupiah sekali per pesanan, termasuk ongkir yang ditanggung penjual. Histori mengisi harga jual, diskon, dan marketing masing-masing dari bulan dengan nilai tertinggi dalam 3 bulan kalender penuh sebelum bulan berjalan. Catatan di atas menyebut bulan tiap isian, misalnya Harga: Okt, Diskon: Nov, Marketing: Sep. Biaya platform memakai bulan settlement terbaru dalam jendela itu yang menutupi minimal setengah pesanan, bukan bulan dengan fee tertinggi. Bulan tanpa settlement tidak menimpa angka yang sudah ada. Pajak dan iklan GMV Max tidak masuk.</p>
+        <p className="small mut">Harga jual per channel: kosong berarti memakai perkiraan harga jual (SRP). Tombol Harga channel dari price list mengisi Website, POS, Internal, Offline Tier 1, Offline Tier 2, dan Offline Distributor dari diskon di Price List (Website {formatNumber(listSettings.discounts.website, 2)}%, POS {formatNumber(listSettings.discounts.pos, 2)}%, {OFFLINE_PRICE_CHANNELS.map((id) => channelLabel(id) + " " + formatNumber(listSettings.discounts[id], 2) + "%").join(", ")}). Internal dan Offline tanpa biaya platform kecuali Anda mengisinya. POS dan Website dipakai untuk penjualan di luar marketplace; isi potongan biaya pembayarannya di kolom Pembayaran. Biaya default yang disimpan di sini dipakai kategori yang belum punya biaya khusus (menu Kategori). Persen biaya dihitung dari nilai penjualan. Tetap adalah rupiah sekali per pesanan, termasuk ongkir yang ditanggung penjual. Histori mengisi harga jual, diskon, dan marketing masing-masing dari bulan dengan nilai tertinggi dalam 3 bulan kalender penuh sebelum bulan berjalan. Catatan di atas menyebut bulan tiap isian, misalnya Harga: Okt, Diskon: Nov, Marketing: Sep. Biaya platform memakai bulan settlement terbaru dalam jendela itu yang menutupi minimal setengah pesanan, bukan bulan dengan fee tertinggi. Bulan tanpa settlement tidak menimpa angka yang sudah ada. Pajak dan iklan GMV Max tidak masuk.</p>
         <TableShell loading={historyBusy}>
           <div className="tscroll">
             <table className="cards">
               <thead>
                 <tr>
                   <th>Channel</th>
+                  <th className="n">Harga jual (Rp)</th>
                   <th className="n">Admin %</th>
                   <th className="n">Pembayaran %</th>
                   <th className="n">Layanan/program %</th>
@@ -673,6 +822,7 @@ export function CalculatorView() {
                 {form.channels.map((row, index) => (
                   <tr key={row.channel}>
                     <td data-label="Channel">{row.channel}</td>
+                    <td className="n" data-label="Harga jual"><input aria-label={"Harga jual " + row.channel} type="number" min="0" step="1" placeholder={form.price || "SRP"} value={row.price} onChange={(event) => patchChannel(index, { price: event.target.value })} style={{ width: 120 }} /></td>
                     <td className="n" data-label="Admin %"><input aria-label={`Admin ${row.channel}`} type="number" min="0" step="0.01" value={row.admin} onChange={(event) => patchChannel(index, { admin: event.target.value })} style={{ width: 110 }} /></td>
                     <td className="n" data-label="Pembayaran %"><input aria-label={`Pembayaran ${row.channel}`} type="number" min="0" step="0.01" value={row.payment} onChange={(event) => patchChannel(index, { payment: event.target.value })} style={{ width: 110 }} /></td>
                     <td className="n" data-label="Layanan %"><input aria-label={`Layanan ${row.channel}`} type="number" min="0" step="0.01" value={row.service} onChange={(event) => patchChannel(index, { service: event.target.value })} style={{ width: 110 }} /></td>
@@ -707,6 +857,7 @@ export function CalculatorView() {
                   <th>Channel</th>
                   <th>Status</th>
                   <th>Voucher</th>
+                  <th className="n">Harga jual</th>
                   <th className="n">{form.excludePpn ? "Nilai penjualan (tanpa PPN)" : "Nilai penjualan"}</th>
                   <th className="n">Laba / unit</th>
                   <th className="n" title={REVENUE_HINT}>% dari revenue</th>
@@ -720,6 +871,7 @@ export function CalculatorView() {
                     <td data-label="Channel">{row.channel}</td>
                     <td data-label="Status"><span className="pill" style={{ background: row.feasible ? "var(--okb)" : "var(--badb)", color: row.feasible ? "var(--ok)" : "var(--bad)" }}>{row.verdict}</span></td>
                     <td data-label="Voucher"><VoucherPill applies={row.voucherApplies} ignored={row.voucherIgnored} /></td>
+                    <td className="n" data-label="Harga jual">{rp(row.sellingPrice)}</td>
                     <td className="n" data-label="Nilai penjualan">{rp(row.excludePpn ? row.revenueBasis : row.nilaiPenjualan)}</td>
                     <td className={`n ${moneyClass(row.profitPerUnit)}`} data-label="Laba / unit">{rp(row.profitPerUnit)}</td>
                     <td className={`n ${row.marginPct == null ? "" : moneyClass(row.marginPct)}`} data-label="% dari revenue" title={REVENUE_HINT}>{row.marginPct == null ? "—" : `${formatNumber(row.marginPct, 2)}%`}</td>

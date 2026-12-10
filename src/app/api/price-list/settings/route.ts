@@ -1,7 +1,23 @@
 import { NextResponse } from "next/server";
-import { recordAudit } from "@/lib/access/store";
-import { fail, requireMaster } from "@/lib/http";
-import { savePriceListSettings } from "@/lib/pricelist/service";
+import { permissionsFor, recordAudit } from "@/lib/access/store";
+import { hasPermission } from "@/lib/auth/permissions";
+import { AppError } from "@/lib/errors";
+import { fail, requireMaster, requireSession } from "@/lib/http";
+import { loadPriceListSettings, savePriceListSettings } from "@/lib/pricelist/service";
+
+/** Discounts and rounding, read by Calculator for "Harga channel dari price list". */
+export async function GET() {
+  try {
+    const session = await requireSession();
+    const granted = await permissionsFor(session);
+    if (!hasPermission(granted, "products.view") && !hasPermission(granted, "dashboard.view")) {
+      throw new AppError("Tidak punya izin untuk tindakan ini.", 403);
+    }
+    return NextResponse.json(await loadPriceListSettings());
+  } catch (error) {
+    return fail(error);
+  }
+}
 
 export async function PUT(request: Request) {
   try {

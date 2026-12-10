@@ -10,19 +10,20 @@ import {
  * Marketplace price = SRP (no discount, no rounding). Every other channel price is
  * SRP × (1 − discount%), rounded with a visible setting (step and direction).
  * Margin uses the Calculator formula (simulateChannel) with the channel price, the HPP inkl. PPN
- * of the product master, the shared platform fee of that channel (channel_fee_defaults, AJ-30),
+ * of the product master, the platform fee of that channel for the product's category
+ * (category_channel_fees on top of channel_fee_defaults, AJ-32),
  * one unit per order, and no marketing, voucher, affiliate, or packing. Exclude PPN is the same
  * rule as Dashboard and Kategori: price and HPP ÷ 1,11, fees untouched.
  */
 
 export const PRICE_LIST_CHANNELS = [
   { id: "marketplace", label: "Marketplace", short: "Marketplace" },
-  { id: "pos", label: "POS", short: "POS" },
   { id: "website", label: "Website", short: "Website" },
+  { id: "pos", label: "POS", short: "POS" },
   { id: "internal", label: "Internal", short: "Internal" },
-  { id: "tier1", label: "Reseller Tier 1", short: "Tier 1" },
-  { id: "tier2", label: "Reseller Tier 2", short: "Tier 2" },
-  { id: "distributor", label: "Distributor", short: "Distributor" },
+  { id: "tier1", label: "Offline Tier 1", short: "Tier 1" },
+  { id: "tier2", label: "Offline Tier 2", short: "Tier 2" },
+  { id: "distributor", label: "Offline Distributor", short: "Distributor" },
 ] as const;
 
 export type PriceListChannelId = (typeof PRICE_LIST_CHANNELS)[number]["id"];
@@ -37,16 +38,29 @@ export function channelLabel(id: PriceListChannelId): string {
   return PRICE_LIST_CHANNELS.find((channel) => channel.id === id)?.label ?? id;
 }
 
-/** Discount off SRP per channel. Marketplace is SRP itself, so it is always 0. */
+/**
+ * Discount off SRP per channel (AJ-32 defaults). Marketplace is SRP itself, so it is always 0.
+ * A saved row in price_list_settings always wins over these.
+ */
 export const DEFAULT_CHANNEL_DISCOUNTS: Record<PriceListChannelId, number> = {
   marketplace: 0,
-  pos: 5,
   website: 5,
-  internal: 7,
-  tier1: 10,
-  tier2: 20,
+  pos: 10,
+  internal: 12,
+  tier1: 20,
+  tier2: 25,
   distributor: 30,
 };
+
+/** Price list channel whose price a fee channel sells at: marketplaces at SRP, POS and Website at their own price. */
+export function priceChannelForFee(channel: string): PriceListChannelId | null {
+  const text = channel.trim().toLowerCase();
+  if (!text) return null;
+  if (/\bpos\b/.test(text)) return "pos";
+  if (text.includes("website") || text.includes("webstore")) return "website";
+  if (/shopee|tiktok|tokopedia|lazada|blibli|bli bli/.test(text)) return "marketplace";
+  return null;
+}
 
 export type RoundingMode = "nearest" | "up" | "down";
 export const ROUNDING_MODES: { id: RoundingMode; label: string }[] = [
@@ -151,7 +165,7 @@ function sharedFee(fees: PriceListFees, name: string): ChannelFeeInput {
  * Fee rows to try for a channel. The margin is the lowest one, so "highest" is the most careful.
  *   Marketplace: the chosen marketplace, the average of the configured ones, or all configured ones.
  *   POS, Website: the shared fee of that channel.
- *   Internal, Reseller, Distributor: no fee (there is no fee config for them).
+ *   Internal, Offline Tier 1/2, Offline Distributor: no fee (there is no platform for them).
  */
 export function channelFeeCandidates(channel: PriceListChannelId, settings: PriceListSettings, fees: PriceListFees): ChannelFeeInput[] {
   const label = channelLabel(channel);
@@ -187,6 +201,10 @@ export type PriceListProduct = {
   hpp: number | null;
   /** Saved SRP. Null when none. */
   srp: number | null;
+  /** Platform fees for this product: its category's fees, or the defaults. Missing means the list-wide fees. */
+  fees?: ChannelFeeInput[];
+  /** Where fees come from. "default" for a product without a category or a category without overrides. */
+  feeSource?: "category" | "default";
 };
 
 export type PriceListCell = {
@@ -212,7 +230,7 @@ function cellFor(product: PriceListProduct, srp: number, channel: PriceListChann
   const hasHpp = product.hpp != null && product.hpp > 0;
   if (!hasHpp) return { channel, price, discountPct, profit: null, marginPct: null, feasible: null };
   let worst: { profit: number; marginPct: number | null; feasible: boolean } | null = null;
-  for (const fee of channelFeeCandidates(channel, settings, fees)) {
+  for (const fee of channelFeeCandidates(channel, settings, product.fees ?? fees)) {
     const row = simulateChannel({
       ...defaultCalculatorInput(),
       hpp: product.hpp ?? 0,

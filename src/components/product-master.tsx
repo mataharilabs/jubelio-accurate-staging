@@ -37,6 +37,14 @@ import type { CatalogItem, HppRun } from "@/lib/products/service";
 type Draft = Partial<ProductListRow> & { unitCost?: string; creating?: boolean };
 type Period = { preset: ProductPeriodPreset; from: string; to: string };
 
+/** Toast after an Excel import: counts, plus category and brand names that are not in the master. */
+function importSummary(body: { count?: number; skipped?: number; unknownCategories?: string[]; unknownBrands?: string[] }): string {
+  const parts = ["Impor produk selesai: " + (body.count ?? 0) + " SKU" + (body.skipped ? ", " + body.skipped + " dilewati" : "") + "."];
+  if (body.unknownCategories?.length) parts.push("Kategori tidak dikenal (kategori produk tidak diubah): " + body.unknownCategories.slice(0, 8).join(", ") + (body.unknownCategories.length > 8 ? ", …" : "") + ". Tambahkan dulu di menu Kategori.");
+  if (body.unknownBrands?.length) parts.push("Merek tidak dikenal (tidak diubah): " + body.unknownBrands.slice(0, 8).join(", ") + (body.unknownBrands.length > 8 ? ", …" : "") + ".");
+  return parts.join(" ");
+}
+
 function periodFor(preset: ProductPeriodPreset, from = "", to = ""): Period {
   if (preset === "month") {
     const range = currentMonthRange();
@@ -355,7 +363,7 @@ export function ProductList() {
           {canAdd ? <button className="btn pri" onClick={() => setEdit({ sku: "", name: "", unitCost: "", creating: true })}>Tambah</button> : null}
           <ActionButton className="btn" onClick={() => api<{ run?: HppRun }>("/api/products/sync", { method: "POST", body: JSON.stringify({ refreshAll }) }).then((result) => { setRun(result.run ?? null); if (result.run?.error && result.run.error !== "Snapshot bulan ini sudah lengkap.") setError(reported(new Error(result.run.error))); else setMessage(reportedOk("Sync HPP selesai.")); return Promise.all([load(filtersRef.current), loadMeta()]); }).catch((err: Error) => setError(reported(err, "Sync HPP gagal.")))}>Sync HPP Accurate</ActionButton>
           <ActionButton className="btn" onClick={() => api<{ changed?: number; fallback?: number; pending?: number; error?: string | null }>("/api/products/names", { method: "POST" }).then((result) => { const text = result.error && result.error !== "Tidak ada nama yang perlu diperbarui." ? result.error : `Nama Jubelio: ${result.changed ?? 0} berubah, ${result.fallback ?? 0} tetap, ${result.pending ?? 0} antre.`; if (result.error && result.error !== "Tidak ada nama yang perlu diperbarui.") setError(reported(new Error(text))); else setMessage(reportedOk(text)); return load(filtersRef.current); }).catch((err: Error) => setError(reported(err, "Gagal memperbarui nama.")))}>Perbarui nama Jubelio</ActionButton>
-          <label className="btn">Impor Excel<input hidden type="file" accept=".xlsx" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (!file) return; const form = new FormData(); form.set("file", file); track(fetch("/api/products/import", { method: "POST", body: form })).then(async (response) => { if (!response.ok) { const body = await response.json().catch(() => ({})) as { error?: string }; throw new Error(body.error || "Impor gagal."); } setMessage(reportedOk("Impor produk selesai.")); return load(filtersRef.current); }).catch((err: Error) => setError(reported(err, "Impor gagal."))); }} /></label>
+          <label className="btn">Impor Excel<input hidden type="file" accept=".xlsx" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (!file) return; const form = new FormData(); form.set("file", file); track(fetch("/api/products/import", { method: "POST", body: form })).then(async (response) => { if (!response.ok) { const body = await response.json().catch(() => ({})) as { error?: string }; throw new Error(body.error || "Impor gagal."); } const body = await response.json().catch(() => ({})) as { count?: number; skipped?: number; unknownCategories?: string[]; unknownBrands?: string[] }; setMessage(reportedOk(importSummary(body))); return load(filtersRef.current); }).catch((err: Error) => setError(reported(err, "Impor gagal."))); }} /></label>
           <button className="btn" onClick={() => { const params = productExportParams(filtersRef.current, picked); window.location.href = `/api/products/template?${params.toString()}`; }}>Ekspor {picked.length ? `(${picked.length})` : ""}</button>
           <label className="btn"><input type="checkbox" checked={refreshAll} onChange={(event) => setRefreshAll(event.target.checked)} /> Perbarui semua SKU bulan ini</label>
         </div>
@@ -416,6 +424,7 @@ export function ProductList() {
       </div>
       {data && !filters.gap && data.missingAccurate > 0 ? <div className="note" style={{ marginBottom: 12 }}>Tidak ada di Accurate: {data.missingAccurate} SKU pada saringan ini.</div> : null}
       {runs.length ? <div className="note" style={{ marginBottom: 12 }}>{runs.slice(0, 6).map((item) => <div key={item.id ?? item.startedAt}>{item.startedAt ? new Date(item.startedAt).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) : "—"} · {item.status === "done" ? "selesai" : item.status === "failed" ? "gagal" : "berjalan"} · {item.okCount ?? 0} HPP, {item.notFoundCount ?? 0} tidak ada, {item.errorCount ?? 0} gagal{item.months?.length ? ` · ${item.months.join(", ")}` : ""}</div>)}</div> : null}
+      <div className="note" style={{ marginBottom: 12 }}>Kategori menentukan biaya platform dan perkiraan margin di Kategori, Price List, dan Calculator. Atur kategori lewat Ubah per produk, centang beberapa produk (atau centang header untuk satu halaman) lalu Terapkan, atau Impor Excel dengan kolom SKU dan Kategori: nama kategori harus sama dengan menu Kategori, sel kosong tidak mengubah, dan &quot;-&quot; mengosongkan. Unduh Ekspor dengan filter Kategori: Belum ada kategori sebagai template.</div>
       <div className="note" style={{ marginBottom: 12 }}>HPP di tabel adalah DPP efektif pada bulan yang dipilih. Manual mengalahkan Accurate pada bulan yang sama. Jika bulan itu kosong, nilai bulan sebelumnya ditandai.</div>
       {picked.length && canAdd ? (
         <div className="card mt filters">
@@ -429,7 +438,7 @@ export function ProductList() {
           <table className="cards small">
             <thead>
               <tr>
-                <th></th>
+                <th><input type="checkbox" aria-label="Pilih semua di halaman ini" checked={pageRows.length > 0 && pageRows.every((row) => picked.includes(row.sku))} onChange={(event) => { const skus = pageRows.map((row) => row.sku); setPicked((current) => event.target.checked ? [...new Set([...current, ...skus])] : current.filter((sku) => !skus.includes(sku))); }} /></th>
                 {shown.map((column) => {
                   const active = parsedSort.field === column.id;
                   return (

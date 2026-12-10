@@ -3,10 +3,10 @@ import * as XLSX from "xlsx";
 import { describe, expect, it } from "vitest";
 import { buildPriceListPdf, fitText, pdfRupiah, pdfSafe, wrapText } from "@/lib/pricelist/pdf";
 import { parsePrintRequest, printPdfInput, renderPriceListPdf } from "@/lib/pricelist/print";
-import { defaultPriceListSettings, type PriceListProduct } from "@/lib/pricelist/pricing";
+import { normalizePriceListSettings, type PriceListProduct } from "@/lib/pricelist/pricing";
 import { parseSrpCell, parseSrpSheet, priceListSheetRows, priceListWorkbookBuffer } from "@/lib/pricelist/sheet";
 
-const settings = defaultPriceListSettings();
+const settings = normalizePriceListSettings({ discounts: { pos: 5, website: 5, internal: 7, tier1: 10, tier2: 20, distributor: 30 } }); // AJ-31 discounts, so the arithmetic below stays readable
 const names = { brands: [{ id: "b1", name: "Bee & Flower" }, { id: "b2", name: "Kopi Kita" }], categories: [{ id: "c1", name: "Madu" }] };
 const now = new Date("2026-12-09T09:00:00Z");
 
@@ -130,10 +130,10 @@ describe("Excel import and export", () => {
   it("exports SKU, name, brand, SRP, and channel prices, without HPP or margin", () => {
     const rows = priceListSheetRows(list, settings);
     const a1 = rows.find((row) => row.SKU === "A-1")!;
-    expect(a1["Reseller Tier 1"]).toBe(90_000);
+    expect(a1["Offline Tier 1"]).toBe(90_000);
     expect(a1.SRP).toBe(100_000);
     expect(Object.keys(a1).join(" ")).not.toMatch(/HPP|margin|laba/i);
-    expect(rows.find((row) => row.SKU === "A-3")?.Distributor).toBe("");
+    expect(rows.find((row) => row.SKU === "A-3")?.["Offline Distributor"]).toBe("");
     const book = XLSX.read(priceListWorkbookBuffer(list, settings), { type: "buffer" });
     expect(book.SheetNames).toEqual(["Price List", "Keterangan"]);
     const back = parseSrpSheet(XLSX.utils.sheet_to_json<Record<string, unknown>>(book.Sheets["Price List"], { defval: "" }), new Set(list.map((item) => item.sku)));
