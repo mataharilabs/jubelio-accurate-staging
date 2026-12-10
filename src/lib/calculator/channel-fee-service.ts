@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { channelFeeFromDb, isMissingChannelFeeTable, normalizeChannelFees, type ChannelFeeRow } from "@/lib/calculator/channel-fees";
+import { CALCULATOR_CHANNELS } from "@/lib/domain/profit-calculator";
 import { AppError } from "@/lib/errors";
 import { supabaseConfigured, supabaseServiceKey, supabaseUrl } from "@/lib/env";
 
@@ -26,7 +27,8 @@ export async function readSharedChannelFees(): Promise<SharedChannelFees> {
 }
 
 export async function writeSharedChannelFees(input: unknown, actor: string): Promise<ChannelFeeRow[]> {
-  const fees = normalizeChannelFees(input);
+  // Only the standard channels are platform fees (AJ-32: Internal and Offline rows are Calculator-only).
+  const fees = normalizeChannelFees(input).slice(0, CALCULATOR_CHANNELS.length);
   const stamp = new Date().toISOString();
   const { error } = await client().from("channel_fee_defaults").upsert(
     fees.map((fee) => ({

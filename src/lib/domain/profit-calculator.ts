@@ -59,7 +59,15 @@ export type ChannelFeeInput = {
   paymentPct: number;
   servicePct: number;
   fixedPerOrder: number;
+  /**
+   * Harga jual for this channel only (AJ-32, from the price list: SRP for marketplaces, SRP minus the
+   * channel discount elsewhere). Missing or 0 means the main harga jual of the simulation.
+   */
+  sellingPrice?: number;
 };
+
+/** Where the Calculator took its numbers from. Kept in saved scenarios. */
+export type CalculatorSource = "product" | "history" | "manual";
 
 export type CalculatorInput = {
   hpp: number;
@@ -77,7 +85,16 @@ export type CalculatorInput = {
   ignoreVoucher?: boolean;
   /** Exclude PPN: revenue and HPP ÷ 1,11 as on the Dashboard. Missing on older scenarios, treated as false. */
   excludePpn?: boolean;
+  /** Sumber data (AJ-32). Missing on older scenarios. */
+  source?: CalculatorSource;
 };
+
+/** Harga jual a channel sells at: its own price when set, else the main harga jual. */
+export function channelSellingPrice(input: Pick<CalculatorInput, "sellingPrice">, channel: Pick<ChannelFeeInput, "sellingPrice">): number {
+  const own = channel.sellingPrice;
+  if (own != null && Number.isFinite(own) && own > 0) return own;
+  return nonneg(input.sellingPrice);
+}
 
 export type ChannelSimulation = {
   channel: string;
@@ -542,7 +559,7 @@ export function breakEvenPrice(input: CalculatorInput, channel: ChannelFeeInput)
 }
 
 export function simulateChannel(input: CalculatorInput, channel: ChannelFeeInput): ChannelSimulation {
-  const price = nonneg(input.sellingPrice);
+  const price = channelSellingPrice(input, channel);
   const { e, quote, parts, platformFee, hppTotal, ppnDeduction, totalProfit, profitPerUnit } = simulateAt(input, channel, price);
   const revenueBasis = e.ppnDivisor > 1 ? money(quote.nilaiPenjualan / e.ppnDivisor) : quote.nilaiPenjualan;
   const marginPct = revenueBasis > 0 ? money((totalProfit / revenueBasis) * 100) : null;
@@ -973,12 +990,14 @@ export function calculatorInputFromUnknown(value: unknown): CalculatorInput | nu
     const channel = item as Record<string, unknown>;
     const name = typeof channel.channel === "string" ? channel.channel.trim() : "";
     if (!name) return [];
+    const own = nonneg(finiteOr(channel.sellingPrice, 0));
     return [{
       channel: name,
       adminPct: nonneg(finiteOr(channel.adminPct, 0)),
       paymentPct: nonneg(finiteOr(channel.paymentPct, 0)),
       servicePct: nonneg(finiteOr(channel.servicePct, 0)),
       fixedPerOrder: nonneg(finiteOr(channel.fixedPerOrder, 0)),
+      ...(own > 0 ? { sellingPrice: own } : {}),
     }];
   }) : base.channels;
   return {
@@ -1000,5 +1019,6 @@ export function calculatorInputFromUnknown(value: unknown): CalculatorInput | nu
     targetMarginPct: finiteOr(row.targetMarginPct, DEFAULT_TARGET_MARGIN_PCT),
     ...(row.ignoreVoucher === true ? { ignoreVoucher: true } : {}),
     ...(row.excludePpn === true ? { excludePpn: true } : {}),
+    ...(row.source === "product" || row.source === "history" || row.source === "manual" ? { source: row.source } : {}),
   };
 }

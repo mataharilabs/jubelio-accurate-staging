@@ -1,4 +1,6 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { feesForCategory } from "@/lib/calculator/category-fees";
+import { readCategoryFees } from "@/lib/calculator/category-fee-service";
 import { normalizeChannelFees } from "@/lib/calculator/channel-fees";
 import { readSharedChannelFees } from "@/lib/calculator/channel-fee-service";
 import { hppInclusive } from "@/lib/domain/phase3";
@@ -31,8 +33,10 @@ export type PriceListState = {
   brands: { id: string; name: string }[];
   categories: { id: string; name: string }[];
   settings: PriceListSettings;
-  /** Shared platform fees (channel_fee_defaults). Used for margin only. */
+  /** Default platform fees (channel_fee_defaults). Products carry their own resolved fees. */
   fees: ChannelFeeInput[];
+  /** True when 0036 has not been applied: every product uses the default fees. */
+  categoryFeesMissing: boolean;
   /** True when 0035 has not been applied: SRP and settings cannot be read or saved yet. */
   tablesMissing: boolean;
   /** True when 0034 has not been applied: margin fees are 0. */
@@ -57,6 +61,12 @@ async function readSrp(): Promise<{ map: Map<string, number>; missing: boolean }
   return { map, missing: false };
 }
 
+/** Saved discounts and rounding, or the defaults. Read only. */
+export async function loadPriceListSettings(): Promise<{ settings: PriceListSettings; missing: boolean }> {
+  if (!supabaseConfigured()) return { settings: defaultPriceListSettings(), missing: true };
+  return readSettings();
+}
+
 async function readSettings(): Promise<{ settings: PriceListSettings; missing: boolean }> {
   const { data, error } = await client().from("price_list_settings").select("discounts, rounding_step, rounding_mode, marketplace_fee").eq("id", 1).maybeSingle();
   if (error) {
@@ -77,26 +87,32 @@ async function readSettings(): Promise<{ settings: PriceListSettings; missing: b
 
 /** Every active product. HPP inkl. PPN from the product master, SRP from product_price_list. */
 export async function loadPriceListState(): Promise<PriceListState> {
-  const [rows, srp, settings, fees, brands, categories] = await Promise.all([
+  const [rows, srp, settings, fees, categoryFees, brands, categories] = await Promise.all([
     listProducts({}),
     readSrp(),
     readSettings(),
     readSharedChannelFees().catch(() => ({ fees: normalizeChannelFees([]), missing: true })),
+    readCategoryFees().catch(() => ({ overrides: new Map(), missing: true })),
     listCatalog("brands"),
     listCatalog("categories"),
   ]);
   const products: PriceListProduct[] = rows
     .filter((row) => row.active)
-    .map((row) => ({
-      sku: row.sku,
-      name: row.name,
-      brandId: row.brandId,
-      brandName: row.brandName,
-      categoryId: row.categoryId,
-      categoryName: row.categoryName,
-      hpp: row.hpp == null ? null : hppInclusive(row.hpp),
-      srp: srp.map.get(row.sku) ?? null,
-    }));
+    .map((row) => {
+      const resolved = feesForCategory(row.categoryId, fees.fees, categoryFees.overrides);
+      return {
+        sku: row.sku,
+        name: row.name,
+        brandId: row.brandId,
+        brandName: row.brandName,
+        categoryId: row.categoryId,
+        categoryName: row.categoryName,
+        hpp: row.hpp == null ? null : hppInclusive(row.hpp),
+        srp: srp.map.get(row.sku) ?? null,
+        fees: resolved.fees,
+        feeSource: resolved.overridden ? "category" as const : "default" as const,
+      };
+    });
   return {
     products,
     brands: brands.filter((item) => item.active).map((item) => ({ id: item.id, name: item.name })),
@@ -105,6 +121,7 @@ export async function loadPriceListState(): Promise<PriceListState> {
     fees: fees.fees,
     tablesMissing: srp.missing || settings.missing,
     feesMissing: fees.missing,
+    categoryFeesMissing: categoryFees.missing,
   };
 }
 

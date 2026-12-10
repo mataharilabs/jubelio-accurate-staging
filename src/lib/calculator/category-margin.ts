@@ -6,12 +6,16 @@ import {
   type ChannelFeeInput,
   type ChannelSimulation,
 } from "@/lib/domain/profit-calculator";
+import { channelPrice, priceChannelForFee, type PriceListSettings } from "@/lib/pricelist/pricing";
 
 /**
  * Kategori: profit margin per channel for a product that already has a category.
  * Only data the app already holds is used:
  *   HPP         = HPP inkl. PPN from the product master (DPP × 1,11, the same figure the Dashboard uses).
- *   Harga jual  = harga jual per unit from order history, see category_margin_prices().
+ *   Harga jual  = the price list (AJ-32): SRP for marketplaces, SRP minus the Website or POS discount.
+ *                 Without a saved SRP, the harga jual per unit from order history stands in for SRP
+ *                 (see category_margin_prices()), and the row says so.
+ *   Biaya       = the category's platform fees (category_channel_fees), else the default fees.
  * There is no marketing, discount, voucher, affiliate, or packing here: they are all 0,
  * one unit per order. The formula is the Calculator's (simulateChannel), so the two screens agree.
  */
@@ -27,12 +31,19 @@ export type CategoryMarginProduct = {
   price: number | null;
   /** First day of the month the price comes from. */
   priceMonth: string | null;
+  /** Saved SRP from the price list. Wins over the history price. */
+  srp?: number | null;
+  /** This product's fees (category or default). Missing means the fees passed to the row function. */
+  fees?: ChannelFeeInput[];
+  feeSource?: "category" | "default";
 };
 
 export type CategoryMarginStatus = "ok" | "noHpp" | "noPrice" | "noBoth";
 
 export type CategoryMarginCell = {
   channel: string;
+  /** Harga jual used for this channel. */
+  price: number;
   profit: number;
   marginPct: number | null;
   feasible: boolean;
@@ -40,11 +51,25 @@ export type CategoryMarginCell = {
 
 export type CategoryMarginRow = CategoryMarginProduct & {
   status: CategoryMarginStatus;
+  /** "srp" when the saved SRP is used, "history" when the order-history price stands in for it. */
+  priceBasis: "srp" | "history" | null;
   /** One cell per channel, empty unless status is "ok". */
   cells: CategoryMarginCell[];
 };
 
-export type CategoryMarginOptions = { excludePpn: boolean; targetMarginPct: number };
+export type CategoryMarginOptions = {
+  excludePpn: boolean;
+  targetMarginPct: number;
+  /** Price list discounts and rounding. Without it every channel sells at the base price. */
+  settings?: PriceListSettings;
+};
+
+/** SRP when saved, else the history price. */
+export function categoryBasePrice(product: Pick<CategoryMarginProduct, "srp" | "price">): { price: number | null; basis: "srp" | "history" | null } {
+  if (product.srp != null && product.srp > 0) return { price: product.srp, basis: "srp" };
+  if (product.price != null && product.price > 0) return { price: product.price, basis: "history" };
+  return { price: null, basis: null };
+}
 
 export function categoryMarginInput(product: Pick<CategoryMarginProduct, "hpp" | "price">, fees: readonly ChannelFeeInput[], options: CategoryMarginOptions): CalculatorInput {
   const base = defaultCalculatorInput();
@@ -59,9 +84,9 @@ export function categoryMarginInput(product: Pick<CategoryMarginProduct, "hpp" |
   };
 }
 
-export function categoryMarginStatus(product: Pick<CategoryMarginProduct, "hpp" | "price">): CategoryMarginStatus {
+export function categoryMarginStatus(product: Pick<CategoryMarginProduct, "hpp" | "price" | "srp">): CategoryMarginStatus {
   const noHpp = product.hpp == null || !(product.hpp > 0);
-  const noPrice = product.price == null || !(product.price > 0);
+  const noPrice = categoryBasePrice(product).price == null;
   if (noHpp && noPrice) return "noBoth";
   if (noHpp) return "noHpp";
   if (noPrice) return "noPrice";
@@ -70,15 +95,19 @@ export function categoryMarginStatus(product: Pick<CategoryMarginProduct, "hpp" 
 
 export function categoryMarginRow(product: CategoryMarginProduct, fees: readonly ChannelFeeInput[], options: CategoryMarginOptions): CategoryMarginRow {
   const status = categoryMarginStatus(product);
-  if (status !== "ok") return { ...product, status, cells: [] };
-  const input = categoryMarginInput(product, fees, options);
-  const cells = fees
+  const base = categoryBasePrice(product);
+  if (status !== "ok" || base.price == null) return { ...product, status, priceBasis: base.basis, cells: [] };
+  const own = product.fees ?? fees;
+  const input = categoryMarginInput({ hpp: product.hpp, price: base.price }, own, options);
+  const cells = own
     .filter((fee) => fee.channel.trim())
     .map((fee) => {
-      const row: ChannelSimulation = simulateChannel(input, fee);
-      return { channel: fee.channel, profit: row.profitPerUnit, marginPct: row.marginPct, feasible: row.feasible };
+      const priceChannel = priceChannelForFee(fee.channel) ?? "marketplace";
+      const price = options.settings ? channelPrice(base.price ?? 0, priceChannel, options.settings) : base.price ?? 0;
+      const row: ChannelSimulation = simulateChannel({ ...input, sellingPrice: price }, fee);
+      return { channel: fee.channel, price, profit: row.profitPerUnit, marginPct: row.marginPct, feasible: row.feasible };
     });
-  return { ...product, status, cells };
+  return { ...product, status, priceBasis: base.basis, cells };
 }
 
 export function categoryMarginRows(products: readonly CategoryMarginProduct[], fees: readonly ChannelFeeInput[], options: CategoryMarginOptions): CategoryMarginRow[] {

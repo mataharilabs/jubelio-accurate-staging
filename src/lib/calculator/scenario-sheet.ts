@@ -24,7 +24,7 @@ function line(name: string, sku: string | null, input: CalculatorInput, row: Cha
     "Nama skenario": name,
     SKU: sku || "Produk baru",
     "HPP inkl. PPN": input.hpp,
-    "Harga jual": input.sellingPrice,
+    "Harga jual": row ? row.sellingPrice : input.sellingPrice,
     "Diskon jual": modeLabel(input.discount.mode, input.discount.value),
     Marketing: modeLabel(input.marketing.mode, input.marketing.value),
     "Komisi afiliasi %": input.affiliatePct,
