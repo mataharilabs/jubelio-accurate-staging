@@ -1,3 +1,4 @@
+import { HPP_PPN_FACTOR } from "@/lib/domain/phase3";
 import { round2 } from "@/lib/fees/money";
 
 /**
@@ -19,9 +20,17 @@ import { round2 } from "@/lib/fees/money";
  * ditanggung penjual − biaya platform − biaya packing − marketing − afiliasi.
  * Subsidi platform tidak mengurangi profit. Revenue per unit = nilai penjualan
  * / unit. Margin = profit / nilai penjualan. Layak bila margin ≥ target.
+ *
+ * Abaikan voucher co-funded: voucher dianggap tidak ada (diskon pembeli, bagian
+ * penjual, dan bagian platform semuanya 0).
+ *
+ * Exclude PPN memakai aturan yang sama dengan Dashboard dan Master Pesanan
+ * (AJ-24): revenue dibagi 1,11 dan HPP tanpa PPN (HPP inkl. PPN dibagi 1,11,
+ * sama dengan DPP). Biaya platform, packing, marketing, dan afiliasi tidak
+ * dibagi 1,11 dan tetap dihitung dari nilai penjualan yang dibayar pembeli.
  */
 
-export const CALCULATOR_CHANNELS = ["Shopee", "TikTok Shop", "Tokopedia", "Lazada", "Blibli"] as const;
+export const CALCULATOR_CHANNELS = ["Shopee", "TikTok Shop", "Tokopedia", "Lazada", "Blibli", "POS", "Website"] as const;
 
 export const DEFAULT_TARGET_MARGIN_PCT = 10;
 
@@ -64,6 +73,10 @@ export type CalculatorInput = {
   channels: ChannelFeeInput[];
   quantity: number;
   targetMarginPct: number;
+  /** Abaikan voucher co-funded. Missing on older saved scenarios, treated as false. */
+  ignoreVoucher?: boolean;
+  /** Exclude PPN: revenue and HPP ÷ 1,11 as on the Dashboard. Missing on older scenarios, treated as false. */
+  excludePpn?: boolean;
 };
 
 export type ChannelSimulation = {
@@ -75,6 +88,14 @@ export type ChannelSimulation = {
   /** (harga jual − diskon jual) × unit. */
   purchaseValue: number;
   voucherApplies: boolean;
+  /** True when the voucher is ignored on purpose (checkbox), not because the minimum spend is missed. */
+  voucherIgnored: boolean;
+  /** Exclude PPN was on for this simulation. */
+  excludePpn: boolean;
+  /** PPN taken out of (nilai pembelian − bagian voucher penjual). 0 unless Exclude PPN is on. */
+  ppnDeduction: number;
+  /** Revenue base for margin: nilai penjualan, divided by 1,11 when Exclude PPN is on. */
+  revenueBasis: number;
   /** Order-level buyer voucher. Zero when the minimum spend is not met. */
   voucherDiscount: number;
   /** Seller share of the voucher. This is the seller-borne voucher cost. */
@@ -184,7 +205,10 @@ export type CalculatorHistory = {
 };
 
 type Econ = {
+  /** HPP per unit on the profit basis: already divided by ppnDivisor. */
   hpp: number;
+  /** 1,11 when Exclude PPN is on, otherwise 1. */
+  ppnDivisor: number;
   quantity: number;
   fixedOrder: number;
   packingOrder: number;
@@ -272,14 +296,16 @@ export function voucherShares(voucher: VoucherInput): { seller: number; platform
 function econFor(input: CalculatorInput, channel: ChannelFeeInput): Econ {
   const discount = amount(input.discount);
   const marketing = amount(input.marketing);
-  const voucher = input.voucher?.discount ? amount(input.voucher.discount) : { mode: "percent" as const, value: 0 };
+  const voucher = input.ignoreVoucher !== true && input.voucher?.discount ? amount(input.voucher.discount) : { mode: "percent" as const, value: 0 };
+  const ppnDivisor = input.excludePpn === true ? HPP_PPN_FACTOR : 1;
   const shares = voucherShares(input.voucher ?? defaultCalculatorInput().voucher);
   const maxRaw = input.voucher?.maxDiscount;
   const minRaw = input.voucher?.minSpend;
   const affiliateRate = nonneg(input.affiliatePct) / 100;
   const feeRate = (nonneg(channel.adminPct) + nonneg(channel.paymentPct) + nonneg(channel.servicePct)) / 100 + affiliateRate;
   return {
-    hpp: nonneg(input.hpp),
+    hpp: nonneg(input.hpp) / ppnDivisor,
+    ppnDivisor,
     quantity: nonneg(input.quantity),
     fixedOrder: nonneg(channel.fixedPerOrder),
     packingOrder: nonneg(input.packingPerOrder),
@@ -395,9 +421,11 @@ function simulateAt(input: CalculatorInput, channel: ChannelFeeInput, price: num
   const parts = feeParts(e, channel, quote.nilaiPenjualan);
   const platformFee = money(parts.adminFee + parts.paymentFee + parts.serviceFee + parts.fixedFee);
   const hppTotal = money(e.hpp * e.quantity);
-  const totalProfit = money(quote.purchaseValue - hppTotal - quote.sellerVoucher - platformFee - parts.packingFee - parts.affiliateFee - parts.marketing);
+  const sellerNet = quote.purchaseValue - quote.sellerVoucher;
+  const ppnDeduction = e.ppnDivisor > 1 ? money(sellerNet - sellerNet / e.ppnDivisor) : 0;
+  const totalProfit = money(quote.purchaseValue - ppnDeduction - hppTotal - quote.sellerVoucher - platformFee - parts.packingFee - parts.affiliateFee - parts.marketing);
   const profitPerUnit = e.quantity > 0 ? money(totalProfit / e.quantity) : 0;
-  return { e, quote, parts, platformFee, hppTotal, totalProfit, profitPerUnit };
+  return { e, quote, parts, platformFee, hppTotal, ppnDeduction, totalProfit, profitPerUnit };
 }
 
 function roundedProfit(input: CalculatorInput, channel: ChannelFeeInput, price: number): number {
@@ -455,8 +483,9 @@ function solveLinear(e: Econ, region: Region): number | null {
     return constant === 0 && marketingRate === 0 ? 0 : null;
   }
   if (!(quantity > 0)) return null;
-  const grossFactor = 1 - e.feeRate - marketingRate;
-  const voucherWeight = e.sellerFrac - e.feeRate - marketingRate;
+  const inv = 1 / e.ppnDivisor;
+  const grossFactor = inv - e.feeRate - marketingRate;
+  const voucherWeight = e.sellerFrac * inv - e.feeRate - marketingRate;
   let grossConstant = 0;
   let grossSlope = 0;
   if (e.discountMode === "percent") grossSlope = e.keep * quantity;
@@ -514,8 +543,9 @@ export function breakEvenPrice(input: CalculatorInput, channel: ChannelFeeInput)
 
 export function simulateChannel(input: CalculatorInput, channel: ChannelFeeInput): ChannelSimulation {
   const price = nonneg(input.sellingPrice);
-  const { e, quote, parts, platformFee, hppTotal, totalProfit, profitPerUnit } = simulateAt(input, channel, price);
-  const marginPct = quote.nilaiPenjualan > 0 ? money((totalProfit / quote.nilaiPenjualan) * 100) : null;
+  const { e, quote, parts, platformFee, hppTotal, ppnDeduction, totalProfit, profitPerUnit } = simulateAt(input, channel, price);
+  const revenueBasis = e.ppnDivisor > 1 ? money(quote.nilaiPenjualan / e.ppnDivisor) : quote.nilaiPenjualan;
+  const marginPct = revenueBasis > 0 ? money((totalProfit / revenueBasis) * 100) : null;
   const target = Number.isFinite(input.targetMarginPct) ? input.targetMarginPct : DEFAULT_TARGET_MARGIN_PCT;
   const feasible = marginPct != null && marginPct >= target;
   return {
@@ -526,6 +556,10 @@ export function simulateChannel(input: CalculatorInput, channel: ChannelFeeInput
     quantity: e.quantity,
     purchaseValue: quote.purchaseValue,
     voucherApplies: quote.voucherApplies,
+    voucherIgnored: input.ignoreVoucher === true,
+    excludePpn: e.ppnDivisor > 1,
+    ppnDeduction,
+    revenueBasis,
     voucherDiscount: quote.voucher,
     sellerVoucher: quote.sellerVoucher,
     platformVoucher: quote.platformVoucher,
@@ -533,7 +567,7 @@ export function simulateChannel(input: CalculatorInput, channel: ChannelFeeInput
     nilaiPenjualan: quote.nilaiPenjualan,
     revenuePerUnit: quote.revenuePerUnit,
     netPrice: quote.netPrice,
-    hpp: e.hpp,
+    hpp: e.ppnDivisor > 1 ? money(e.hpp) : e.hpp,
     hppTotal,
     adminFee: parts.adminFee,
     paymentFee: parts.paymentFee,
@@ -565,6 +599,8 @@ const CHANNEL_RANK: Record<string, number> = {
   tokopedia: 3,
   lazada: 4,
   blibli: 5,
+  pos: 6,
+  website: 7,
 };
 
 function monthKey(value: string | null | undefined): string {
@@ -694,6 +730,8 @@ export function channelKey(value: string): string {
   if (text.includes("shopee")) return "shopee";
   if (text.includes("lazada")) return "lazada";
   if (text.includes("blibli") || text.includes("bli bli")) return "blibli";
+  if (/\bpos\b/.test(text)) return "pos";
+  if (text.includes("website") || text.includes("webstore")) return "website";
   return text;
 }
 
@@ -960,5 +998,7 @@ export function calculatorInputFromUnknown(value: unknown): CalculatorInput | nu
     channels: channels.length ? channels : base.channels,
     quantity: nonneg(finiteOr(row.quantity, 1)),
     targetMarginPct: finiteOr(row.targetMarginPct, DEFAULT_TARGET_MARGIN_PCT),
+    ...(row.ignoreVoucher === true ? { ignoreVoucher: true } : {}),
+    ...(row.excludePpn === true ? { excludePpn: true } : {}),
   };
 }

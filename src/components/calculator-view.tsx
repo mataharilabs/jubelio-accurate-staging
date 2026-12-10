@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api-client";
 import { ActionButton, reported, reportedOk, Spinner, TableShell } from "@/components/ui/feedback";
 import { Pager, useClientPage, usePageSize } from "@/components/ui/pager";
+import { channelFeesAreZero, normalizeChannelFees, type ChannelFeeRow } from "@/lib/calculator/channel-fees";
 import { parseQuantity, percentOverLimitWarnings } from "@/lib/calculator/percent-input";
 import {
   applyHistoryPrefill,
@@ -44,6 +45,8 @@ type FormState = {
   packing: string;
   qty: string;
   target: string;
+  ignoreVoucher: boolean;
+  excludePpn: boolean;
   channels: ChannelForm[];
 };
 
@@ -89,6 +92,16 @@ function toChannelForm(row: ChannelFeeInput): ChannelForm {
   };
 }
 
+function feeRowsFromForm(rows: ChannelForm[]): ChannelFeeRow[] {
+  return rows.map((row) => ({
+    channel: row.channel,
+    adminPct: parseNum(row.admin),
+    paymentPct: parseNum(row.payment),
+    servicePct: parseNum(row.service),
+    fixedPerOrder: parseNum(row.fixed),
+  }));
+}
+
 function blankForm(): FormState {
   const base = defaultCalculatorInput();
   return {
@@ -108,6 +121,8 @@ function blankForm(): FormState {
     packing: "",
     qty: "1",
     target: "10",
+    ignoreVoucher: false,
+    excludePpn: false,
     channels: channelForms(base.channels),
   };
 }
@@ -130,6 +145,8 @@ function formFromInput(value: CalculatorInput): FormState {
     packing: text(value.packingPerOrder),
     qty: text(value.quantity),
     target: text(value.targetMarginPct),
+    ignoreVoucher: value.ignoreVoucher === true,
+    excludePpn: value.excludePpn === true,
     channels: channelForms(value.channels),
   };
 }
@@ -158,6 +175,8 @@ function toInput(form: FormState): CalculatorInput {
     })),
     quantity: parseQuantity(form.qty),
     targetMarginPct: form.target.trim() ? parseNum(form.target) : 10,
+    ...(form.ignoreVoucher ? { ignoreVoucher: true } : {}),
+    ...(form.excludePpn ? { excludePpn: true } : {}),
   };
 }
 
@@ -203,6 +222,11 @@ export function CalculatorView() {
   const [picked, setPicked] = useState<Record<string, ScenarioRow>>({});
   const [pageSize, setPageSize, hydrated] = usePageSize("calculator-scenarios", 25);
   const [historyBusy, setHistoryBusy] = useState(false);
+  const [sharedFees, setSharedFees] = useState<ChannelFeeRow[] | null>(null);
+  const [canEditFees, setCanEditFees] = useState(false);
+  const [sharedMissing, setSharedMissing] = useState(false);
+  const [sharedFeeError, setSharedFeeError] = useState("");
+  const [sharedFeeAttempt, setSharedFeeAttempt] = useState(0);
   const historyToken = useRef(0);
   const scenarioToken = useRef(0);
 
@@ -253,6 +277,42 @@ export function CalculatorView() {
     } finally {
       if (token !== scenarioToken.current) return;
       setScenarioLoading(false);
+    }
+  }
+
+  // Biaya platform bersama (juga dipakai Kategori). Hanya mengisi simulasi yang masih kosong.
+  useEffect(() => {
+    let cancel = false;
+    setSharedFeeError("");
+    api<{ fees: ChannelFeeRow[]; missing: boolean; canEdit: boolean }>("/api/channel-fees")
+      .then((result) => {
+        if (cancel) return;
+        const fees = normalizeChannelFees(result.fees);
+        setSharedFees(fees);
+        setCanEditFees(result.canEdit);
+        setSharedMissing(result.missing);
+        setForm((current) => {
+          const pristine = !current.hpp.trim() && !current.price.trim() && channelFeesAreZero(feeRowsFromForm(current.channels));
+          return pristine ? { ...current, channels: channelForms(fees) } : current;
+        });
+      })
+      .catch((error: unknown) => {
+        if (cancel) return;
+        setSharedFees(null);
+        setSharedMissing(false);
+        setSharedFeeError(error instanceof Error ? error.message : "Gagal memuat biaya bersama.");
+      });
+    return () => { cancel = true; };
+  }, [sharedFeeAttempt]);
+
+  async function saveSharedFees() {
+    try {
+      const saved = await api<{ fees: ChannelFeeRow[] }>("/api/channel-fees", { method: "PUT", body: JSON.stringify({ fees: feeRowsFromForm(form.channels) }) });
+      setSharedFees(normalizeChannelFees(saved.fees));
+      setSharedMissing(false);
+      reportedOk("Biaya platform disimpan sebagai biaya bersama. Kategori memakai angka yang sama.");
+    } catch (error) {
+      reported(error, "Gagal menyimpan biaya platform.");
     }
   }
 
@@ -590,9 +650,13 @@ export function CalculatorView() {
         <div className="th3">
           <b>Biaya platform per channel</b>
           <span className="sp" style={{ flex: 1 }} />
+          <button type="button" className="btn" disabled={!sharedFees} title="Ganti tabel dengan biaya bersama yang dipakai juga di Kategori" onClick={() => sharedFees && setForm((current) => ({ ...current, channels: channelForms(sharedFees) }))}>Pakai biaya bersama</button>
+          {canEditFees ? <ActionButton className="btn" title="Simpan tabel ini sebagai biaya bersama untuk Calculator dan Kategori" onClick={saveSharedFees}>Simpan sebagai biaya bersama</ActionButton> : null}
           <ActionButton className="btn" disabled={!sku || historyBusy} title={sku ? "Timpa tabel dari settlement 3 bulan terakhir" : "Pilih produk dulu"} onClick={() => applyHistory("fees", sku)}>Isi dari data histori</ActionButton>
         </div>
-        <p className="small mut">Persen biaya dihitung dari nilai penjualan. Tetap adalah rupiah sekali per pesanan, termasuk ongkir yang ditanggung penjual. Histori mengisi harga jual, diskon, dan marketing masing-masing dari bulan dengan nilai tertinggi dalam 3 bulan kalender penuh sebelum bulan berjalan. Catatan di atas menyebut bulan tiap isian, misalnya Harga: Okt, Diskon: Nov, Marketing: Sep. Biaya platform memakai bulan settlement terbaru dalam jendela itu yang menutupi minimal setengah pesanan, bukan bulan dengan fee tertinggi. Bulan tanpa settlement tidak menimpa angka yang sudah ada. Pajak dan iklan GMV Max tidak masuk.</p>
+        {sharedMissing ? <div className="warnbox mt">Tabel biaya bersama belum dibuat di database (supabase/migrations/0034_aj30_channel_fees_category_margin.sql). Biaya awal semua channel 0 dan tombol simpan bersama belum bisa dipakai.</div> : null}
+        {sharedFeeError ? <div className="badbox mt" role="alert">{sharedFeeError} <button type="button" className="btn sm" onClick={() => setSharedFeeAttempt((attempt) => attempt + 1)}>Coba lagi</button></div> : null}
+        <p className="small mut">POS dan Website dipakai untuk penjualan di luar marketplace; isi potongan biaya pembayarannya di kolom Pembayaran. Biaya bersama yang disimpan di sini dipakai juga di menu Kategori. Persen biaya dihitung dari nilai penjualan. Tetap adalah rupiah sekali per pesanan, termasuk ongkir yang ditanggung penjual. Histori mengisi harga jual, diskon, dan marketing masing-masing dari bulan dengan nilai tertinggi dalam 3 bulan kalender penuh sebelum bulan berjalan. Catatan di atas menyebut bulan tiap isian, misalnya Harga: Okt, Diskon: Nov, Marketing: Sep. Biaya platform memakai bulan settlement terbaru dalam jendela itu yang menutupi minimal setengah pesanan, bukan bulan dengan fee tertinggi. Bulan tanpa settlement tidak menimpa angka yang sudah ada. Pajak dan iklan GMV Max tidak masuk.</p>
         <TableShell loading={historyBusy}>
           <div className="tscroll">
             <table className="cards">
@@ -625,6 +689,16 @@ export function CalculatorView() {
         <h3>Perkiraan profit per channel <small>target margin {formatNumber(model.targetMarginPct, 2)}%</small></h3>
         <p className="small mut">Angka ini memakai rumus yang sama dengan Simulasi lengkap. <span title={REVENUE_HINT}>{REVENUE_HINT}</span></p>
         {percentWarnings.map((warning) => <div key={warning} className="badbox mt" role="alert">{warning}</div>)}
+        <div className="filters mt">
+          <label className="small" style={{ display: "inline-flex", alignItems: "center", gap: 6, minHeight: 32 }}>
+            <input id="calc-ignore-voucher" type="checkbox" checked={form.ignoreVoucher} onChange={(event) => setForm({ ...form, ignoreVoucher: event.target.checked })} /> Abaikan co funded voucher
+          </label>
+          <label className="small" style={{ display: "inline-flex", alignItems: "center", gap: 6, minHeight: 32 }}>
+            <input id="calc-exclude-ppn" type="checkbox" checked={form.excludePpn} onChange={(event) => setForm({ ...form, excludePpn: event.target.checked })} /> Exclude PPN
+          </label>
+        </div>
+        {form.ignoreVoucher ? <p className="small mut">Voucher co-funded diabaikan: simulasi berjalan seolah tidak ada voucher (diskon pembeli, bagian penjual, dan bagian platform semuanya 0). Isian di bagian Voucher co-funded tetap tersimpan.</p> : null}
+        {form.excludePpn ? <p className="small mut">Exclude PPN aktif, aturan sama dengan Dashboard: revenue dibagi 1,11 dan HPP tanpa PPN (HPP inkl. PPN dibagi 1,11). Biaya platform, packing, marketing, dan afiliasi tidak dibagi 1,11. Harga impas dihitung dengan aturan yang sama.</p> : null}
         <TableShell>
           <div className="tscroll">
             <table className="cards">
@@ -633,7 +707,7 @@ export function CalculatorView() {
                   <th>Channel</th>
                   <th>Status</th>
                   <th>Voucher</th>
-                  <th className="n">Nilai penjualan</th>
+                  <th className="n">{form.excludePpn ? "Nilai penjualan (tanpa PPN)" : "Nilai penjualan"}</th>
                   <th className="n">Laba / unit</th>
                   <th className="n" title={REVENUE_HINT}>% dari revenue</th>
                   <th className="n">Laba total</th>
@@ -645,8 +719,8 @@ export function CalculatorView() {
                   <tr key={row.channel}>
                     <td data-label="Channel">{row.channel}</td>
                     <td data-label="Status"><span className="pill" style={{ background: row.feasible ? "var(--okb)" : "var(--badb)", color: row.feasible ? "var(--ok)" : "var(--bad)" }}>{row.verdict}</span></td>
-                    <td data-label="Voucher"><VoucherPill applies={row.voucherApplies} /></td>
-                    <td className="n" data-label="Nilai penjualan">{rp(row.nilaiPenjualan)}</td>
+                    <td data-label="Voucher"><VoucherPill applies={row.voucherApplies} ignored={row.voucherIgnored} /></td>
+                    <td className="n" data-label="Nilai penjualan">{rp(row.excludePpn ? row.revenueBasis : row.nilaiPenjualan)}</td>
                     <td className={`n ${moneyClass(row.profitPerUnit)}`} data-label="Laba / unit">{rp(row.profitPerUnit)}</td>
                     <td className={`n ${row.marginPct == null ? "" : moneyClass(row.marginPct)}`} data-label="% dari revenue" title={REVENUE_HINT}>{row.marginPct == null ? "—" : `${formatNumber(row.marginPct, 2)}%`}</td>
                     <td className={`n ${moneyClass(row.totalProfit)}`} data-label="Laba total">{rp(row.totalProfit)}</td>
@@ -700,7 +774,8 @@ export function CalculatorView() {
   );
 }
 
-function VoucherPill({ applies }: { applies: boolean }) {
+function VoucherPill({ applies, ignored = false }: { applies: boolean; ignored?: boolean }) {
+  if (ignored) return <span className="pill p-warn">Voucher diabaikan</span>;
   return (
     <span className="pill" style={{ background: applies ? "var(--okb)" : "var(--badb)", color: applies ? "var(--ok)" : "var(--bad)" }}>
       {applies ? "Voucher berlaku" : "Voucher tidak berlaku"}
@@ -722,7 +797,7 @@ function Breakdown({ row }: { row: ChannelSimulation }) {
     <div className="card" style={{ padding: 12 }}>
       <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
         <b>{row.channel}</b>
-        <VoucherPill applies={row.voucherApplies} />
+        <VoucherPill applies={row.voucherApplies} ignored={row.voucherIgnored} />
       </div>
       <div className="small" style={{ marginTop: 8, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 16 }}>
         <div>
@@ -737,7 +812,7 @@ function Breakdown({ row }: { row: ChannelSimulation }) {
         </div>
         <div>
           <b>Sisi penjual</b>
-          <p className="mut">Revenue = nilai penjualan setelah diskon voucher penuh. Itu dasar persen biaya platform, marketing, dan afiliasi, serta persen profit. Subsidi voucher platform tidak mengurangi profit. Jumlah di bawah mulai dari nilai penjualan sebelum voucher.</p>
+          <p className="mut">Persen biaya platform, marketing, dan afiliasi dihitung dari nilai penjualan setelah diskon voucher penuh. Subsidi voucher platform tidak mengurangi profit. Jumlah di bawah mulai dari nilai penjualan sebelum voucher.{row.excludePpn ? " Exclude PPN aktif: PPN dikeluarkan dari nilai penjualan setelah bagian voucher penjual, dan HPP tanpa PPN. Biaya tidak dibagi 1,11." : ""}</p>
           {sellerSimulationLines(row).map((line) => <MoneyLine key={line.label} label={line.label} value={line.value} tone={line.tone} />)}
         </div>
       </div>
