@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { categoryFeeSet, STANDARD_FEE_CHANNELS } from "@/lib/calculator/category-fees";
+import { categoryFeeSet, orphanCategoryFees, STANDARD_FEE_CHANNELS } from "@/lib/calculator/category-fees";
 import { listFeeChannels } from "@/lib/price-lists/service";
 import { readCategoryFees, writeCategoryFeeSet } from "@/lib/calculator/category-fee-service";
 import type { ChannelFeeRow } from "@/lib/calculator/channel-fees";
@@ -37,6 +37,8 @@ export type CatalogOverviewRow = CatalogItem & {
   fees?: ChannelFeeRow[];
   /** Categories only: standard channels with no saved row. */
   feesMissingChannels?: string[];
+  /** Categories only: saved fees of channels that were deleted in Master Channel Penjualan. Kept, never dropped. */
+  archivedFees?: ChannelFeeRow[];
 };
 
 export type CatalogOverview = {
@@ -81,7 +83,7 @@ export async function catalogOverview(kind: CatalogKind): Promise<CatalogOvervie
     const base: CatalogOverviewRow = { ...item, productCount: used?.all ?? 0, activeProductCount: used?.active ?? 0 };
     if (!fees) return base;
     const set = categoryFeeSet(fees.rows.get(item.id), feeChannels);
-    return { ...base, fees: set.fees, feesMissingChannels: set.missing };
+    return { ...base, fees: set.fees, feesMissingChannels: set.missing, archivedFees: orphanCategoryFees(fees.rows.get(item.id), feeChannels) };
   });
   return { rows, feesTableMissing: fees?.missing ?? false, feeChannels: feeChannels.map((channel) => channel.name) };
 }

@@ -27,6 +27,7 @@ type Item = {
   activeProductCount: number;
   fees?: FeeRow[];
   feesMissingChannels?: string[];
+  archivedFees?: FeeRow[];
 };
 type Overview = { rows: Item[]; feesTableMissing: boolean; feeChannels: string[] };
 type FeeField = { channel: string; admin: string; payment: string; service: string; fixed: string };
@@ -240,6 +241,17 @@ export function CatalogEditor({ kind, title }: { kind: Kind; title: string }) {
                   );
                 })}
               </tbody></table></div>
+              {viewing.archivedFees?.length ? (
+                <>
+                  <h3 className="mt">Channel yang sudah dihapus</h3>
+                  <p className="mut small">Biayanya tetap tersimpan. Channel ini tidak lagi dipakai di Price List dan Calculator; jika channel dipulihkan, biaya ini kembali dipakai.</p>
+                  <div className="tscroll"><table className="small"><thead><tr><th>Channel</th><th className="n">Admin (%)</th><th className="n">Pembayaran (%)</th><th className="n">Layanan (%)</th><th className="n">Tetap (Rp/pesanan)</th></tr></thead><tbody>
+                    {viewing.archivedFees.map((fee) => (
+                      <tr key={fee.channel}><td>{fee.channel}</td><td className="n">{formatNumber(fee.adminPct, 2)}</td><td className="n">{formatNumber(fee.paymentPct, 2)}</td><td className="n">{formatNumber(fee.servicePct, 2)}</td><td className="n">{rp(fee.fixedPerOrder)}</td></tr>
+                    ))}
+                  </tbody></table></div>
+                </>
+              ) : null}
             </>
           ) : null}
           <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 14 }}><button type="button" className="btn" onClick={() => setViewing(null)}>Tutup</button></div>

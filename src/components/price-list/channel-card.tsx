@@ -124,7 +124,7 @@ export function ChannelCard() {
           {removing.usage > 0
             ? <div className="warnbox">Channel ini sudah dipakai (dicentang Dijual) di <b>{removing.usage}</b> data Price List / Calculator. Isian mereka tetap tersimpan, tetapi channel ini tidak lagi tampil dan tidak dihitung.</div>
             : <div className="small mut">Belum ada Price List / Calculator yang memakai channel ini.</div>}
-          <div className="small mut mt">Status menjadi Dihapus dan bisa dipulihkan lewat Tampilkan yang dihapus.</div>
+          <div className="small mut mt">Status menjadi Dihapus dan bisa dipulihkan lewat Tampilkan yang dihapus. Hanya memengaruhi Price List dan Calculator: biaya platform di kategori, Dashboard, profit pesanan, dan Settlement tidak berubah.</div>
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
             <button type="button" className="btn" onClick={() => setRemoving(null)}>Batal</button>
             <ActionButton className="btn danger" onClick={async () => { if (await post({ action: "delete", id: removing.id }, "Channel dihapus.", "Gagal menghapus channel.")) setRemoving(null); }}>{removing.usage > 0 ? "Tetap hapus" : "Ya, hapus"}</ActionButton>

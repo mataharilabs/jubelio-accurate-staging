@@ -67,13 +67,14 @@ export function PriceListHome({ type }: { type: PriceListType }) {
     setPicked(allShownPicked ? new Set() : new Set(shown.map((row) => row.id)));
   }
 
-  async function download() {
+  async function download(format: "xlsx" | "pdf") {
     const ids = (pickedShown.length ? pickedShown : shown).map((row) => row.id);
+    const name = (isCalculator ? "calculator." : "price-list.") + format;
     try {
-      await downloadPost(apiBase(type) + "/xlsx", { ids }, isCalculator ? "calculator.xlsx" : "price-list.xlsx");
-      reportedOk("Excel diunduh (" + ids.length + " data).");
+      await downloadPost(apiBase(type) + "/" + format, { ids }, name);
+      reportedOk((format === "pdf" ? "PDF" : "Excel") + " diunduh (" + ids.length + " data).");
     } catch (err) {
-      reported(err, "Gagal mengunduh Excel.");
+      reported(err, "Gagal mengunduh " + (format === "pdf" ? "PDF" : "Excel") + ".");
     }
   }
 
@@ -124,8 +125,9 @@ export function PriceListHome({ type }: { type: PriceListType }) {
         <div className="th3">
           <b>Hasil Pencarian</b>
           <span style={{ flex: 1 }} />
-          <span className="small mut">{pickedShown.length ? pickedShown.length + " dicentang" : "Tidak ada yang dicentang: semua " + shown.length + " hasil diunduh"}</span>
-          <ActionButton className="btn" disabled={!shown.length} onClick={download}>Download Excel</ActionButton>
+          <span className="small mut">{pickedShown.length ? pickedShown.length + " dicentang" : "Tidak ada yang dicentang: semua " + shown.length + " hasil diunduh (Excel dan PDF)"}</span>
+          <ActionButton className="btn" disabled={!shown.length} onClick={() => download("xlsx")}>Download Excel</ActionButton>
+          <ActionButton className="btn" disabled={!shown.length} onClick={() => download("pdf")}>Download PDF</ActionButton>
         </div>
         <TableShell loading={loading}>
           <div className="tscroll">

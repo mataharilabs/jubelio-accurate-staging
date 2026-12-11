@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
-import { apiBase, basePath, Breakdown, formatUpdated, ProfitTable, REVENUE_HINT } from "@/components/price-list/results";
+import { apiBase, basePath, Breakdown, downloadPost, formatUpdated, ProfitTable, REVENUE_HINT } from "@/components/price-list/results";
 import { ActionButton, reported, reportedOk, Spinner } from "@/components/ui/feedback";
 import { api } from "@/lib/api-client";
 import type { CategoryFeeRow } from "@/lib/calculator/category-fees";
@@ -272,9 +272,21 @@ export function PriceListForm({ type, id, view = false }: { type: PriceListType;
   }
 
   const title = view ? "Detail " + label : id ? "Edit " + label : "Tambah " + label;
+  async function exportOne(format: "xlsx" | "pdf") {
+    if (!entry) return;
+    try {
+      await downloadPost(apiBase(type) + "/" + format, { ids: [entry.id] }, (type === "calculator" ? "calculator-" : "price-list-") + (entry.sku || entry.id.slice(0, 8)) + "." + format);
+      reportedOk((format === "pdf" ? "PDF" : "Excel") + " diunduh.");
+    } catch (err) {
+      reported(err, "Gagal mengunduh " + (format === "pdf" ? "PDF" : "Excel") + ".");
+    }
+  }
+
   const actions = (
     <div className="actions" style={{ display: "flex", gap: 8 }}>
       <Link className="btn" href={base}>{readOnly ? "Kembali" : "Batal"}</Link>
+      {view && entry ? <ActionButton className="btn" onClick={() => exportOne("xlsx")}>Download Excel</ActionButton> : null}
+      {view && entry ? <ActionButton className="btn" onClick={() => exportOne("pdf")}>Download PDF</ActionButton> : null}
       {view && canChangeEntry && entry?.active ? <Link className="btn pri" href={base + "/" + entry.id + "/edit"}>Edit</Link> : null}
       {!readOnly ? <ActionButton className="btn pri" disabled={!form.name.trim()} onClick={save}>Simpan</ActionButton> : null}
     </div>
@@ -461,7 +473,8 @@ export function PriceListForm({ type, id, view = false }: { type: PriceListType;
       </fieldset>
 
       <section className="card">
-        <h3>Simulasi Lengkap per Channel</h3>
+        <h3>Simulasi Lengkap per Channel <small>Exclude PPN {form.excludePpn ? "aktif" : "tidak aktif"}</small></h3>
+        {form.excludePpn ? <p className="small mut">Mengikuti checkbox Exclude PPN di Perkiraan Profit: PPN dikeluarkan dari nilai penjualan dan HPP dihitung tanpa PPN (dibagi 1,11).</p> : null}
         <p className="small mut" title={REVENUE_HINT}>{REVENUE_HINT} Laba per unit = profit pesanan / jumlah unit.</p>
         {okResults.length ? <div className="grid mt">{okResults.map((result) => result.simulation ? <Breakdown key={result.channel.id} row={result.simulation} /> : null)}</div> : <div className="note">Belum ada channel yang bisa dihitung.</div>}
       </section>

@@ -36,6 +36,7 @@ export function ProfitTable({ results, excludePpn, targetMarginPct }: { results:
             <th>Status</th>
             <th>Voucher</th>
             <th className="n">{excludePpn ? "Nilai penjualan (tanpa PPN)" : "Nilai penjualan"}</th>
+            <th className="n">{excludePpn ? "HPP / unit (tanpa PPN)" : "HPP / unit"}</th>
             <th className="n">Laba / unit</th>
             <th className="n" title={REVENUE_HINT}>Margin (% revenue)</th>
             <th className="n">Laba total</th>
@@ -51,7 +52,7 @@ export function ProfitTable({ results, excludePpn, targetMarginPct }: { results:
                   <td data-label="Channel">{result.channel.name}</td>
                   <td className="n" data-label="Nilai jual">{result.price > 0 ? rp(result.price) : "—"}</td>
                   <td className="n" data-label="Qty">{formatNumber(result.quantity, 0)}{result.status === "belowMoq" ? <div className="small mut">MoQ {formatNumber(result.row.moq, 0)}</div> : null}</td>
-                  <td data-label="Status" colSpan={7}><span className="pill p-warn">{STATUS_LABEL[result.status]}</span> <span className="mut">—</span></td>
+                  <td data-label="Status" colSpan={8}><span className="pill p-warn">{STATUS_LABEL[result.status]}</span> <span className="mut">—</span></td>
                 </tr>
               );
             }
@@ -66,6 +67,7 @@ export function ProfitTable({ results, excludePpn, targetMarginPct }: { results:
                 </td>
                 <td data-label="Voucher"><VoucherPill applies={sim.voucherApplies} ignored={sim.voucherIgnored} /></td>
                 <td className="n" data-label="Nilai penjualan">{rp(sim.excludePpn ? sim.revenueBasis : sim.nilaiPenjualan)}</td>
+                <td className="n" data-label="HPP / unit">{rp(sim.hpp)}</td>
                 <td className={"n " + moneyClass(sim.profitPerUnit)} data-label="Laba / unit">{rp(sim.profitPerUnit)}</td>
                 <td className={"n " + (sim.marginPct == null ? "" : moneyClass(sim.marginPct))} data-label="Margin">{sim.marginPct == null ? "—" : formatNumber(sim.marginPct, 2) + "%"}</td>
                 <td className={"n " + moneyClass(sim.totalProfit)} data-label="Laba total">{rp(sim.totalProfit)}</td>

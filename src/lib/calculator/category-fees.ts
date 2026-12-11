@@ -60,6 +60,15 @@ export function categoryFeeSet(rows?: readonly CategoryFeeRow[], channels: reado
   return { fees, missing, complete: missing.length === 0 };
 }
 
+/**
+ * Saved rows that no current fee channel claims: the channel was deleted (or no longer marked
+ * "Ada biaya platform") in the master channel penjualan. Deleting a channel only hides it from the
+ * Price List and Calculator; the row stays in category_channel_fees and the Kategori menu still shows it.
+ */
+export function orphanCategoryFees(rows: readonly CategoryFeeRow[] | undefined, channels: readonly FeeChannel[] = STANDARD_FEE_CHANNELS): CategoryFeeRow[] {
+  return (rows ?? []).filter((row) => !channels.some((channel) => findCategoryFee([row], channel)));
+}
+
 /** Fee status of a product from its category id and every category's rows. */
 export function feeStatusFor(
   categoryId: string | null | undefined,
