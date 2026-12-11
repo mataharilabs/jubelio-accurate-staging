@@ -33,7 +33,6 @@ type State = {
   settings: PriceListSettings;
   fees: ChannelFeeInput[];
   tablesMissing: boolean;
-  feesMissing: boolean;
   categoryFeesMissing: boolean;
   canEdit: boolean;
 };
@@ -62,7 +61,7 @@ function tone(value: number | null, target: number): string {
   return "";
 }
 
-const NOTICE = "Margin = harga jual − HPP − biaya platform, per unit, dibagi revenue. HPP = HPP inkl. PPN dari master produk. Biaya platform = biaya kategori produk (menu Kategori); produk tanpa kategori atau kategori tanpa biaya khusus memakai biaya default. Internal dan Offline tanpa biaya platform. Tanpa marketing, voucher, afiliasi, dan packing; untuk itu pakai Calculator.";
+const NOTICE = "Margin = harga jual − HPP − biaya platform, per unit, dibagi revenue. HPP = HPP inkl. PPN dari master produk. Biaya platform = biaya kategori produk (menu Kategori). Produk tanpa kategori belum punya margin: tentukan kategorinya dulu di Master Produk. Internal dan Offline tanpa biaya platform. Tanpa marketing, voucher, afiliasi, dan packing; untuk itu pakai Calculator.";
 
 export function PriceListView() {
   const [state, setState] = useState<State | null>(null);
@@ -131,12 +130,13 @@ export function PriceListView() {
   const filter = useMemo(() => ({ brandId, categoryId, q, missingSrpOnly: missingOnly }), [brandId, categoryId, q, missingOnly]);
   const shown = useMemo(() => filterPriceListProducts(products, filter), [products, filter]);
   const rows = useMemo(
-    () => priceListRows(shown, liveSettings, state?.fees ?? [], { excludePpn, targetMarginPct: targetPct }),
-    [shown, liveSettings, state, excludePpn, targetPct],
+    () => priceListRows(shown, liveSettings, [], { excludePpn, targetMarginPct: targetPct }),
+    [shown, liveSettings, excludePpn, targetPct],
   );
   const paged = useClientPage(rows, "price-list", 25);
   const withSrp = shown.filter((product) => product.srp != null && product.srp > 0).length;
-  const noFees = (state?.fees ?? []).every((fee) => !(fee.adminPct > 0 || fee.paymentPct > 0 || fee.servicePct > 0 || fee.fixedPerOrder > 0));
+  const noCategory = shown.filter((product) => product.feeStatus === "noCategory").length;
+  const incompleteFees = shown.filter((product) => product.feeStatus === "incomplete").length;
   const unsaved = settingsDirty || draftState.changed.length > 0;
 
   function resetPage() {
@@ -262,8 +262,9 @@ export function PriceListView() {
       </div>
       {error ? <div className="badbox">{error}</div> : null}
       {state.tablesMissing ? <div className="warnbox">Tabel Price List belum dibuat di database (supabase/migrations/0035_aj31_price_list.sql). SRP belum bisa dibaca atau disimpan, dan diskon channel memakai angka bawaan.</div> : null}
-      {state.feesMissing || noFees ? <div className="warnbox">Biaya platform default masih 0{state.feesMissing ? " (tabel biaya default belum dibuat, supabase/migrations/0034)" : ""}, jadi margin Marketplace, POS, dan Website untuk produk tanpa biaya kategori belum realistis. Isi di menu Kategori.</div> : null}
-      {state.categoryFeesMissing ? <div className="note">Biaya per kategori belum aktif (supabase/migrations/0036_aj32_category_fees.sql belum dijalankan). Semua produk memakai biaya default.</div> : null}
+      {state.categoryFeesMissing ? <div className="warnbox">Biaya per kategori belum aktif (supabase/migrations/0036_aj32_category_fees.sql belum dijalankan), jadi margin belum bisa dihitung.</div> : null}
+      {noCategory > 0 ? <div className="note">{noCategory} produk belum punya kategori, margin tidak ditampilkan. Tentukan kategori dulu di Master Produk.</div> : null}
+      {incompleteFees > 0 ? <div className="note">{incompleteFees} produk memakai kategori yang biaya platformnya belum lengkap, margin tidak ditampilkan. Lengkapi lewat Ubah di menu Kategori.</div> : null}
 
       <section className="card">
         <div className="th3">
@@ -365,7 +366,8 @@ export function PriceListView() {
                     <td data-label="Produk">
                       <b>{row.name || row.sku}</b>
                       <div className="small mut">{[row.sku, row.brandName, row.categoryName ?? "Tanpa kategori"].filter(Boolean).join(" · ")}</div>
-                      <div className="small mut">{row.feeSource === "category" ? "Biaya kategori" : "Biaya default"}</div>
+                      {row.feeStatus === "noCategory" ? <div className="small"><span className="pill p-warn">Tentukan kategori dulu</span></div> : null}
+                      {row.feeStatus === "incomplete" ? <div className="small"><span className="pill p-warn">Biaya kategori belum lengkap</span></div> : null}
                     </td>
                     <td className="n" data-label="HPP">{row.hpp == null ? <span className="mut">Belum ada HPP</span> : rp(excludePpn ? row.hpp / HPP_PPN_FACTOR : row.hpp)}</td>
                     {PRICE_LIST_CHANNELS.map((channel) => {

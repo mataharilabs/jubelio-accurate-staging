@@ -4,7 +4,6 @@ import { useEffect, useMemo, useState } from "react";
 import { ActionButton, reported, reportedOk, Spinner, TableShell } from "@/components/ui/feedback";
 import { Pager, useClientPage } from "@/components/ui/pager";
 import { api } from "@/lib/api-client";
-import { resolveCategoryFees } from "@/lib/calculator/category-fees";
 import {
   categoryMarginRows,
   filterCategoryMarginRows,
@@ -72,6 +71,24 @@ function tone(value: number | null, target: number): string {
   if (value >= target) return "up";
   if (value < 0) return "dn";
   return "";
+}
+
+/** Local stand-in for the AJ-32 helper the category fee module no longer exports. This panel is not mounted. */
+function resolveCategoryFees(defaults: readonly ChannelFeeRow[], overrides?: readonly ChannelFeeRow[]) {
+  const base = normalizeChannelFees(defaults).slice(0, CALCULATOR_CHANNELS.length);
+  const byKey = new Map<string, ChannelFeeRow>();
+  for (const row of overrides ?? []) {
+    const key = channelKey(row.channel);
+    if (key && !byKey.has(key)) byKey.set(key, row);
+  }
+  let overridden = false;
+  const fees = base.map((row) => {
+    const found = byKey.get(channelKey(row.channel));
+    if (!found) return row;
+    overridden = true;
+    return { ...found, channel: row.channel };
+  });
+  return { fees, overridden };
 }
 
 const STATUS_LABEL: Record<CategoryMarginRow["status"], string> = {

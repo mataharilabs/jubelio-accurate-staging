@@ -56,7 +56,6 @@ export async function categoryMarginData(): Promise<CategoryMarginData> {
       priceMonth: found?.month ?? null,
       srp: row.srp,
       fees: row.fees,
-      feeSource: row.feeSource,
     });
   }
   return {

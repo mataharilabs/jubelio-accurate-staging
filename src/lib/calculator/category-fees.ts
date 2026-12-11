@@ -1,60 +1,55 @@
-import { channelFeeFromDb, normalizeChannelFees, type ChannelFeeRow } from "@/lib/calculator/channel-fees";
+import { channelFeeFromDb, type ChannelFeeRow } from "@/lib/calculator/channel-fees";
 import { CALCULATOR_CHANNELS, channelKey } from "@/lib/domain/profit-calculator";
 
 /**
- * Biaya platform per kategori (AJ-32).
- * channel_fee_defaults is the template. A category can override any channel; a channel the category
- * does not override uses the default row. Products without a category use the defaults.
+ * Biaya platform per kategori (AJ-32, AJ-33).
+ * Fees live only on the category: one row per channel in category_channel_fees, 7 standard channels
+ * (Shopee, TikTok Shop, Tokopedia, Lazada, Blibli, POS, Website). There is no default template any
+ * more: a product without a category, or a category without a full set, has no fees and no margin.
  */
 
-export type FeeSource = "category" | "default";
+export type CategoryFeeRows = Map<string, ChannelFeeRow[]>;
 
-export type CategoryFeeOverrides = Map<string, ChannelFeeRow[]>;
+/** Why a product has (or has no) fees. */
+export type FeeStatus = "ok" | "noCategory" | "incomplete";
 
-export type ResolvedFees = {
+export type CategoryFeeSet = {
+  /** The 7 standard channels in the standard order. A channel with no row is 0 here. */
   fees: ChannelFeeRow[];
-  /** Per standard channel name: where the numbers come from. */
-  sources: Record<string, FeeSource>;
-  /** True when at least one channel uses a category override. */
-  overridden: boolean;
+  /** Standard channels that have no row. */
+  missing: string[];
+  complete: boolean;
 };
 
-/** Override rows for one category, by channelKey. Unknown channel names are dropped. */
-function overrideByKey(overrides: readonly ChannelFeeRow[] | undefined): Map<string, ChannelFeeRow> {
-  const out = new Map<string, ChannelFeeRow>();
-  for (const row of overrides ?? []) {
+/** The category's rows as the 7 standard channels. Unknown channel names are dropped. */
+export function categoryFeeSet(rows?: readonly ChannelFeeRow[]): CategoryFeeSet {
+  const byKey = new Map<string, ChannelFeeRow>();
+  for (const row of rows ?? []) {
     const key = channelKey(row.channel);
-    if (!key || out.has(key)) continue;
-    out.set(key, row);
+    if (key && !byKey.has(key)) byKey.set(key, row);
   }
-  return out;
-}
-
-/** Every standard channel, in the standard order: the category row when there is one, else the default. */
-export function resolveCategoryFees(defaults: readonly ChannelFeeRow[], overrides?: readonly ChannelFeeRow[]): ResolvedFees {
-  const base = normalizeChannelFees(defaults).slice(0, CALCULATOR_CHANNELS.length);
-  const byKey = overrideByKey(overrides);
-  const sources: Record<string, FeeSource> = {};
-  let overridden = false;
-  const fees = base.map((row) => {
-    const found = byKey.get(channelKey(row.channel));
-    sources[row.channel] = found ? "category" : "default";
-    if (!found) return row;
-    overridden = true;
-    return { ...found, channel: row.channel };
+  const missing: string[] = [];
+  const fees = CALCULATOR_CHANNELS.map((channel) => {
+    const found = byKey.get(channelKey(channel));
+    if (!found) {
+      missing.push(channel);
+      return { channel: channel as string, adminPct: 0, paymentPct: 0, servicePct: 0, fixedPerOrder: 0 };
+    }
+    return { ...found, channel: channel as string };
   });
-  return { fees, sources, overridden };
+  return { fees, missing, complete: missing.length === 0 };
 }
 
-/** Fees for one product: its category's overrides on top of the defaults, or the defaults alone. */
-export function feesForCategory(categoryId: string | null | undefined, defaults: readonly ChannelFeeRow[], overrides: CategoryFeeOverrides): ResolvedFees {
-  if (!categoryId) return resolveCategoryFees(defaults);
-  return resolveCategoryFees(defaults, overrides.get(categoryId));
+/** Fee status of a product from its category id and every category's rows. */
+export function feeStatusFor(categoryId: string | null | undefined, rows: CategoryFeeRows): { status: FeeStatus; set: CategoryFeeSet | null } {
+  if (!categoryId) return { status: "noCategory", set: null };
+  const set = categoryFeeSet(rows.get(categoryId));
+  return { status: set.complete ? "ok" : "incomplete", set };
 }
 
 /** Database rows (snake_case) grouped by category_id. */
-export function groupCategoryFeeRows(rows: readonly Record<string, unknown>[]): CategoryFeeOverrides {
-  const out: CategoryFeeOverrides = new Map();
+export function groupCategoryFeeRows(rows: readonly Record<string, unknown>[]): CategoryFeeRows {
+  const out: CategoryFeeRows = new Map();
   for (const row of rows) {
     const categoryId = typeof row.category_id === "string" ? row.category_id : "";
     const fee = channelFeeFromDb(row);
@@ -66,58 +61,39 @@ export function groupCategoryFeeRows(rows: readonly Record<string, unknown>[]): 
   return out;
 }
 
-export type CategoryFeeSave = {
-  categoryId: string;
-  /** Channels saved as category overrides. */
-  fees: ChannelFeeRow[];
-  /** Standard channels that follow the default again (override removed). */
-  inherit: string[];
-};
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function pct(value: unknown): number | null {
-  if (value == null || value === "") return 0;
-  const parsed = typeof value === "number" ? value : Number(value);
+function fieldValue(value: unknown): number | null {
+  if (value == null || (typeof value === "string" && !value.trim())) return 0;
+  const parsed = typeof value === "number" ? value : Number(String(value).trim().replace(",", "."));
   if (!Number.isFinite(parsed) || parsed < 0) return null;
   return parsed;
 }
 
 /**
- * PUT body: { categoryId, channels: [{ channel, override: boolean, adminPct, paymentPct, servicePct, fixedPerOrder }] }.
- * Only the 7 standard channels. A channel with override false goes to inherit.
- * Returns an error message for anything invalid (negative numbers, percent over 100, unknown channel).
+ * The fee list of the category form: exactly the 7 standard channels. A blank field is 0.
+ * Returns an Indonesian error for a missing or unknown channel, a negative or non-numeric number,
+ * or a percent over 100.
  */
-export function parseCategoryFeeSave(body: unknown): CategoryFeeSave | { error: string } {
-  if (!body || typeof body !== "object" || Array.isArray(body)) return { error: "Data biaya kategori tidak valid." };
-  const row = body as Record<string, unknown>;
-  const categoryId = typeof row.categoryId === "string" ? row.categoryId.trim() : "";
-  if (!UUID.test(categoryId)) return { error: "Pilih kategori." };
-  if (!Array.isArray(row.channels)) return { error: "Data biaya kategori tidak valid." };
-  const standard = new Map(CALCULATOR_CHANNELS.map((name) => [channelKey(name), name as string]));
-  const fees: ChannelFeeRow[] = [];
-  const inherit: string[] = [];
-  const seen = new Set<string>();
-  for (const item of row.channels) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) return { error: "Data biaya kategori tidak valid." };
+export function parseFeeSet(raw: unknown): { ok: true; fees: ChannelFeeRow[] } | { ok: false; error: string } {
+  if (!Array.isArray(raw)) return { ok: false, error: "Biaya platform harus diisi untuk 7 channel." };
+  const standard = new Map<string, string>(CALCULATOR_CHANNELS.map((name) => [channelKey(name), name as string]));
+  const found = new Map<string, ChannelFeeRow>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return { ok: false, error: "Data biaya platform tidak valid." };
     const entry = item as Record<string, unknown>;
     const name = standard.get(channelKey(typeof entry.channel === "string" ? entry.channel : ""));
-    if (!name) return { error: "Channel tidak dikenal." };
-    if (seen.has(name)) continue;
-    seen.add(name);
-    if (entry.override !== true) {
-      inherit.push(name);
-      continue;
-    }
-    const adminPct = pct(entry.adminPct);
-    const paymentPct = pct(entry.paymentPct);
-    const servicePct = pct(entry.servicePct);
-    const fixedPerOrder = pct(entry.fixedPerOrder);
-    if (adminPct == null || paymentPct == null || servicePct == null || fixedPerOrder == null) return { error: "Biaya " + name + " tidak boleh negatif." };
-    if (adminPct > 100 || paymentPct > 100 || servicePct > 100) return { error: "Persen biaya " + name + " maksimal 100." };
-    fees.push({ channel: name, adminPct, paymentPct, servicePct, fixedPerOrder });
+    if (!name) return { ok: false, error: "Channel biaya platform tidak dikenal." };
+    if (found.has(name)) return { ok: false, error: "Channel " + name + " terisi dua kali." };
+    const adminPct = fieldValue(entry.adminPct);
+    const paymentPct = fieldValue(entry.paymentPct);
+    const servicePct = fieldValue(entry.servicePct);
+    const fixedPerOrder = fieldValue(entry.fixedPerOrder);
+    if (adminPct == null || paymentPct == null || servicePct == null || fixedPerOrder == null) return { ok: false, error: "Biaya " + name + " harus berupa angka 0 atau lebih." };
+    if (adminPct > 100 || paymentPct > 100 || servicePct > 100) return { ok: false, error: "Persen biaya " + name + " maksimal 100." };
+    found.set(name, { channel: name, adminPct, paymentPct, servicePct, fixedPerOrder });
   }
-  return { categoryId, fees, inherit };
+  const lacking = CALCULATOR_CHANNELS.filter((name) => !found.has(name));
+  if (lacking.length) return { ok: false, error: "Biaya platform belum lengkap: " + lacking.join(", ") + "." };
+  return { ok: true, fees: CALCULATOR_CHANNELS.map((name) => found.get(name) as ChannelFeeRow) };
 }
 
 /**

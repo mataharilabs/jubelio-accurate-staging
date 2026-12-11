@@ -1,3 +1,4 @@
+import type { FeeStatus } from "@/lib/calculator/category-fees";
 import {
   defaultCalculatorInput,
   simulateChannel,
@@ -11,7 +12,7 @@ import {
  * SRP × (1 − discount%), rounded with a visible setting (step and direction).
  * Margin uses the Calculator formula (simulateChannel) with the channel price, the HPP inkl. PPN
  * of the product master, the platform fee of that channel for the product's category
- * (category_channel_fees on top of channel_fee_defaults, AJ-32),
+ * (category_channel_fees, AJ-32/AJ-33; no default fees any more),
  * one unit per order, and no marketing, voucher, affiliate, or packing. Exclude PPN is the same
  * rule as Dashboard and Kategori: price and HPP ÷ 1,11, fees untouched.
  */
@@ -201,10 +202,13 @@ export type PriceListProduct = {
   hpp: number | null;
   /** Saved SRP. Null when none. */
   srp: number | null;
-  /** Platform fees for this product: its category's fees, or the defaults. Missing means the list-wide fees. */
+  /** Platform fees for this product: its category's fees. Missing means the list-wide fees given to the row function. */
   fees?: ChannelFeeInput[];
-  /** Where fees come from. "default" for a product without a category or a category without overrides. */
-  feeSource?: "category" | "default";
+  /**
+   * "noCategory" (Tentukan kategori dulu) and "incomplete" (the category has no full fee set) mean the margin
+   * cannot be estimated: prices still show, margin is empty. Missing or "ok" means margin is calculated.
+   */
+  feeStatus?: FeeStatus;
 };
 
 export type PriceListCell = {
@@ -228,7 +232,8 @@ function cellFor(product: PriceListProduct, srp: number, channel: PriceListChann
   const price = channelPrice(srp, channel, settings);
   const discountPct = channel === "marketplace" ? 0 : clampDiscount(settings.discounts[channel], 0);
   const hasHpp = product.hpp != null && product.hpp > 0;
-  if (!hasHpp) return { channel, price, discountPct, profit: null, marginPct: null, feasible: null };
+  const hasFees = product.feeStatus == null || product.feeStatus === "ok";
+  if (!hasHpp || !hasFees) return { channel, price, discountPct, profit: null, marginPct: null, feasible: null };
   let worst: { profit: number; marginPct: number | null; feasible: boolean } | null = null;
   for (const fee of channelFeeCandidates(channel, settings, product.fees ?? fees)) {
     const row = simulateChannel({
