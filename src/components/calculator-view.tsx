@@ -4,11 +4,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api-client";
 import { ActionButton, reported, reportedOk, Spinner, TableShell } from "@/components/ui/feedback";
 import { Pager, useClientPage, usePageSize } from "@/components/ui/pager";
-import { channelFeesAreZero, normalizeChannelFees, type ChannelFeeRow } from "@/lib/calculator/channel-fees";
+import type { ChannelFeeRow } from "@/lib/calculator/channel-fees";
 import { parseQuantity, percentOverLimitWarnings } from "@/lib/calculator/percent-input";
 import {
   applyHistoryPrefill,
-  CALCULATOR_CHANNELS,
   formatHistoryMonth,
   channelKey,
   defaultCalculatorInput,
@@ -56,7 +55,8 @@ type FormState = {
 };
 
 /** Only these channels are platform fees; Internal and Offline rows stay in the simulation only. */
-const STANDARD_KEYS = new Set<string>(CALCULATOR_CHANNELS.map((channel) => channelKey(channel)));
+type FeeCategory = { id: string; name: string; fees: ChannelFeeRow[]; complete: boolean };
+
 
 const SOURCE_LABEL: Record<CalculatorSource, string> = {
   product: "Data produk",
@@ -122,16 +122,6 @@ function withFees(rows: ChannelForm[], fees: ChannelFeeRow[]): ChannelForm[] {
     if (!seen.has(channelKey(fee.channel))) out.push(toChannelForm(fee));
   }
   return out;
-}
-
-function feeRowsFromForm(rows: ChannelForm[]): ChannelFeeRow[] {
-  return rows.map((row) => ({
-    channel: row.channel,
-    adminPct: parseNum(row.admin),
-    paymentPct: parseNum(row.payment),
-    servicePct: parseNum(row.service),
-    fixedPerOrder: parseNum(row.fixed),
-  }));
 }
 
 function blankForm(): FormState {
@@ -261,11 +251,10 @@ export function CalculatorView() {
   const [picked, setPicked] = useState<Record<string, ScenarioRow>>({});
   const [pageSize, setPageSize, hydrated] = usePageSize("calculator-scenarios", 25);
   const [historyBusy, setHistoryBusy] = useState(false);
-  const [sharedFees, setSharedFees] = useState<ChannelFeeRow[] | null>(null);
-  const [canEditFees, setCanEditFees] = useState(false);
-  const [sharedMissing, setSharedMissing] = useState(false);
-  const [sharedFeeError, setSharedFeeError] = useState("");
-  const [sharedFeeAttempt, setSharedFeeAttempt] = useState(0);
+  const [feeCategories, setFeeCategories] = useState<FeeCategory[]>([]);
+  const [feeCategoriesMissing, setFeeCategoriesMissing] = useState(false);
+  const [feeCategoriesError, setFeeCategoriesError] = useState("");
+  const [feeCategoriesAttempt, setFeeCategoriesAttempt] = useState(0);
   const [productData, setProductData] = useState<CalculatorProductData | null>(null);
   const [productNotes, setProductNotes] = useState<string[]>([]);
   const [listSettings, setListSettings] = useState<PriceListSettings>(defaultPriceListSettings);
@@ -322,30 +311,24 @@ export function CalculatorView() {
     }
   }
 
-  // Biaya platform bersama (juga dipakai Kategori). Hanya mengisi simulasi yang masih kosong.
+  // Daftar kategori dengan biayanya, untuk pilihan "Biaya dari kategori". Biaya diatur di menu Kategori.
   useEffect(() => {
     let cancel = false;
-    setSharedFeeError("");
-    api<{ fees: ChannelFeeRow[]; missing: boolean; canEdit: boolean }>("/api/channel-fees")
+    setFeeCategoriesError("");
+    api<{ categories: FeeCategory[]; missing: boolean }>("/api/category-fees")
       .then((result) => {
         if (cancel) return;
-        const fees = normalizeChannelFees(result.fees);
-        setSharedFees(fees);
-        setCanEditFees(result.canEdit);
-        setSharedMissing(result.missing);
-        setForm((current) => {
-          const pristine = !current.hpp.trim() && !current.price.trim() && channelFeesAreZero(feeRowsFromForm(current.channels));
-          return pristine ? { ...current, channels: channelForms(fees) } : current;
-        });
+        setFeeCategories(result.categories);
+        setFeeCategoriesMissing(result.missing);
       })
       .catch((error: unknown) => {
         if (cancel) return;
-        setSharedFees(null);
-        setSharedMissing(false);
-        setSharedFeeError(error instanceof Error ? error.message : "Gagal memuat biaya bersama.");
+        setFeeCategories([]);
+        setFeeCategoriesMissing(false);
+        setFeeCategoriesError(error instanceof Error ? error.message : "Gagal memuat biaya kategori.");
       });
     return () => { cancel = true; };
-  }, [sharedFeeAttempt]);
+  }, [feeCategoriesAttempt]);
 
   useEffect(() => {
     let cancel = false;
@@ -354,17 +337,6 @@ export function CalculatorView() {
       .catch(() => undefined);
     return () => { cancel = true; };
   }, []);
-
-  async function saveSharedFees() {
-    try {
-      const saved = await api<{ fees: ChannelFeeRow[] }>("/api/channel-fees", { method: "PUT", body: JSON.stringify({ fees: feeRowsFromForm(form.channels).filter((row) => STANDARD_KEYS.has(channelKey(row.channel))) }) });
-      setSharedFees(normalizeChannelFees(saved.fees));
-      setSharedMissing(false);
-      reportedOk("Biaya platform disimpan sebagai biaya default. Kategori tanpa biaya khusus memakai angka ini.");
-    } catch (error) {
-      reported(error, "Gagal menyimpan biaya platform.");
-    }
-  }
 
   const scenarioQuerySeen = useRef("");
   useEffect(() => {
@@ -470,7 +442,7 @@ export function CalculatorView() {
       const filled = productPrefill(toInput(form), data, historyPrice);
       setProductName(data.name);
       setProductNotes(filled.notes);
-      setHistoryNote("Data produk" + (data.categoryName ? ": kategori " + data.categoryName : "") + (filled.basis === "srp" ? ", SRP " + rp(data.srp) : "") + (data.hpp != null ? ", HPP inkl. PPN " + rp(data.hpp) : "") + ". Biaya platform: " + (data.feeSource === "category" ? "biaya kategori" : "biaya default") + ".");
+      setHistoryNote("Data produk" + (data.categoryName ? ": kategori " + data.categoryName : "") + (filled.basis === "srp" ? ", SRP " + rp(data.srp) : "") + (data.hpp != null ? ", HPP inkl. PPN " + rp(data.hpp) : "") + ". Biaya platform: " + (data.feeStatus === "ok" ? "biaya kategori" : data.feeStatus === "incomplete" ? "biaya kategori belum lengkap" : "belum ada, tentukan kategori dulu") + ".");
       setHistoryWarnings([]);
       setFeeSources([]);
       reportedOk("Input diisi dari data produk.");
@@ -744,8 +716,8 @@ export function CalculatorView() {
                   key={option}
                   type="button"
                   className={form.source === option ? "on" : ""}
-                  disabled={historyBusy || (option !== "manual" && !sku)}
-                  title={option === "product" ? "HPP master, SRP dan harga per channel dari Price List, biaya platform dari kategori produk" : option === "history" ? "Harga, diskon, marketing, dan biaya dari penjualan 3 bulan kalender penuh terakhir" : "Ketik semua angka sendiri, misalnya untuk produk baru"}
+                  disabled={historyBusy || (option !== "manual" && !sku) || (option === "product" && !!productData && !productData.categoryId)}
+                  title={option === "product" && productData && !productData.categoryId ? "Tentukan kategori dulu di Master Produk" : option === "product" ? "HPP master, SRP dan harga per channel dari Price List, biaya platform dari kategori produk" : option === "history" ? "Harga, diskon, marketing, dan biaya dari penjualan 3 bulan kalender penuh terakhir" : "Ketik semua angka sendiri, misalnya untuk produk baru"}
                   onClick={() => chooseSource(option)}
                 >
                   {SOURCE_LABEL[option]}
@@ -755,7 +727,7 @@ export function CalculatorView() {
           </div>
           {productData ? <div className="f"><label>Kategori</label><div>{productData.categoryName || <span className="mut">Belum ada kategori</span>}</div></div> : null}
         </div>
-        <p className="small mut mt">Data produk dipakai bila produk sudah punya kategori: HPP dari master, SRP dan harga Website, POS, Internal, Offline dari Price List, biaya platform dari kategori. Tanpa kategori, Calculator memakai Histori 3 bulan. Isi manual untuk produk baru.</p>
+        <p className="small mut mt">Data produk dipakai bila produk sudah punya kategori: HPP dari master, SRP dan harga Website, POS, Internal, Offline dari Price List, biaya platform dari kategori. Produk tanpa kategori: tentukan kategori dulu di Master Produk, atau pakai Histori 3 bulan atau Isi manual.</p>
         {productNotes.map((note) => <div key={note} className="warnbox mt">{note}</div>)}
         {historyNote ? <div className="small mut mt">{historyNote}</div> : null}
         {historyWarnings.map((warning) => <div key={warning} className="badbox mt">{warning}</div>)}
@@ -796,15 +768,26 @@ export function CalculatorView() {
           <b>Biaya platform per channel</b>
           <span className="sp" style={{ flex: 1 }} />
           {productData?.categoryId ? <button type="button" className="btn" title={"Isi biaya dari kategori " + (productData.categoryName ?? "")} onClick={() => setForm((current) => ({ ...current, channels: withFees(current.channels, productData.fees) }))}>Pakai biaya kategori</button> : null}
-          <button type="button" className="btn" disabled={!sharedFees} title="Isi biaya dari biaya default (dipakai kategori yang belum punya biaya khusus)" onClick={() => sharedFees && setForm((current) => ({ ...current, channels: withFees(current.channels, sharedFees) }))}>Pakai biaya default</button>
-          {canEditFees ? <ActionButton className="btn" title="Simpan tabel ini sebagai biaya default. Biaya khusus kategori diatur di menu Kategori." onClick={saveSharedFees}>Simpan sebagai biaya default</ActionButton> : null}
+          <select
+            aria-label="Biaya dari kategori"
+            title="Isi tabel biaya dari biaya platform sebuah kategori (diatur di menu Kategori)"
+            value=""
+            disabled={!feeCategories.length}
+            onChange={(event) => {
+              const picked = feeCategories.find((item) => item.id === event.target.value);
+              if (picked) setForm((current) => ({ ...current, channels: withFees(current.channels, picked.fees) }));
+            }}
+          >
+            <option value="">Biaya dari kategori…</option>
+            {feeCategories.map((item) => <option key={item.id} value={item.id}>{item.name}{item.complete ? "" : " (belum lengkap)"}</option>)}
+          </select>
           <button type="button" className="btn" title="Harga Website, POS, Internal, dan Offline = perkiraan harga jual (SRP) dikurangi diskon channel di Price List. Marketplace = SRP." onClick={priceListChannels}>Harga channel dari price list</button>
           <button type="button" className="btn" title="Semua channel memakai perkiraan harga jual" onClick={clearChannelPrices}>Satu harga untuk semua</button>
           <ActionButton className="btn" disabled={!sku || historyBusy} title={sku ? "Timpa tabel dari settlement 3 bulan terakhir" : "Pilih produk dulu"} onClick={() => applyHistory("fees", sku)}>Isi dari data histori</ActionButton>
         </div>
-        {sharedMissing ? <div className="warnbox mt">Tabel biaya bersama belum dibuat di database (supabase/migrations/0034_aj30_channel_fees_category_margin.sql). Biaya awal semua channel 0 dan tombol simpan bersama belum bisa dipakai.</div> : null}
-        {sharedFeeError ? <div className="badbox mt" role="alert">{sharedFeeError} <button type="button" className="btn sm" onClick={() => setSharedFeeAttempt((attempt) => attempt + 1)}>Coba lagi</button></div> : null}
-        <p className="small mut">Harga jual per channel: kosong berarti memakai perkiraan harga jual (SRP). Tombol Harga channel dari price list mengisi Website, POS, Internal, Offline Tier 1, Offline Tier 2, dan Offline Distributor dari diskon di Price List (Website {formatNumber(listSettings.discounts.website, 2)}%, POS {formatNumber(listSettings.discounts.pos, 2)}%, {OFFLINE_PRICE_CHANNELS.map((id) => channelLabel(id) + " " + formatNumber(listSettings.discounts[id], 2) + "%").join(", ")}). Internal dan Offline tanpa biaya platform kecuali Anda mengisinya. POS dan Website dipakai untuk penjualan di luar marketplace; isi potongan biaya pembayarannya di kolom Pembayaran. Biaya default yang disimpan di sini dipakai kategori yang belum punya biaya khusus (menu Kategori). Persen biaya dihitung dari nilai penjualan. Tetap adalah rupiah sekali per pesanan, termasuk ongkir yang ditanggung penjual. Histori mengisi harga jual, diskon, dan marketing masing-masing dari bulan dengan nilai tertinggi dalam 3 bulan kalender penuh sebelum bulan berjalan. Catatan di atas menyebut bulan tiap isian, misalnya Harga: Okt, Diskon: Nov, Marketing: Sep. Biaya platform memakai bulan settlement terbaru dalam jendela itu yang menutupi minimal setengah pesanan, bukan bulan dengan fee tertinggi. Bulan tanpa settlement tidak menimpa angka yang sudah ada. Pajak dan iklan GMV Max tidak masuk.</p>
+        {feeCategoriesMissing ? <div className="warnbox mt">Tabel biaya kategori belum dibuat di database (supabase/migrations/0036_aj32_category_fees.sql). Isi biaya platform secara manual.</div> : null}
+        {feeCategoriesError ? <div className="badbox mt" role="alert">{feeCategoriesError} <button type="button" className="btn sm" onClick={() => setFeeCategoriesAttempt((attempt) => attempt + 1)}>Coba lagi</button></div> : null}
+        <p className="small mut">Harga jual per channel: kosong berarti memakai perkiraan harga jual (SRP). Tombol Harga channel dari price list mengisi Website, POS, Internal, Offline Tier 1, Offline Tier 2, dan Offline Distributor dari diskon di Price List (Website {formatNumber(listSettings.discounts.website, 2)}%, POS {formatNumber(listSettings.discounts.pos, 2)}%, {OFFLINE_PRICE_CHANNELS.map((id) => channelLabel(id) + " " + formatNumber(listSettings.discounts[id], 2) + "%").join(", ")}). Internal dan Offline tanpa biaya platform kecuali Anda mengisinya. POS dan Website dipakai untuk penjualan di luar marketplace; isi potongan biaya pembayarannya di kolom Pembayaran. Biaya platform tiap kategori diatur di menu Kategori; pilih Biaya dari kategori untuk mengisi tabel ini. Persen biaya dihitung dari nilai penjualan. Tetap adalah rupiah sekali per pesanan, termasuk ongkir yang ditanggung penjual. Histori mengisi harga jual, diskon, dan marketing masing-masing dari bulan dengan nilai tertinggi dalam 3 bulan kalender penuh sebelum bulan berjalan. Catatan di atas menyebut bulan tiap isian, misalnya Harga: Okt, Diskon: Nov, Marketing: Sep. Biaya platform memakai bulan settlement terbaru dalam jendela itu yang menutupi minimal setengah pesanan, bukan bulan dengan fee tertinggi. Bulan tanpa settlement tidak menimpa angka yang sudah ada. Pajak dan iklan GMV Max tidak masuk.</p>
         <TableShell loading={historyBusy}>
           <div className="tscroll">
             <table className="cards">

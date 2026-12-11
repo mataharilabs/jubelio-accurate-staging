@@ -12,7 +12,7 @@ const fees = normalizeChannelFees([
 ]);
 
 function data(patch: Partial<CalculatorProductData> = {}): CalculatorProductData {
-  return { sku: "S-1", name: "Sabun", categoryId: "c1", categoryName: "Sabun Mandi", hpp: 40_000, srp: 100_000, fees, feeSource: "category", settings, srpMissing: false, categoryFeesMissing: false, ...patch };
+  return { sku: "S-1", name: "Sabun", categoryId: "c1", categoryName: "Sabun Mandi", hpp: 40_000, srp: 100_000, fees, feeStatus: "ok", settings, srpMissing: false, categoryFeesMissing: false, ...patch };
 }
 
 describe("per-channel harga jual in the Calculator", () => {
@@ -58,11 +58,11 @@ describe("Calculator: Data produk", () => {
   });
 
   it("uses the history price as SRP when none is saved, and explains missing category, SRP, or HPP", () => {
-    const filled = productPrefill(defaultCalculatorInput(), data({ srp: null, categoryId: null, categoryName: null, feeSource: "default", hpp: null }), 80_000);
+    const filled = productPrefill(defaultCalculatorInput(), data({ srp: null, categoryId: null, categoryName: null, feeStatus: "noCategory", hpp: null }), 80_000);
     expect(filled.basis).toBe("history");
     expect(filled.input.sellingPrice).toBe(80_000);
     expect(filled.input.channels.find((row) => row.channel === "POS")?.sellingPrice).toBe(72_000);
-    expect(filled.notes.join(" ")).toMatch(/belum punya kategori/);
+    expect(filled.notes.join(" ")).toMatch(/Tentukan kategori dulu/);
     expect(filled.notes.join(" ")).toMatch(/SRP belum diisi/);
     expect(filled.notes.join(" ")).toMatch(/belum punya HPP/);
     const none = productPrefill({ ...defaultCalculatorInput(), sellingPrice: 12_345 }, data({ srp: null }), null);

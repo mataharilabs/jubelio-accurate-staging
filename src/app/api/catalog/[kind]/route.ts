@@ -1,41 +1,78 @@
 import { NextResponse } from "next/server";
 import { recordAudit } from "@/lib/access/store";
+import { parseFeeSet } from "@/lib/calculator/category-fees";
 import { AppError } from "@/lib/errors";
-import { fail, requireMaster } from "@/lib/http";
-import { listCatalog, saveCatalog } from "@/lib/products/service";
+import { fail, requireMaster, requirePermission } from "@/lib/http";
+import { catalogOverview, deleteCatalogEntry, restoreCatalogEntry, saveCatalogEntry } from "@/lib/products/catalog-admin";
+import type { CatalogKind } from "@/lib/products/catalog-rules";
+import { listCatalog } from "@/lib/products/service";
 
-function kindOf(value: string): "categories" | "brands" {
+function kindOf(value: string): CatalogKind {
   if (value === "categories" || value === "kategori") return "categories";
   if (value === "brands" || value === "merek") return "brands";
   throw new AppError("Master tidak dikenal.");
 }
 
-export async function GET(_request: Request, context: { params: Promise<{ kind: string }> }) {
+/** Plain list (Master Produk filters), or ?overview=1 with product counts and category fees for the Kategori and Brand screens. */
+export async function GET(request: Request, context: { params: Promise<{ kind: string }> }) {
   try {
-    await requireMaster("products.view");
+    await requirePermission("products.view");
     const { kind } = await context.params;
-    return NextResponse.json(await listCatalog(kindOf(kind)));
+    const savedKind = kindOf(kind);
+    if (new URL(request.url).searchParams.get("overview") === "1") return NextResponse.json(await catalogOverview(savedKind));
+    return NextResponse.json(await listCatalog(savedKind));
   } catch (error) {
     return fail(error);
   }
 }
 
+type Body = { action?: string; id?: string; name?: string; code?: string; note?: string; fees?: unknown; replacementId?: string | null };
+
+/**
+ * action "save" (create, or update when id is set), "delete" (soft delete, replacementId when products use it),
+ * "restore". Products.manage, Super Admin, or Admin.
+ */
 export async function POST(request: Request, context: { params: Promise<{ kind: string }> }) {
   try {
     const session = await requireMaster("products.manage");
     const { kind } = await context.params;
-    const body = await request.json() as { id?: string; name?: string; active?: boolean; replacementId?: string | null; code?: string; note?: string };
     const savedKind = kindOf(kind);
-    await saveCatalog(savedKind, { id: body.id, name: body.name ?? "", active: body.active, replacementId: body.replacementId, code: body.code, note: body.note }, session.email);
+    const body = await request.json() as Body;
+    const action = body.action ?? "save";
+    if (action === "delete") {
+      const result = await deleteCatalogEntry(savedKind, body.id ?? "", body.replacementId ?? null, session.email);
+      await recordAudit({
+        actorEmail: session.email,
+        action: "catalog.delete",
+        entity: savedKind,
+        entityId: body.id ?? "",
+        before: null,
+        after: { moved: result.moved, replacementId: result.replacement?.id ?? null, replacement: result.replacement?.name ?? null },
+      });
+      return NextResponse.json({ ok: true, moved: result.moved, replacement: result.replacement?.name ?? null });
+    }
+    if (action === "restore") {
+      await restoreCatalogEntry(savedKind, body.id ?? "", session.email);
+      await recordAudit({ actorEmail: session.email, action: "catalog.restore", entity: savedKind, entityId: body.id ?? "", before: null, after: { active: true } });
+      return NextResponse.json({ ok: true });
+    }
+    if (action !== "save") throw new AppError("Aksi tidak dikenal.");
+    let fees;
+    if (savedKind === "categories") {
+      const parsed = parseFeeSet(body.fees);
+      if (!parsed.ok) throw new AppError(parsed.error);
+      fees = parsed.fees;
+    }
+    const saved = await saveCatalogEntry(savedKind, { id: body.id, name: body.name ?? "", code: body.code, note: body.note, fees }, session.email);
     await recordAudit({
       actorEmail: session.email,
-      action: body.active === false ? "catalog.delete" : body.id ? "catalog.update" : "catalog.create",
+      action: saved.created ? "catalog.create" : "catalog.update",
       entity: savedKind,
-      entityId: body.id ?? body.name ?? "",
+      entityId: saved.id,
       before: null,
-      after: { name: body.name ?? "", active: body.active ?? true, code: body.code ?? "", note: body.note ?? "" },
+      after: { name: body.name ?? "", code: body.code ?? "", note: body.note ?? "", fees: fees ?? null },
     });
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true, id: saved.id });
   } catch (error) {
     return fail(error);
   }

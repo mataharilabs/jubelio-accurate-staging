@@ -1,3 +1,4 @@
+import type { FeeStatus } from "@/lib/calculator/category-fees";
 import type { ChannelFeeRow } from "@/lib/calculator/channel-fees";
 import { channelKey, type CalculatorInput, type ChannelFeeInput } from "@/lib/domain/profit-calculator";
 import {
@@ -12,7 +13,7 @@ import {
 /**
  * Calculator "Data produk" (AJ-32): HPP from the product master, harga jual from the price list
  * (SRP for marketplaces, SRP minus the channel discount for Website, POS, Internal and Offline),
- * and the platform fees of the product's category. Marketing, discount, voucher, affiliate,
+ * and the platform fees of the product's category (AJ-33: no default fees; without a category there is no fee data). Marketing, discount, voucher, affiliate,
  * packing and quantity stay as the admin typed them: those are the campaign assumptions.
  */
 
@@ -25,9 +26,10 @@ export type CalculatorProductData = {
   hpp: number | null;
   /** Saved SRP. Null without one. */
   srp: number | null;
-  /** Fees of the category, or the defaults. 7 standard channels. */
+  /** Fees of the category, 7 standard channels. Zeros when there is no category or a channel has no row. */
   fees: ChannelFeeRow[];
-  feeSource: "category" | "default";
+  /** "noCategory": Tentukan kategori dulu. "incomplete": the category misses fee rows. */
+  feeStatus: FeeStatus;
   settings: PriceListSettings;
   srpMissing: boolean;
   categoryFeesMissing: boolean;
@@ -61,7 +63,7 @@ export function applyPriceListPrices(channels: readonly ChannelFeeInput[], srp: 
   });
 }
 
-/** The 7 fee channels from the category (or defaults), then Internal and the Offline channels with no fee. */
+/** The 7 fee channels from the category, then Internal and the Offline channels with no fee. */
 export function productChannels(fees: readonly ChannelFeeRow[]): ChannelFeeInput[] {
   const rows: ChannelFeeInput[] = fees.map((fee) => ({
     channel: fee.channel,
@@ -96,8 +98,8 @@ export function productPrefill(current: CalculatorInput, data: CalculatorProduct
   const fallback = historyPrice != null && historyPrice > 0 ? historyPrice : null;
   const base = srp ?? fallback;
   const basis = srp ? "srp" : fallback ? "history" : null;
-  if (!data.categoryId) notes.push("Produk ini belum punya kategori, jadi biaya platform memakai biaya default. Atur kategorinya di Master Produk.");
-  else if (data.feeSource === "default") notes.push("Kategori " + (data.categoryName ?? "") + " belum punya biaya khusus, jadi biaya platform memakai biaya default.");
+  if (!data.categoryId) notes.push("Tentukan kategori dulu di Master Produk. Biaya platform belum ada, jadi margin belum bisa dihitung.");
+  else if (data.feeStatus === "incomplete") notes.push("Biaya platform kategori " + (data.categoryName ?? "") + " belum lengkap. Lengkapi lewat Ubah di menu Kategori; channel tanpa biaya dihitung 0.");
   if (basis === "history") notes.push("SRP belum diisi di Price List. Harga jual tertinggi 3 bulan terakhir dipakai sebagai SRP.");
   if (basis == null) notes.push("SRP belum diisi dan tidak ada penjualan 3 bulan terakhir. Isi harga jual manual.");
   if (data.hpp == null) notes.push("Produk ini belum punya HPP di master. Isi HPP manual.");

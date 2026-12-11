@@ -2,13 +2,10 @@
 
 import { useEffect, useState } from "react";
 import { ActionButton, reported, reportedOk, Spinner, TableShell } from "@/components/ui/feedback";
-import { CategoryMarginPanel } from "@/components/category-margin";
 import { Pager, useClientPage } from "@/components/ui/pager";
 import { api } from "@/lib/api-client";
-import { canMaintainMaster } from "@/lib/auth/permissions";
 import { numId, rp } from "@/lib/format";
 
-type Catalog = { id: string; name: string; active: boolean; code?: string; note?: string; updatedAt?: string | null; updatedBy?: string | null };
 type Product = { sku: string; name: string; categoryId: string | null; categoryName: string | null; brandId: string | null; brandName: string | null; accurateFound: string; hpp: number | null; hppSource: string | null; hppDate: string | null; hppCarried?: boolean; hppUpdatedAt?: string | null; active?: boolean };
 type Rank = { sku?: string; name: string; category?: string; brand?: string; qty: number; net: number; hpp?: number | null; profit?: number | null; carried?: boolean; miss?: boolean };
 type Report = { coverage: { skus: number; withHpp: number; percent: number }; byNet: Rank[]; byQty: Rank[]; byProfit: Rank[]; brandsByNet: Rank[]; brandsByProfit: Rank[]; categoriesByNet: Rank[]; categoriesByProfit: Rank[] };
@@ -225,82 +222,4 @@ export function HppMaster() {
   );
 }
 
-export function CatalogEditor({ kind, title }: { kind: "kategori" | "merek"; title: string }) {
-  const [rows, setRows] = useState<Catalog[]>([]);
-  const [name, setName] = useState("");
-  const [code, setCode] = useState("");
-  const [note, setNote] = useState("");
-  const [q, setQ] = useState("");
-  const [open, setOpen] = useState(false);
-  const [canAdd, setCanAdd] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [dataStatus, setDataStatus] = useState<"active" | "deleted">("active");
-  const [replaceId, setReplaceId] = useState("");
-  const [removing, setRemoving] = useState<Catalog | null>(null);
-  const [marginRefresh, setMarginRefresh] = useState(0);
-  async function load(refreshMargin = false) {
-    setLoading(true);
-    try {
-      setRows(await api<Catalog[]>(`/api/catalog/${kind}`));
-      if (refreshMargin) setMarginRefresh((value) => value + 1);
-    } finally {
-      setLoading(false);
-    }
-  }
-  useEffect(() => {
-    api<{ role?: string; permissions?: string[] }>("/api/auth/me").then((me) => {
-      setCanAdd(canMaintainMaster(me.role ?? "", me.permissions ?? [], "products.manage"));
-    }).catch(() => setCanAdd(false));
-    load().catch((err: Error) => setError(err.message));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kind]);
-  const visible = rows.filter((row) => dataStatus === "deleted" ? !row.active : row.active).filter((row) => {
-    const hay = `${row.name} ${row.code ?? ""} ${row.note ?? ""}`.toLowerCase();
-    return !q.trim() || hay.includes(q.trim().toLowerCase());
-  });
-  const catalogPage = useClientPage(visible, `catalog-${kind}`, 25);
-  return (
-    <div>
-      <div className="pagehead">
-        <div className="desc">Status data <b>Aktif</b> atau <b>Dihapus</b>. Menghapus {title.toLowerCase()} yang masih dipakai wajib memilih pengganti.</div>
-        <div className="actions">{canAdd ? <button className="btn pri" onClick={() => { setName(""); setCode(""); setNote(""); setOpen(true); }}>Tambah</button> : null}</div>
-      </div>
-      {error ? <div className="warnbox">{error}</div> : null}
-      <div className="filterbar">
-        <div className="f grow"><label>Cari</label><input value={q} placeholder={`Nama ${title.toLowerCase()}`} onChange={(event) => { setQ(event.target.value); catalogPage.setPage(0); }} /></div>
-        <div className="f"><label>Status data</label>
-          <select value={dataStatus} onChange={(event) => setDataStatus(event.target.value as "active" | "deleted")}><option value="active">Aktif</option><option value="deleted">Dihapus</option></select>
-        </div>
-      </div>
-      <TableShell loading={loading}><table><thead><tr><th>Nama</th>{kind === "merek" ? <th>Kode</th> : <th>Keterangan</th>}<th>Status data</th><th>Diperbarui</th><th></th></tr></thead><tbody>
-        {catalogPage.shown.map((row) => <tr key={row.id} className={row.active ? "" : "deleted"}><td>{row.name}</td><td>{kind === "merek" ? (row.code || "—") : (row.note || "—")}</td><td>{row.active ? <span className="pill p-ok">Aktif</span> : <span className="pill p-bad">Dihapus</span>}</td><td>{row.updatedAt ? new Date(row.updatedAt).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) : "—"}{row.updatedBy ? <div className="small mut">{row.updatedBy}</div> : null}</td><td>
-          {row.active ? <button className="btn sm danger" onClick={() => { setRemoving(row); setReplaceId(""); }}>Hapus</button> : <ActionButton className="btn sm" onClick={() => api(`/api/catalog/${kind}`, { method: "POST", body: JSON.stringify({ id: row.id, name: row.name, active: true }) }).then(() => { setError(null); reportedOk("Data dipulihkan."); return load(true); }).catch((err: Error) => setError(reported(err, "Gagal memulihkan.")))}>Pulihkan</ActionButton>}
-        </td></tr>)}
-      </tbody></table>
-      <Pager page={catalogPage.page} pageSize={catalogPage.pageSize} total={catalogPage.total} shown={catalogPage.shown.length} onPage={catalogPage.setPage} onPageSize={catalogPage.setPageSize} />
-      </TableShell>
-      {open ? <div className="modal-bg on"><div className="modal">
-        <h2>Tambah {title}</h2>
-        <div className="f mt"><label>Nama {title.toLowerCase()}</label><input value={name} onChange={(event) => setName(event.target.value)} /></div>
-        {kind === "merek" ? <div className="f mt"><label>Kode</label><input value={code} onChange={(event) => setCode(event.target.value)} /></div> : <div className="f mt"><label>Keterangan</label><textarea value={note} onChange={(event) => setNote(event.target.value)} rows={3} /></div>}
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 12 }}>
-          <button className="btn" onClick={() => setOpen(false)}>Batal</button>
-          <ActionButton className="btn pri" onClick={() => api(`/api/catalog/${kind}`, { method: "POST", body: JSON.stringify({ name, code, note }) }).then(() => { setOpen(false); reportedOk(`${title} disimpan.`); return load(true); }).catch((err: Error) => setError(reported(err, "Gagal menyimpan.")))}>Simpan</ActionButton>
-        </div>
-      </div></div> : null}
-      {removing ? <div className="modal-bg on"><div className="modal">
-        <h2>Hapus {title.toLowerCase()} {removing.name}?</h2>
-        <div className="small mut">Jika masih dipakai produk, pilih pengganti. Produk dipindahkan sebelum status menjadi Dihapus.</div>
-        <div className="f mt"><label>Pengganti</label>
-          <select value={replaceId} onChange={(event) => setReplaceId(event.target.value)}><option value="">— tanpa pengganti, hanya jika tidak dipakai —</option>{rows.filter((row) => row.active && row.id !== removing.id).map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}</select>
-        </div>
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 12 }}>
-          <button className="btn" onClick={() => setRemoving(null)}>Batal</button>
-          <ActionButton className="btn danger" onClick={() => api(`/api/catalog/${kind}`, { method: "POST", body: JSON.stringify({ id: removing.id, name: removing.name, active: false, replacementId: replaceId || null }) }).then(() => { setRemoving(null); reportedOk(`${title} dihapus.`); return load(true); }).catch((err: Error) => setError(reported(err, "Gagal menghapus.")))}>Ya, hapus</ActionButton>
-        </div>
-      </div></div> : null}
-      {kind === "kategori" ? <CategoryMarginPanel refresh={marginRefresh} /> : null}
-    </div>
-  );
-}
+export { CatalogEditor } from "@/components/catalog-master";

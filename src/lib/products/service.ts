@@ -94,33 +94,6 @@ function writeFile(db: FileDb) {
   writeFileSync(FILE, JSON.stringify(db));
 }
 
-function moveCatalogProducts(db: FileDb, kind: "categories" | "brands", id: string, replacementId?: string | null) {
-  const field = kind === "brands" ? "brandId" : "categoryId";
-  const used = db.products.filter((row) => row[field] === id);
-  if (!used.length) return;
-  const label = kind === "brands" ? "brand" : "kategori";
-  if (!replacementId || replacementId === id) throw new AppError(`Pilih ${label} pengganti. ${used.length} produk masih memakainya.`);
-  const rows = kind === "brands" ? db.brands : db.categories;
-  const next = rows.find((row) => row.id === replacementId && row.active);
-  if (!next) throw new AppError("Pengganti tidak ditemukan atau sudah dihapus.");
-  for (const product of used) {
-    product[field] = replacementId;
-    if (field === "brandId") product.brandName = next.name;
-    else product.categoryName = next.name;
-  }
-}
-
-async function moveCatalogProductsRemote(kind: "categories" | "brands", id: string, replacementId?: string | null) {
-  const column = kind === "brands" ? "brand_id" : "category_id";
-  const label = kind === "brands" ? "brand" : "kategori";
-  const { count, error } = await client().from("products").select("sku", { count: "exact", head: true }).eq(column, id);
-  if (error) fail(error, "menghitung produk");
-  if (!count) return;
-  if (!replacementId || replacementId === id) throw new AppError(`Pilih ${label} pengganti. ${count} produk masih memakainya.`);
-  const { error: moved } = await client().from("products").update({ [column]: replacementId }).eq(column, id);
-  if (moved) fail(moved, "memindahkan produk");
-}
-
 function withCost(product: ProductRow, costs: CostPoint[], month: string): ProductRow {
   const chosen = costForMonth(costs.filter((row) => row.sku === product.sku), month);
   return {
@@ -144,62 +117,25 @@ function mapCatalog(row: Record<string, unknown>): CatalogItem {
     active: Boolean(row.active),
     code: row.code == null ? "" : String(row.code),
     note: row.note == null ? "" : String(row.note),
-    updatedAt: row.updated_at ? String(row.updated_at) : null,
+    // Rows created before updated_at was filled show their creation time.
+    updatedAt: row.updated_at ? String(row.updated_at) : row.created_at ? String(row.created_at) : null,
     updatedBy: row.updated_by ? String(row.updated_by) : null,
   };
 }
 
 export async function listCatalog(kind: "categories" | "brands"): Promise<CatalogItem[]> {
   if (!supabaseConfigured()) return readFile()[kind].slice().sort((a, b) => a.name.localeCompare(b.name, "id"));
-  const columns = kind === "brands"
-    ? "id, name, active, code, updated_at, updated_by"
-    : "id, name, active, note, updated_at, updated_by";
-  const full = await client().from(kind).select(columns).order("name");
-  if (full.error && /column|schema cache|does not exist/i.test(full.error.message ?? "")) {
-    const basic = await client().from(kind).select("id, name, active").order("name");
-    if (basic.error) fail(basic.error, "membaca master");
-    return (basic.data ?? []).map((row) => mapCatalog(row as Record<string, unknown>));
+  // Newest column set first; an older database (before 0037 added brands.note) falls back to fewer columns.
+  const attempts = kind === "brands"
+    ? ["id, name, active, code, note, created_at, updated_at, updated_by", "id, name, active, code, updated_at, updated_by", "id, name, active"]
+    : ["id, name, active, note, created_at, updated_at, updated_by", "id, name, active, note, updated_at, updated_by", "id, name, active"];
+  for (const columns of attempts) {
+    const result = await client().from(kind).select(columns).order("name");
+    if (result.error && /column|schema cache|does not exist/i.test(result.error.message ?? "")) continue;
+    if (result.error) fail(result.error, "membaca master");
+    return (result.data ?? []).map((row) => mapCatalog(row as unknown as Record<string, unknown>));
   }
-  if (full.error) fail(full.error, "membaca master");
-  return (full.data ?? []).map((row) => mapCatalog(row as Record<string, unknown>));
-}
-
-export async function saveCatalog(kind: "categories" | "brands", input: { id?: string; name: string; active?: boolean; replacementId?: string | null; code?: string; note?: string }, by: string | null): Promise<void> {
-  const name = input.name.trim();
-  if (!name) throw new AppError("Nama tidak boleh kosong.");
-  const now = new Date().toISOString();
-  if (!supabaseConfigured()) {
-    const db = readFile();
-    const rows = db[kind];
-    const existing = rows.find((row) => row.id === input.id || row.name.toLowerCase() === name.toLowerCase());
-    if (existing) {
-      if (input.active === false) moveCatalogProducts(db, kind, existing.id, input.replacementId);
-      existing.name = name;
-      existing.active = input.active ?? existing.active;
-      if (input.code !== undefined) existing.code = input.code.trim();
-      if (input.note !== undefined) existing.note = input.note.trim();
-      existing.updatedAt = now;
-      existing.updatedBy = by;
-    } else rows.push({ id: crypto.randomUUID(), name, active: input.active ?? true, code: input.code?.trim() ?? "", note: input.note?.trim() ?? "", updatedAt: now, updatedBy: by });
-    writeFile(db);
-    return;
-  }
-  if (input.active === false && input.id) await moveCatalogProductsRemote(kind, input.id, input.replacementId);
-  const payload: Record<string, unknown> = { name, active: input.active ?? true, updated_at: now, updated_by: by };
-  if (input.id) payload.id = input.id;
-  else payload.created_by = by;
-  if (kind === "brands" && input.code !== undefined) payload.code = input.code.trim();
-  if (kind === "categories" && input.note !== undefined) payload.note = input.note.trim();
-  const { error } = await client().from(kind).upsert(payload, { onConflict: "name" });
-  if (error && /column|schema cache|does not exist/i.test(error.message ?? "")) {
-    const slim: Record<string, unknown> = { name, active: input.active ?? true };
-    if (input.id) slim.id = input.id;
-    else slim.created_by = by;
-    const again = await client().from(kind).upsert(slim, { onConflict: "name" });
-    if (again.error) fail(again.error, "menyimpan master");
-    return;
-  }
-  if (error) fail(error, "menyimpan master");
+  return fail({ message: "Kolom master tidak terbaca." }, "membaca master");
 }
 
 function mapProduct(row: Record<string, unknown>, costs: { unit_cost?: number; source?: CostSource; period_month?: string; fetched_at?: string }[] = [], month = wibMonth()): ProductRow {
