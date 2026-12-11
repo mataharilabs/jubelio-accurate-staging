@@ -115,7 +115,7 @@ export function Shell({ children, previewPath }: { children: React.ReactNode; pr
   }
 
   const initials = (email || "ML").slice(0, 2).toUpperCase();
-  const current = TITLES[pathname] ?? { crumb: "E-Commerce Dashboard", title: "AsiaCommerce" };
+  const current = TITLES[pathname] ?? (pathname.startsWith("/price-list/") ? TITLES["/price-list"] : pathname.startsWith("/calculator/") ? TITLES["/calculator"] : undefined) ?? { crumb: "E-Commerce Dashboard", title: "AsiaCommerce" };
   const pendingTitle = PENDING_LABEL[pathname];
   const pendingCount = pendingTitle ? pending[pendingTitle.key] : 0;
   const activeHref = LINKS.filter((link) => link.href === "/" ? pathname === "/" : pathname === link.href || (link.href !== "/produk" && pathname.startsWith(link.href))).sort((a, b) => b.href.length - a.href.length)[0]?.href;

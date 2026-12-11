@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { categoryFeeSet } from "@/lib/calculator/category-fees";
+import { categoryFeeSet, orphanCategoryFees, STANDARD_FEE_CHANNELS } from "@/lib/calculator/category-fees";
+import { listFeeChannels } from "@/lib/price-lists/service";
 import { readCategoryFees, writeCategoryFeeSet } from "@/lib/calculator/category-fee-service";
 import type { ChannelFeeRow } from "@/lib/calculator/channel-fees";
 import { eachPage } from "@/lib/db/supabase-paging";
@@ -36,12 +37,16 @@ export type CatalogOverviewRow = CatalogItem & {
   fees?: ChannelFeeRow[];
   /** Categories only: standard channels with no saved row. */
   feesMissingChannels?: string[];
+  /** Categories only: saved fees of channels that were deleted in Master Channel Penjualan. Kept, never dropped. */
+  archivedFees?: ChannelFeeRow[];
 };
 
 export type CatalogOverview = {
   rows: CatalogOverviewRow[];
   /** True when category_channel_fees does not exist (0036 not applied). */
   feesTableMissing: boolean;
+  /** Channels whose platform fee a category needs (master channel penjualan, AJ-34), in order. */
+  feeChannels: string[];
 };
 
 async function productUsage(kind: CatalogKind): Promise<Map<string, { all: number; active: number }>> {
@@ -66,20 +71,21 @@ async function productUsage(kind: CatalogKind): Promise<Map<string, { all: numbe
 /** The master list with product counts (and, for categories, the platform fees). */
 export async function catalogOverview(kind: CatalogKind): Promise<CatalogOverview> {
   // Local file mode (no Supabase, development only): the list, without counts or fees.
-  if (!supabaseConfigured()) return { rows: (await listCatalog(kind)).map((item) => ({ ...item, productCount: 0, activeProductCount: 0 })), feesTableMissing: false };
+  if (!supabaseConfigured()) return { rows: (await listCatalog(kind)).map((item) => ({ ...item, productCount: 0, activeProductCount: 0 })), feesTableMissing: false, feeChannels: STANDARD_FEE_CHANNELS.map((channel) => channel.name) };
   const [items, usage, fees] = await Promise.all([
     listCatalog(kind),
     productUsage(kind),
     kind === "categories" ? readCategoryFees() : Promise.resolve(null),
   ]);
+  const feeChannels = kind === "categories" ? (await listFeeChannels()).channels : [];
   const rows = items.map((item): CatalogOverviewRow => {
     const used = usage.get(item.id);
     const base: CatalogOverviewRow = { ...item, productCount: used?.all ?? 0, activeProductCount: used?.active ?? 0 };
     if (!fees) return base;
-    const set = categoryFeeSet(fees.rows.get(item.id));
-    return { ...base, fees: set.fees, feesMissingChannels: set.missing };
+    const set = categoryFeeSet(fees.rows.get(item.id), feeChannels);
+    return { ...base, fees: set.fees, feesMissingChannels: set.missing, archivedFees: orphanCategoryFees(fees.rows.get(item.id), feeChannels) };
   });
-  return { rows, feesTableMissing: fees?.missing ?? false };
+  return { rows, feesTableMissing: fees?.missing ?? false, feeChannels: feeChannels.map((channel) => channel.name) };
 }
 
 async function refs(kind: CatalogKind): Promise<CatalogRef[]> {

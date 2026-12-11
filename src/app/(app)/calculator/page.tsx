@@ -1,5 +1,5 @@
-import { CalculatorView } from "@/components/calculator-view";
+import { PriceListHome } from "@/components/price-list/home";
 
 export default function Page() {
-  return <CalculatorView />;
+  return <PriceListHome type="calculator" />;
 }
