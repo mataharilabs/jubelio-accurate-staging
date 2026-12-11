@@ -1,5 +1,5 @@
-import { PriceListView } from "@/components/price-list-view";
+import { PriceListHome } from "@/components/price-list/home";
 
 export default function Page() {
-  return <PriceListView />;
+  return <PriceListHome type="price_list" />;
 }

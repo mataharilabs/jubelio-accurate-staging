@@ -5,7 +5,6 @@ import { ActionButton, reported, reportedOk, Spinner, TableShell } from "@/compo
 import { Pager, useClientPage } from "@/components/ui/pager";
 import { api } from "@/lib/api-client";
 import { canMaintainMaster } from "@/lib/auth/permissions";
-import { CALCULATOR_CHANNELS } from "@/lib/domain/profit-calculator";
 import { formatNumber, numId, rp } from "@/lib/format";
 
 /**
@@ -29,7 +28,7 @@ type Item = {
   fees?: FeeRow[];
   feesMissingChannels?: string[];
 };
-type Overview = { rows: Item[]; feesTableMissing: boolean };
+type Overview = { rows: Item[]; feesTableMissing: boolean; feeChannels: string[] };
 type FeeField = { channel: string; admin: string; payment: string; service: string; fixed: string };
 type FormState = { id: string | null; name: string; code: string; note: string; fees: FeeField[]; copyFrom: string };
 
@@ -42,13 +41,13 @@ function formatUpdated(iso?: string | null): string {
   return new Intl.DateTimeFormat("id-ID", { timeZone: WIB, day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(date) + " WIB";
 }
 
-function blankFees(): FeeField[] {
-  return CALCULATOR_CHANNELS.map((channel) => ({ channel: channel as string, admin: "", payment: "", service: "", fixed: "" }));
+function blankFees(channels: readonly string[]): FeeField[] {
+  return channels.map((channel) => ({ channel, admin: "", payment: "", service: "", fixed: "" }));
 }
 
-function feeFields(fees: readonly FeeRow[] | undefined, missing: readonly string[] = []): FeeField[] {
+function feeFields(channels: readonly string[], fees: readonly FeeRow[] | undefined, missing: readonly string[] = []): FeeField[] {
   const byName = new Map((fees ?? []).map((fee) => [fee.channel, fee]));
-  return CALCULATOR_CHANNELS.map((channel) => {
+  return channels.map((channel) => {
     const fee = byName.get(channel);
     if (!fee || missing.includes(channel)) return { channel: channel as string, admin: "", payment: "", service: "", fixed: "" };
     return { channel: channel as string, admin: String(fee.adminPct), payment: String(fee.paymentPct), service: String(fee.servicePct), fixed: String(fee.fixedPerOrder) };
@@ -62,7 +61,7 @@ function Detail({ label, children }: { label: string; children: React.ReactNode 
 export function CatalogEditor({ kind, title }: { kind: Kind; title: string }) {
   const isCategory = kind === "kategori";
   const noun = title.toLowerCase();
-  const [data, setData] = useState<Overview>({ rows: [], feesTableMissing: false });
+  const [data, setData] = useState<Overview>({ rows: [], feesTableMissing: false, feeChannels: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [canEdit, setCanEdit] = useState(false);
@@ -100,11 +99,11 @@ export function CatalogEditor({ kind, title }: { kind: Kind; title: string }) {
   const page = useClientPage(visible, "catalog-" + kind, 25);
 
   function openCreate() {
-    setForm({ id: null, name: "", code: "", note: "", fees: blankFees(), copyFrom: "" });
+    setForm({ id: null, name: "", code: "", note: "", fees: blankFees(data.feeChannels), copyFrom: "" });
   }
 
   function openEdit(row: Item) {
-    setForm({ id: row.id, name: row.name, code: row.code ?? "", note: row.note ?? "", fees: feeFields(row.fees, row.feesMissingChannels), copyFrom: "" });
+    setForm({ id: row.id, name: row.name, code: row.code ?? "", note: row.note ?? "", fees: feeFields(data.feeChannels, row.fees, row.feesMissingChannels), copyFrom: "" });
   }
 
   function setFee(index: number, field: keyof Omit<FeeField, "channel">, value: string) {
@@ -113,7 +112,7 @@ export function CatalogEditor({ kind, title }: { kind: Kind; title: string }) {
 
   function copyFees(sourceId: string) {
     const source = data.rows.find((row) => row.id === sourceId);
-    setForm((current) => current ? { ...current, copyFrom: sourceId, fees: source ? feeFields(source.fees, source.feesMissingChannels) : current.fees } : current);
+    setForm((current) => current ? { ...current, copyFrom: sourceId, fees: source ? feeFields(data.feeChannels, source.fees, source.feesMissingChannels) : current.fees } : current);
   }
 
   async function save() {

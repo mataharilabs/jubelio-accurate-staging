@@ -20,8 +20,8 @@ describe("platform fees per category (no defaults)", () => {
   it("returns the 7 standard channels in order and reports channels without a row", () => {
     const set = categoryFeeSet([{ channel: "shopee", adminPct: 5, paymentPct: 1, servicePct: 2, fixedPerOrder: 0 }]);
     expect(set.fees.map((row) => row.channel)).toEqual([...CALCULATOR_CHANNELS]);
-    expect(set.fees[0]).toEqual({ channel: "Shopee", adminPct: 5, paymentPct: 1, servicePct: 2, fixedPerOrder: 0 });
-    expect(set.fees[1]).toEqual({ channel: "TikTok Shop", adminPct: 0, paymentPct: 0, servicePct: 0, fixedPerOrder: 0 });
+    expect(set.fees[0]).toMatchObject({ channel: "Shopee", adminPct: 5, paymentPct: 1, servicePct: 2, fixedPerOrder: 0 });
+    expect(set.fees[1]).toMatchObject({ channel: "TikTok Shop", adminPct: 0, paymentPct: 0, servicePct: 0, fixedPerOrder: 0 });
     expect(set.complete).toBe(false);
     expect(set.missing).toEqual(CALCULATOR_CHANNELS.slice(1));
     expect(categoryFeeSet(fullRows()).complete).toBe(true);

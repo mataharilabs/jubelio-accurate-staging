@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { recordAudit } from "@/lib/access/store";
 import { parseFeeSet } from "@/lib/calculator/category-fees";
+import { listFeeChannels } from "@/lib/price-lists/service";
 import { AppError } from "@/lib/errors";
 import { fail, requireMaster, requirePermission } from "@/lib/http";
 import { catalogOverview, deleteCatalogEntry, restoreCatalogEntry, saveCatalogEntry } from "@/lib/products/catalog-admin";
@@ -59,7 +60,7 @@ export async function POST(request: Request, context: { params: Promise<{ kind: 
     if (action !== "save") throw new AppError("Aksi tidak dikenal.");
     let fees;
     if (savedKind === "categories") {
-      const parsed = parseFeeSet(body.fees);
+      const parsed = parseFeeSet(body.fees, (await listFeeChannels()).channels);
       if (!parsed.ok) throw new AppError(parsed.error);
       fees = parsed.fees;
     }
