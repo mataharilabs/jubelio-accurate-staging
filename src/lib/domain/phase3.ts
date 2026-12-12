@@ -115,6 +115,13 @@ export type AccurateIntentLabel =
   | "Tidak dikirim (cancel sebelum sync)"
   | "Tidak dikirim (retur sebelum sync)";
 
+/**
+ * What Sync does in Accurate for one queue row.
+ * Cancel: before tutup buku delete the invoice; after tutup buku only Abaikan (block).
+ * Retur: before tutup buku delete the invoice; after tutup buku create a Sales Return.
+ * Cancel/retur ignore everSynced: whether the invoice exists is checked in Accurate at sync time.
+ * The "Tidak dikirim" labels stay in the type for old rows but are no longer produced.
+ */
 export function accurateIntent(input: {
   status: string;
   everSynced: boolean;
@@ -126,8 +133,9 @@ export function accurateIntent(input: {
   const closed = booksClosed(input.orderDay, input.ppnReportDate);
   const cancel = status === "CANCELED" || status === "CANCELLED" || status === "CANCEL";
   const returned = status === "RETURNED";
-  if (cancel && !input.everSynced) return { label: "Tidak dikirim (cancel sebelum sync)", send: false, block: false };
-  if (returned && !input.everSynced) return { label: "Tidak dikirim (retur sebelum sync)", send: false, block: false };
+  // AJ-35: cancel/retur no longer depend on everSynced. Invoices are also created outside the app
+  // (Finance, manual mark Okt-Nov), so the executor looks the invoice up in Accurate first and marks
+  // "Tidak ada faktur di Accurate" when it is missing.
   if (cancel && closed) return { label: "Tidak diproses otomatis", send: false, block: true };
   if (cancel) return { label: "Hapus penjualan", send: false, block: false };
   if (returned && closed) return { label: "Buat Retur penjualan", send: false, block: false };
@@ -225,6 +233,29 @@ export function isBundlePending(row: { confirmedAt?: string | null }): boolean {
   return row.confirmedAt === null;
 }
 
+export const RETURN_CASE_LABELS: Record<ReturnCase, string> = {
+  1: "Case 1 · semua barang kembali",
+  2: "Case 2 · sebagian barang tidak kembali",
+  3: "Case 3 · tidak ada barang yang kembali",
+};
+
+export const RETURN_CASE_REQUIRED = "Retur Case belum dipilih. Pilih Case 1, 2, atau 3 di kolom Status, lalu sync lagi.";
+
+export function isReturnedStatus(status: string | null | undefined): boolean {
+  return (status ?? "").trim().toUpperCase() === "RETURNED";
+}
+
+export function isCancelStatus(status: string | null | undefined): boolean {
+  const value = (status ?? "").trim().toUpperCase();
+  return value === "CANCELED" || value === "CANCELLED" || value === "CANCEL";
+}
+
+/** A RETURNED order must have Case 1, 2, or 3 before it can be synced. */
+export function returnCaseMissing(input: { status: string | null | undefined; returnCase?: number | null }): boolean {
+  if (!isReturnedStatus(input.status)) return false;
+  return input.returnCase !== 1 && input.returnCase !== 2 && input.returnCase !== 3;
+}
+
 export function salesPushEnabled(value = process.env.ACCURATE_SALES_PUSH): boolean {
   return value === "enabled";
 }
@@ -246,10 +277,10 @@ export function buildReturnVersions(
   if (status === "RETURNED" && (input.returnCase !== 1 && input.returnCase !== 2 && input.returnCase !== 3)) {
     return { versions: [], error: "Retur wajib memilih Case 1, 2, atau 3." };
   }
-  const lost = input.lost.filter((line) => line.sku && line.qty > 0);
-  if (status === "RETURNED" && input.returnCase === 2 && !lost.length) {
-    return { versions: [], error: "Case 2 wajib mengisi produk yang hilang." };
-  }
+  // AJ-35: the app never creates the "<no>-R" order. The Jubelio admin creates it (Internal / Barang Hilang,
+  // price 0) and it arrives through the Jubelio pull as a normal order. sibling and lost are ignored.
+  void sibling;
+  void input.lost;
   const original: OrderVersion = {
     ...previous,
     id: crypto.randomUUID(),
@@ -264,60 +295,5 @@ export function buildReturnVersions(
     returnCase: status === "RETURNED" ? input.returnCase : null,
     lines: previous.lines.map((line) => ({ ...line, id: crypto.randomUUID() })),
   };
-  const versions = [original];
-  if (status !== "RETURNED" || input.returnCase === 1) return { versions };
-  const sourceLines = input.returnCase === 3
-    ? previous.lines.map((line) => ({ sku: line.sku, qty: line.qty, name: line.productName }))
-    : lost.map((line) => {
-      const match = previous.lines.find((item) => item.sku === line.sku);
-      return { sku: line.sku, qty: line.qty, name: match?.productName ?? line.sku };
-    });
-  const no = `${previous.noPesanan}-R`;
-  const base = sibling ?? previous;
-  const siblingVersion: OrderVersion = {
-    ...base,
-    id: crypto.randomUUID(),
-    noPesanan: no,
-    versionNo: sibling ? sibling.versionNo + 1 : 1,
-    importId: null,
-    source: "manual_edit",
-    createdAt: input.now,
-    createdBy: input.by,
-    isCurrent: true,
-    channel: LOSS_CHANNEL,
-    storeName: LOSS_STORE,
-    status: "COMPLETED",
-    customerName: previous.customerName,
-    customerCode: previous.customerCode,
-    province: previous.province,
-    city: previous.city,
-    kurir: "—",
-    tanggal: input.now,
-    day: input.now.slice(0, 10),
-    totalDiskon: 0,
-    totalNilaiPesanan: 0,
-    revenue: 0,
-    qty: sourceLines.reduce((sum, line) => sum + line.qty, 0),
-    contentUpdatedAt: input.now,
-    dataStatus: "active",
-    returnCase: null,
-    parentNoPesanan: previous.noPesanan,
-    lossSibling: true,
-    lines: sourceLines.map((line) => ({
-      id: crypto.randomUUID(),
-      sku: line.sku,
-      productName: line.name,
-      qty: line.qty,
-      unitPrice: 0,
-      subTotal: 0,
-      unitDiskon: 0,
-      revenuePerUnit: 0,
-      missingWeight: false,
-      bundleKey: null,
-      unitCogs: null,
-      flags: [],
-    })),
-  };
-  versions.push(siblingVersion);
-  return { versions };
+  return { versions: [original] };
 }

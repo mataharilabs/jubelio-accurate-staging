@@ -29,6 +29,13 @@ export const DAILY_END_OFFSET = 1;
 /** Sunday Vercel cron re-pulls H-4 through H-28, which closes the gap after the daily window. */
 export const WEEKLY_START_OFFSET = 28;
 export const WEEKLY_END_OFFSET = 4;
+/**
+ * AJ-35: the weekly cron also queues a status re-check for H-29 through H-60 (orders up to 60 days back),
+ * behind the weekly job. It uses the same job queue, lease, step budget and Jubelio client limits.
+ */
+export const RECHECK_START_OFFSET = 60;
+export const RECHECK_END_OFFSET = 29;
+export const RECHECK_TRIGGER = "recheck";
 
 export type ScheduleJob = {
   id: string;

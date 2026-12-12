@@ -4,6 +4,7 @@ import {
   accurateIntent,
   booksClosed,
   buildReturnVersions,
+  returnCaseMissing,
   canSoftDeleteOrder,
   carryOrderMeta,
   currentMonthRange,
@@ -103,7 +104,11 @@ describe("phase 3 rules", () => {
     expect(accurateIntent({ status: "CANCELED", everSynced: true, orderDay: "2026-11-02", ppnReportDate: "2026-09-30" }).label).toBe("Hapus penjualan");
     expect(accurateIntent({ status: "CANCELED", everSynced: true, orderDay: "2026-09-01", ppnReportDate: "2026-09-30" }).label).toBe("Tidak diproses otomatis");
     expect(accurateIntent({ status: "RETURNED", everSynced: true, orderDay: "2026-11-02", ppnReportDate: "2026-09-30" }).send).toBe(false);
-    expect(accurateIntent({ status: "RETURNED", everSynced: false, orderDay: "2026-11-02", ppnReportDate: null }).label).toBe("Tidak dikirim (retur sebelum sync)");
+    // AJ-35: cancel/retur no longer depend on everSynced; the invoice is looked up in Accurate at sync time.
+    expect(accurateIntent({ status: "RETURNED", everSynced: false, orderDay: "2026-11-02", ppnReportDate: null }).label).toBe("Hapus penjualan");
+    expect(accurateIntent({ status: "CANCELED", everSynced: false, orderDay: "2026-12-09", ppnReportDate: "2026-09-30" }).label).toBe("Hapus penjualan");
+    expect(accurateIntent({ status: "RETURNED", everSynced: false, orderDay: "2026-09-01", ppnReportDate: "2026-09-30" }).label).toBe("Buat Retur penjualan");
+    expect(accurateIntent({ status: "CANCELED", everSynced: false, orderDay: "2026-09-01", ppnReportDate: "2026-09-30" }).block).toBe(true);
     expect(accurateIntent({ status: "CANCELED", everSynced: true, orderDay: "2026-09-01", ppnReportDate: "2026-09-30" }).block).toBe(true);
     expect(accurateIntent({ status: "COMPLETED", everSynced: false, orderDay: "2026-11-02", lossSibling: true }).label).toBe("Buat penjualan (Barang Hilang)");
     expect(accurateIntent({ status: "COMPLETED", everSynced: false, orderDay: "2026-11-02" }).label).toBe("Buat penjualan");
@@ -163,26 +168,39 @@ describe("phase 3 rules", () => {
     expect(isBundlePending({})).toBe(false);
   });
 
-  it("keeps return prices and builds a zero-price Internal sibling for case 2 and 3", () => {
+  it("keeps return prices and never builds an app-side -R order (the Jubelio admin creates it)", () => {
     const original = version();
-    const partial = buildReturnVersions(original, null, {
-      status: "RETURNED",
-      returnCase: 2,
-      lost: [{ sku: "SKU-1", qty: 1 }],
-      by: "admin",
-      now: "2026-11-04T10:00:00.000Z",
-    });
-    expect(partial.error).toBeUndefined();
-    expect(partial.versions[0].lines[0].unitPrice).toBe(5000);
-    expect(partial.versions[0].returnCase).toBe(2);
-    expect(partial.versions[1].noPesanan).toBe("SO-1-R");
-    expect(partial.versions[1].channel).toBe("Internal");
-    expect(partial.versions[1].storeName).toBe("Barang Hilang");
-    expect(partial.versions[1].lines[0].unitPrice).toBe(0);
-    expect(partial.versions[1].lossSibling).toBe(true);
-    expect(isLossSiblingOrder(partial.versions[1])).toBe(true);
+    for (const returnCase of [1, 2, 3] as const) {
+      const built = buildReturnVersions(original, null, {
+        status: "RETURNED",
+        returnCase,
+        lost: [{ sku: "SKU-1", qty: 1 }],
+        by: "admin",
+        now: "2026-11-04T10:00:00.000Z",
+      });
+      expect(built.error).toBeUndefined();
+      expect(built.versions).toHaveLength(1);
+      expect(built.versions[0].noPesanan).toBe("SO-1");
+      expect(built.versions[0].lines[0].unitPrice).toBe(5000);
+      expect(built.versions[0].returnCase).toBe(returnCase);
+      expect(built.versions.some((item) => item.noPesanan.endsWith("-R") || item.lossSibling)).toBe(false);
+    }
+    const noLost = buildReturnVersions(original, null, { status: "RETURNED", returnCase: 2, lost: [], by: null, now: "2026-11-04T10:00:00.000Z" });
+    expect(noLost.error).toBeUndefined();
     const refused = buildReturnVersions(original, null, { status: "RETURNED", returnCase: null, lost: [], by: null, now: "2026-11-04T10:00:00.000Z" });
     expect(refused.error).toMatch(/Case/);
+    // A -R order pulled from Jubelio (Internal / Barang Hilang) is still recognised and syncs as a normal invoice.
+    expect(isLossSiblingOrder({ noPesanan: "SO-1-R", channel: "Internal", storeName: "Barang Hilang" })).toBe(true);
+    expect(accurateIntent({ status: "COMPLETED", everSynced: false, orderDay: "2026-12-10", lossSibling: true }).send).toBe(true);
+  });
+
+  it("requires a Retur Case before a RETURNED order can sync", () => {
+    expect(returnCaseMissing({ status: "RETURNED", returnCase: null })).toBe(true);
+    expect(returnCaseMissing({ status: "returned", returnCase: undefined })).toBe(true);
+    expect(returnCaseMissing({ status: "RETURNED", returnCase: 1 })).toBe(false);
+    expect(returnCaseMissing({ status: "RETURNED", returnCase: 3 })).toBe(false);
+    expect(returnCaseMissing({ status: "CANCELED", returnCase: null })).toBe(false);
+    expect(returnCaseMissing({ status: "COMPLETED", returnCase: null })).toBe(false);
   });
 
   it("sends Accurate sales only when the guard is exactly enabled", () => {

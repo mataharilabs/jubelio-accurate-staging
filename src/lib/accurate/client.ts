@@ -12,20 +12,34 @@ import {
   encodeBody,
   invoiceListQuery,
   invoiceUrl,
+  parseInvoiceForReturn,
   parseSalesInvoiceDetail,
   readExistingInvoice,
+  readInvoiceById,
   SALES_INVOICE_DETAIL_PATH,
   SALES_INVOICE_LIST_PATH,
   type ExistingInvoice,
   type ExistingInvoiceLine,
   type InvoiceDraft,
+  type InvoiceForReturn,
 } from "@/lib/accurate/invoice";
+import { SALES_RETURN_LIST_PATH, salesReturnListQuery, salesReturnUrl, type SalesReturnDraft } from "@/lib/accurate/sales-return";
 import type { AccurateTokens } from "@/lib/db/types";
 import { accurateEnv } from "@/lib/env";
 import { AppError } from "@/lib/errors";
 
 const ACCOUNT = "https://account.accurate.id";
-export const ACCURATE_SCOPE = "sales_invoice_view sales_invoice_save customer_view customer_save warehouse_view branch_view";
+export const ACCURATE_SCOPE = "sales_invoice_view sales_invoice_save sales_invoice_delete sales_return_view sales_return_save customer_view customer_save warehouse_view branch_view";
+/** Scopes cancel/retur need. A token from before AJ-35 lacks them: reconnect Accurate (Hubungkan Accurate). */
+export const DELETE_SCOPES = ["sales_invoice_delete"] as const;
+export const RETURN_SCOPES = ["sales_return_view", "sales_return_save"] as const;
+
+/** Scopes missing from the stored token for a cancel/retur run. Empty scope text counts as missing. */
+export function missingVoidScopes(scope: string | null | undefined, needs: { delete: boolean; salesReturn: boolean }): string[] {
+  const have = new Set((scope ?? "").split(/[\s,]+/).filter(Boolean));
+  const wanted = [...(needs.delete ? DELETE_SCOPES : []), ...(needs.salesReturn ? RETURN_SCOPES : [])];
+  return wanted.filter((item) => !have.has(item));
+}
 export const CUSTOMER_LIST_PATH = "/accurate/api/customer/list.do";
 export const CUSTOMER_SAVE_PATH = "/accurate/api/customer/save.do";
 
@@ -226,22 +240,100 @@ export async function readSalesInvoiceDetail(
   return parseSalesInvoiceDetail(json);
 }
 
+/**
+ * GET sales-invoice/detail.do?id= to confirm the invoice still exists. Read only.
+ * Null when Accurate answers not found (HTTP 404 or s:false with a not-found message).
+ */
+export async function findSalesInvoiceById(
+  accessToken: string,
+  host: string,
+  session: string,
+  id: string,
+): Promise<ExistingInvoice | null> {
+  const url = invoiceApiUrl(host, SALES_INVOICE_DETAIL_PATH, `id=${encodeURIComponent(id)}`);
+  const response = await fetch(url, {
+    headers: { Authorization: `Bearer ${accessToken}`, "X-Session-ID": session },
+    redirect: "follow",
+    signal: AbortSignal.timeout(45000),
+  });
+  if (response.status === 404) return null;
+  const json = (await response.json().catch(() => ({}))) as AccurateEnvelope;
+  if (!response.ok) throw new AppError(`Accurate menolak permintaan (${response.status}).`);
+  return readInvoiceById(json, id);
+}
+
+/** GET sales-invoice/detail.do?id= with header and lines, for a Sales Return. Read only. */
+export async function readSalesInvoiceForReturn(
+  accessToken: string,
+  host: string,
+  session: string,
+  id: string,
+): Promise<InvoiceForReturn> {
+  const json = await accurateGet(
+    invoiceApiUrl(host, SALES_INVOICE_DETAIL_PATH, `id=${encodeURIComponent(id)}`),
+    accessToken,
+    session,
+  );
+  return parseInvoiceForReturn(json);
+}
+
+/**
+ * sales-invoice/delete.do. The public OpenAPI file documents DELETE with the id as a query parameter.
+ * Accurate's refusal text (for example an invoice that already has a payment) is thrown as is.
+ */
 export async function deleteSalesInvoice(
   accessToken: string,
   host: string,
   session: string,
   accurateId: string,
 ): Promise<{ response: AccurateEnvelope }> {
-  const response = await postForm(deleteInvoiceUrl(host), new URLSearchParams({ id: accurateId }), {
+  const response = await fetch(`${deleteInvoiceUrl(host)}?${new URLSearchParams({ id: accurateId }).toString()}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${accessToken}`, "X-Session-ID": session },
+    redirect: "follow",
+    signal: AbortSignal.timeout(45000),
+  });
+  const json = (await response.json().catch(() => ({}))) as AccurateEnvelope;
+  if (!response.ok || json.s === false) {
+    const detail = Array.isArray(json.d) ? json.d.map(String).join(" ") : typeof json.d === "string" ? json.d : "";
+    throw new AppError(detail || `Accurate menolak penghapusan faktur (${response.status}).`);
+  }
+  return { response: json };
+}
+
+/** sales-return/list.do by exact number. Null when none. Read only. */
+export async function findSalesReturnByNumber(
+  accessToken: string,
+  host: string,
+  session: string,
+  number: string,
+): Promise<ExistingInvoice | null> {
+  const listed = await accurateGet(invoiceApiUrl(host, SALES_RETURN_LIST_PATH, salesReturnListQuery(number)), accessToken, session);
+  return readExistingInvoice(listed, number);
+}
+
+/** sales-return/save.do. Accurate's refusal text is thrown as is. */
+export async function saveSalesReturn(
+  accessToken: string,
+  host: string,
+  session: string,
+  draft: SalesReturnDraft,
+): Promise<{ accurateId: string | null; accurateNumber: string | null }> {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(draft.fields)) params.append(key, value);
+  const response = await postForm(salesReturnUrl(host), params, {
     Authorization: `Bearer ${accessToken}`,
     "X-Session-ID": session,
   });
   const json = (await response.json().catch(() => ({}))) as AccurateEnvelope;
   if (!response.ok || json.s === false) {
-    const detail = Array.isArray(json.d) ? json.d.map(String).join(" ") : `Accurate menolak penghapusan faktur (${response.status}).`;
-    throw new AppError(detail || "Accurate menolak penghapusan faktur.");
+    const detail = Array.isArray(json.d) ? json.d.map(String).join(" ") : typeof json.d === "string" ? json.d : "";
+    throw new AppError(detail || `Accurate menolak Retur Penjualan (${response.status}).`);
   }
-  return { response: json };
+  return {
+    accurateId: json.r?.id == null ? null : String(json.r.id),
+    accurateNumber: json.r?.no || json.r?.number || draft.number,
+  };
 }
 
 function customerUrl(host: string, path: string): string {

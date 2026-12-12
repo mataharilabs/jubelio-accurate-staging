@@ -1117,9 +1117,26 @@ export class SupabaseStore implements DataStore {
         synced_at: createdAt,
       });
       if (error) explain(error, "menyimpan status sync");
-      await this.logSync({ actor: by, action: "sync", noPesanan: item.noPesanan, note });
+      await this.logSync({ actor: by, action: "sync", noPesanan: item.noPesanan, note: item.note || note });
+    }
+    for (const item of items) {
+      if (item.status !== "gagal" || !item.note) continue;
+      await this.logSync({ actor: by, action: "sync", noPesanan: item.noPesanan, note: item.note });
     }
     return batch;
+  }
+
+  async currentStatuses(nos: string[]): Promise<Map<string, string>> {
+    const wanted = [...new Set(nos.filter(Boolean))];
+    const out = new Map<string, string>();
+    if (!wanted.length) return out;
+    const rows = await mapInChunks(wanted, async (slice) => {
+      const { data, error } = await this.sb.from("order_versions").select("no_pesanan,status").in("no_pesanan", slice).eq("is_current", true);
+      if (error) explain(error, "membaca status pesanan");
+      return (data ?? []) as Row[];
+    });
+    for (const row of rows) out.set(str(row.no_pesanan), str(row.status));
+    return out;
   }
 
   async logSync(entry: { actor: string | null; action: "sync" | "ignore" | "blocked"; noPesanan: string; note?: string }): Promise<void> {

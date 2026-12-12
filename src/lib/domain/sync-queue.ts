@@ -89,8 +89,6 @@ export function sqlAccurateAction(input: {
   const closed = Boolean(input.ppnReportDate && input.orderDay) && input.orderDay.slice(0, 10) <= String(input.ppnReportDate).slice(0, 10);
   const cancel = status === "CANCELED" || status === "CANCELLED" || status === "CANCEL";
   const returned = status === "RETURNED";
-  if (cancel && !input.everSynced) return "Tidak dikirim (cancel sebelum sync)";
-  if (returned && !input.everSynced) return "Tidak dikirim (retur sebelum sync)";
   if (cancel && closed) return "Tidak diproses otomatis";
   if (cancel) return "Hapus penjualan";
   if (returned && closed) return "Buat Retur penjualan";

@@ -20,13 +20,14 @@ import {
   bundleMap,
   type PullJob,
 } from "@/lib/jubelio/jobs";
-import { CLAIM_WAIT_MS, detailBatchSize, LEASE_MS, orchestrate, STEP_BUDGET_MS, YIELD_MS } from "@/lib/jubelio/schedule";
+import { CLAIM_WAIT_MS, detailBatchSize, LEASE_MS, orchestrate, RECHECK_TRIGGER, STEP_BUDGET_MS, YIELD_MS } from "@/lib/jubelio/schedule";
 import { rapikan } from "@/lib/cleanup/rapikan";
+import { isRecheckJob, recheckDays, recheckIds, type RecheckListRow } from "@/lib/jubelio/recheck";
 import { rapikanMaps } from "@/lib/sample-data";
 
 const PAGE = 50;
 
-type ListResponse = { data?: Array<{ salesorder_id: number; transaction_date: string }>; totalCount?: number };
+type ListResponse = { data?: RecheckListRow[]; totalCount?: number };
 
 export type PullStep = { job: PullJob; busy: boolean };
 
@@ -121,6 +122,11 @@ async function claimWithRetry(jobId: string, token: string): Promise<{ job: Pull
   }
 }
 
+/** Queue the H-29..H-60 status re-check behind whatever is running. Never writes to Jubelio. */
+export async function queueStatusRecheck(today: string, actor = "cron:recheck"): Promise<PullJob | null> {
+  return beginScheduledPull(RECHECK_TRIGGER, actor, recheckDays(today));
+}
+
 export async function continueRunning(): Promise<PullJob | null> {
   return (await activeRunning()) ?? promoteNext();
 }
@@ -162,8 +168,14 @@ async function listPage(job: PullJob, client: JubelioClient, deadline: number): 
     sort_direction: "ASC",
   }, deadline);
   const rows = data.data ?? [];
-  for (const row of rows) {
-    if (wibDay(row.transaction_date) === job.day) job.pendingIds.push(row.salesorder_id);
+  const sameDay = rows.filter((row) => wibDay(row.transaction_date) === job.day);
+  if (isRecheckJob(job)) {
+    // Status re-check (H-29..H-60): detail only for web orders not yet cancel/retur whose status may have changed.
+    const nos = sameDay.map((row) => (row.salesorder_no ?? "").trim()).filter(Boolean);
+    const current = nos.length ? await (await getStore()).currentStatuses(nos) : new Map<string, string>();
+    job.pendingIds.push(...recheckIds(sameDay, current));
+  } else {
+    for (const row of sameDay) job.pendingIds.push(row.salesorder_id);
   }
   if (rows.length < PAGE) job.listDone = true;
   else job.page += 1;

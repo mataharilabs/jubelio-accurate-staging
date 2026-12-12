@@ -7,7 +7,7 @@ import { api } from "@/lib/api-client";
 import type { AppMeta, SyncReviewRow } from "@/lib/db/types";
 import type { SyncReviewPage } from "@/lib/db/store";
 import { invoiceTotals } from "@/lib/accurate/invoice";
-import { accurateIntent, SYNC_FAILED_REASON, syncReason } from "@/lib/domain/phase3";
+import { accurateIntent, RETURN_CASE_LABELS, RETURN_CASE_REQUIRED, returnCaseMissing, SYNC_FAILED_REASON, syncReason, type ReturnCase } from "@/lib/domain/phase3";
 import { SYNC_COLUMNS, parseSyncSort, toggleSyncSort, type SyncSortField } from "@/lib/domain/sync-sort";
 import { syncLogEmptyText, syncQueueEmptyText } from "@/lib/domain/sync-queue";
 import { rp } from "@/lib/format";
@@ -24,9 +24,71 @@ const ACTIONS = [
   "Hapus penjualan",
   "Buat Retur penjualan",
   "Tidak diproses otomatis",
-  "Tidak dikirim (cancel sebelum sync)",
-  "Tidak dikirim (retur sebelum sync)",
 ];
+
+type SyncResultItem = { noPesanan: string; status: "berhasil" | "gagal"; action: string; error: string | null; note?: string | null };
+
+function isVoidLabel(label: string): boolean {
+  return label === "Hapus penjualan" || label === "Buat Retur penjualan";
+}
+
+function needsCase(item: QueueItem): boolean {
+  return isVoidLabel(item.intent.label) && returnCaseMissing({ status: item.row.current.status, returnCase: item.row.current.returnCase });
+}
+
+function canSync(item: QueueItem): boolean {
+  return !item.intent.block && !item.intent.label.startsWith("Tidak dikirim") && !needsCase(item);
+}
+
+/** Result line after a batch: berhasil, hapus, tidak ada faktur, retur, gagal. */
+export function syncResultText(items: SyncResultItem[]): string {
+  const ok = items.filter((item) => item.status === "berhasil");
+  const failed = items.filter((item) => item.status === "gagal");
+  const missing = ok.filter((item) => item.note === "Tidak ada faktur di Accurate").length;
+  const deleted = ok.filter((item) => item.action === "delete" && item.note !== "Tidak ada faktur di Accurate").length;
+  const returns = ok.filter((item) => (item.note ?? "").startsWith("Retur Penjualan")).length;
+  const parts = [`Sync selesai: ${ok.length} berhasil`];
+  if (deleted) parts.push(`${deleted} faktur dihapus`);
+  if (returns) parts.push(`${returns} Retur Penjualan`);
+  if (missing) parts.push(`${missing} tidak ada faktur di Accurate`);
+  if (failed.length) parts.push(`${failed.length} gagal (lihat kolom Alasan per pesanan)`);
+  return `${parts.join(", ")}.`;
+}
+
+function VoidSummary({ items }: { items: QueueItem[] }) {
+  const deletes = items.filter((item) => item.intent.label === "Hapus penjualan");
+  const returns = items.filter((item) => item.intent.label === "Buat Retur penjualan");
+  if (!deletes.length && !returns.length) return null;
+  const sum = (rows: QueueItem[]) => rows.reduce((total, item) => total + (item.row.current.revenue ?? 0), 0);
+  const table = (title: string, rows: QueueItem[]) => rows.length ? (
+    <div className="mt">
+      <div className="small"><b>{title}: {rows.length} pesanan</b> · nilai {rp(sum(rows))}</div>
+      <div className="tscroll" style={{ maxHeight: 180 }}>
+        <table className="small">
+          <thead><tr><th>No pesanan</th><th>Status</th><th>Tgl</th><th className="n">Nilai</th></tr></thead>
+          <tbody>
+            {rows.map((item) => (
+              <tr key={item.row.noPesanan}>
+                <td>{item.row.noPesanan}</td>
+                <td>{item.row.current.status}{item.row.current.returnCase ? ` · Case ${item.row.current.returnCase}` : ""}</td>
+                <td>{item.row.day}</td>
+                <td className="n">{rp(item.row.current.revenue)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  ) : null;
+  return (
+    <div className="warnbox mt">
+      <div><b>Ringkasan cancel/retur:</b> {deletes.length} faktur akan dihapus, {returns.length} Retur Penjualan akan dibuat.</div>
+      <div className="small">Setiap faktur dibaca dulu di Accurate. Bila faktur tidak ada, pesanan ditandai &quot;Tidak ada faktur di Accurate&quot; tanpa perubahan apa pun. Bila Accurate menolak (misalnya faktur sudah ada pelunasan), error tampil per pesanan dan pesanan lain tetap diproses. Penghapusan faktur tidak bisa dibatalkan.</div>
+      {table("Hapus faktur (belum tutup buku)", deletes)}
+      {table("Buat Retur Penjualan (sudah tutup buku)", returns)}
+    </div>
+  );
+}
 
 function stamp(value?: string | null) {
   if (!value) return "—";
@@ -194,7 +256,8 @@ export function SyncView() {
 
   const logPage = useClientPage(log, "sync-log", 50);
   const chosen = [...selected.values()];
-  const syncable = chosen.filter((item) => !item.intent.block && !item.intent.label.startsWith("Tidak dikirim"));
+  const syncable = chosen.filter(canSync);
+  const waitingCase = chosen.filter(needsCase).length;
   const salesPush = meta?.salesPush === true;
   const databaseId = meta?.accurateDatabaseId ?? "";
   const databaseLabel = alias && databaseId ? `${alias} (${databaseId})` : databaseId;
@@ -243,12 +306,29 @@ export function SyncView() {
     }
   }
 
+  async function chooseCase(noPesanan: string, value: string) {
+    const returnCase = Number(value) as ReturnCase;
+    if (returnCase !== 1 && returnCase !== 2 && returnCase !== 3) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api("/api/orders/return", { method: "POST", body: JSON.stringify({ noPesanan, status: "RETURNED", returnCase }) });
+      setMessage(reportedOk(`Retur Case ${returnCase} disimpan untuk ${noPesanan}.`));
+      await loadRef.current();
+    } catch (err) {
+      setError(reported(err, "Gagal menyimpan Retur Case."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function syncNow(nos: string[]) {
     setBusy(true);
     setError(null);
     try {
-      await api("/api/sync/execute", { method: "POST", body: JSON.stringify({ nos }) });
-      setMessage(reportedOk("Sync selesai."));
+      const hasVoid = detailsFor(nos).some((item) => isVoidLabel(item.intent.label));
+      const result = await api<{ items?: SyncResultItem[] }>("/api/sync/execute", { method: "POST", body: JSON.stringify({ nos, confirmVoid: hasVoid }) });
+      setMessage(reportedOk(syncResultText(result.items ?? [])));
       setConfirm(null);
       setSelected(new Map());
       await loadRef.current();
@@ -289,7 +369,7 @@ export function SyncView() {
         <div className="desc">Hanya pesanan yang <b>Tgl Updated lebih baru dari Tgl Synced</b> (atau belum pernah sync), dan bukan Dihapus. Setelah Sync atau Abaikan, pesanan hilang dari daftar. Tutup buku mengikuti tanggal lapor PPN terakhir{ppn ? <> (<b>{ppn}</b>)</> : null}.</div>
         <div className="actions">
           <span className="small mut">Terakhir sync: <b>{lastLabel}</b></span>
-          <button className="btn pri" disabled={!syncable.length || busy} onClick={() => setConfirm(syncable.map((item) => item.row.noPesanan))}>Sync ke Accurate ({syncable.length})</button>
+          <button className="btn pri" disabled={!syncable.length || busy} title={waitingCase ? `${waitingCase} retur belum punya Case dan tidak ikut.` : undefined} onClick={() => setConfirm(syncable.map((item) => item.row.noPesanan))}>Sync ke Accurate ({syncable.length})</button>
           <ActionButton className="btn" disabled={!chosen.length || busy} onClick={() => ignore(chosen.map((item) => item.row.noPesanan))}>Abaikan Sync ({chosen.length})</ActionButton>
           <button className="btn" onClick={() => setRulesOpen(true)}>Aturan Accurate</button>
         </div>
@@ -337,7 +417,18 @@ export function SyncView() {
                     <td data-label="Tgl">{row.day}</td>
                     <td data-label="Toko">{row.current.storeName}</td>
                     <td data-label="Channel">{row.current.channel}</td>
-                    <td data-label="Status">{row.current.status}{row.current.returnCase ? <div className="small mut">Case {row.current.returnCase}</div> : null}</td>
+                    <td data-label="Status">
+                      {row.current.status}
+                      {row.current.status.trim().toUpperCase() === "RETURNED" ? (
+                        <div>
+                          <select className={row.current.returnCase ? "small" : "small warn"} aria-label={`Retur Case ${row.noPesanan}`} value={row.current.returnCase ? String(row.current.returnCase) : ""} disabled={busy} onChange={(event) => { chooseCase(row.noPesanan, event.target.value).catch(() => undefined); }}>
+                            <option value="" disabled>Pilih Case…</option>
+                            {([1, 2, 3] as const).map((value) => <option key={value} value={value}>{RETURN_CASE_LABELS[value]}</option>)}
+                          </select>
+                          {!row.current.returnCase ? <div className="small" style={{ color: "var(--bad, #b42318)" }}>Wajib pilih Case sebelum sync</div> : null}
+                        </div>
+                      ) : null}
+                    </td>
                     <td data-label="Revenue" className="n">{rp(row.current.revenue)}</td>
                     <td data-label="Alasan">
                       <span className={`pill ${why === SYNC_FAILED_REASON ? "p-bad" : "p-warn"}`} title={row.lastSyncError || undefined}>{why}</span>
@@ -348,7 +439,7 @@ export function SyncView() {
                     <td data-label="Updated">{stamp(row.current.contentUpdatedAt)}</td>
                     <td data-label="Synced">{stamp(row.syncedAt)}</td>
                     <td className="nowrap">
-                      <button className="btn sm pri" disabled={busy || intent.block || intent.label.startsWith("Tidak dikirim")} title={intent.block ? "Sudah tutup buku — hanya Abaikan" : intent.label.startsWith("Tidak dikirim") ? "Tidak dikirim. Gunakan Abaikan." : "Sync"} onClick={() => setConfirm([row.noPesanan])}>Sync</button>
+                      <button className="btn sm pri" disabled={busy || !canSync({ row, intent, why })} title={intent.block ? "Sudah tutup buku — hanya Abaikan" : needsCase({ row, intent, why }) ? RETURN_CASE_REQUIRED : intent.label.startsWith("Tidak dikirim") ? "Tidak dikirim. Gunakan Abaikan." : "Sync"} onClick={() => setConfirm([row.noPesanan])}>Sync</button>
                       <ActionButton className="btn sm" disabled={busy} onClick={() => ignore([row.noPesanan])}>Abaikan</ActionButton>
                     </td>
                   </tr>
@@ -395,17 +486,23 @@ export function SyncView() {
           <div className="modal">
             <h2>Sync {confirm.length} pesanan ke Accurate?</h2>
             {!meta ? <div className="small mut">Memeriksa status pengiriman…</div> : null}
-            {meta && salesPush && databaseId ? <div className="note mt">Data AKAN dikirim ke Accurate (database {databaseLabel}). Cancel yang sudah tutup buku tidak masuk tombol ini.</div> : null}
+            {meta && salesPush && databaseId ? <div className="note mt">Data AKAN dikirim ke Accurate (database {databaseLabel}). Cancel yang sudah tutup buku dan retur tanpa Case tidak masuk tombol ini.</div> : null}
             {meta && salesPush && !databaseId ? <div className="warnbox mt">ID database Accurate kosong. Sync ditahan sampai database diisi di Koneksi Accurate.</div> : null}
             {meta && !salesPush ? <div className="small mut">Tidak ada data yang dikirim selama ACCURATE_SALES_PUSH belum enabled. Cancel yang sudah tutup buku tidak masuk tombol ini.</div> : null}
             {meta && !salesPush ? <div className="warnbox mt">Guard penjualan masih aktif. Accurate production tidak menerima penjualan, cancel, atau retur dari tombol ini.</div> : null}
-            <InvoicePreview rows={detailsFor(confirm).map((item) => ({
+            <VoidSummary items={detailsFor(confirm)} />
+            <InvoicePreview rows={detailsFor(confirm).filter((item) => !isVoidLabel(item.intent.label)).map((item) => ({
               noPesanan: item.row.noPesanan,
               total: invoiceTotals(item.row.current).net,
             }))} />
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
               <button className="btn" onClick={() => setConfirm(null)}>Batal</button>
-              <ActionButton className="btn pri" disabled={busy || (salesPush && !databaseId)} onClick={() => syncNow(confirm)}>Sync sekarang</ActionButton>
+              <ActionButton className="btn pri" disabled={busy || (salesPush && !databaseId)} onClick={() => syncNow(confirm)}>{(() => {
+                const items = detailsFor(confirm);
+                const deletes = items.filter((item) => item.intent.label === "Hapus penjualan").length;
+                const returns = items.filter((item) => item.intent.label === "Buat Retur penjualan").length;
+                return deletes || returns ? `Ya, proses (${deletes} hapus faktur, ${returns} retur)` : "Sync sekarang";
+              })()}</ActionButton>
             </div>
           </div>
         </div>
@@ -415,11 +512,11 @@ export function SyncView() {
           <div className="modal" style={{ width: 760 }}>
             <h2>Aturan ke Accurate · Cancel / Retur / Tutup buku</h2>
             <ol className="rules">
-              <li>Cancel belum tutup buku: status CANCELED di web, penjualan dihapus saat sync. Tidak di-soft-delete. {salesPush ? "Pengiriman penjualan sedang aktif." : "Pengiriman masih ditahan guard."}</li>
+              <li>Cancel belum tutup buku: faktur di Accurate dihapus saat sync. Faktur dibaca dulu; bila tidak ada, pesanan ditandai &quot;Tidak ada faktur di Accurate&quot;. {salesPush ? "Pengiriman penjualan sedang aktif." : "Pengiriman masih ditahan guard."}</li>
               <li>Cancel sudah tutup buku: tidak diproses otomatis. Hanya Abaikan, lalu Finance menangani manual.</li>
-              <li>Retur Case 1: harga web tetap. Belum tutup buku = hapus penjualan. Sudah tutup buku = buat Retur.</li>
-              <li>Retur Case 2 dan 3: pesanan asal tetap berharga. Pesanan -R harga 0, channel Internal, toko Barang Hilang, masuk sebagai penjualan biasa.</li>
-              <li>Cancel atau retur yang belum pernah sync tidak dikirim. Keluarkan dengan Abaikan.</li>
+              <li>Retur wajib memilih Case 1, 2, atau 3 di kolom Status sebelum sync. Harga web tetap. Belum tutup buku = faktur dihapus. Sudah tutup buku = dibuat Retur Penjualan (RJ-nomor pesanan) yang merujuk faktur asal, gudang Utama, cabang kosong.</li>
+              <li>Retur Case 2 dan 3: pesanan asal diproses sama seperti Case 1. Pesanan -R dibuat admin di Jubelio (channel Internal, toko Barang Hilang, harga 0), lalu masuk lewat tarikan Jubelio dan sync sebagai penjualan biasa. Aplikasi tidak membuat pesanan -R.</li>
+              <li>Sebelum menghapus faktur atau membuat retur, muncul ringkasan jumlah, nomor pesanan, dan nilai. Proses hanya jalan setelah dikonfirmasi. Bila Accurate menolak satu pesanan, error tampil per pesanan dan pesanan lain tetap diproses.</li>
             </ol>
             <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}><button className="btn pri" onClick={() => setRulesOpen(false)}>Mengerti</button></div>
           </div>
