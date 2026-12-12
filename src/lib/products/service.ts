@@ -19,6 +19,7 @@ import {
   type ProductPage,
 } from "@/lib/products/master-list";
 import { costForMonth, latestRecordedCost, monthStart, type CostPoint, type CostSource } from "@/lib/products/cost";
+import type { HppMode, HppReading, HppSummary, HppWrite } from "@/lib/products/hpp-refresh";
 import { matchesProductQuery, type ProductFilter } from "@/lib/products/query";
 import { bundleProtectedSkus, supersededSkus } from "@/lib/products/superseded";
 
@@ -61,6 +62,14 @@ export type HppRun = {
   months: string[];
   leaseToken: string | null;
   leaseUntil: string | null;
+  /** AJ-40. cron/gaps/refresh write as they read. preview reads one month and writes only after Terapkan. */
+  mode: HppMode;
+  targetMonth: string | null;
+  summary: HppSummary | null;
+  /** Raw Accurate answers while a preview is reading. Only loaded for the run being advanced. */
+  readings: HppReading[];
+  /** Rows an apply writes. Only loaded for apply. */
+  writes: HppWrite[];
 };
 
 type FileDb = { categories: CatalogItem[]; brands: CatalogItem[]; products: ProductRow[]; costs: CostPoint[]; runs: HppRun[] };
@@ -635,19 +644,48 @@ function mapRun(row: Record<string, unknown>): HppRun {
     months: Array.isArray(row.months) ? row.months.map(String) : [],
     leaseToken: row.lease_token || row.leaseToken ? String(row.lease_token ?? row.leaseToken) : null,
     leaseUntil: row.lease_until || row.leaseUntil ? String(row.lease_until ?? row.leaseUntil) : null,
+    mode: row.mode === "preview" || row.mode === "refresh" || row.mode === "gaps" || row.mode === "cron" ? row.mode : row.trigger === "cron" ? "cron" : "gaps",
+    targetMonth: row.target_month || row.targetMonth ? monthStart(String(row.target_month ?? row.targetMonth)) : null,
+    summary: row.summary && typeof row.summary === "object" ? row.summary as HppSummary : null,
+    readings: Array.isArray(row.readings) ? row.readings as HppReading[] : [],
+    writes: Array.isArray(row.writes) ? row.writes as HppWrite[] : [],
   };
 }
 
-export async function listHppRuns(limit = 8): Promise<HppRun[]> {
-  if (!supabaseConfigured()) return readFile().runs.slice(0, limit);
-  const { data, error } = await client().from("hpp_sync_runs").select("*").order("started_at", { ascending: false }).limit(limit);
-  if (error) fail(error, "membaca sync HPP");
-  return (data ?? []).map((row) => mapRun(row as Record<string, unknown>));
+/** The run list sent to the browser carries the summary but not the raw readings or the rows to write. */
+function slimRun(run: HppRun): HppRun {
+  return { ...run, readings: [], writes: [] };
 }
 
+export async function listHppRuns(limit = 8, full = false): Promise<HppRun[]> {
+  if (!supabaseConfigured()) return readFile().runs.slice(0, limit).map((run) => full ? hydrateRun(run) : slimRun(hydrateRun(run)));
+  const { data, error } = await client().from("hpp_sync_runs").select("*").order("started_at", { ascending: false }).limit(limit);
+  if (error) fail(error, "membaca sync HPP");
+  return (data ?? []).map((row) => {
+    const run = mapRun(row as Record<string, unknown>);
+    return full ? run : slimRun(run);
+  });
+}
+
+/** Runs saved before AJ-40 in the local file have no mode. */
+function hydrateRun(run: HppRun): HppRun {
+  return mapRun(run as unknown as Record<string, unknown>);
+}
+
+/** The newest run with everything the advance and apply steps need. */
 export async function latestHppRun(): Promise<HppRun | null> {
-  const runs = await listHppRuns(1);
+  const runs = await listHppRuns(1, true);
   return runs[0] ?? null;
+}
+
+export async function getHppRun(id: string): Promise<HppRun | null> {
+  if (!supabaseConfigured()) {
+    const run = readFile().runs.find((row) => row.id === id);
+    return run ? hydrateRun(run) : null;
+  }
+  const { data, error } = await client().from("hpp_sync_runs").select("*").eq("id", id).maybeSingle();
+  if (error) fail(error, "membaca sync HPP");
+  return data ? mapRun(data as Record<string, unknown>) : null;
 }
 
 export async function listCostCoverage(): Promise<{ sku: string; periodMonth: string }[]> {
@@ -666,7 +704,7 @@ export async function saveHppRun(run: HppRun): Promise<void> {
     writeFile(db);
     return;
   }
-  const { error } = await client().from("hpp_sync_runs").upsert({
+  const base = {
     id: run.id,
     status: run.status,
     trigger: run.trigger,
@@ -682,8 +720,90 @@ export async function saveHppRun(run: HppRun): Promise<void> {
     months: run.months,
     lease_token: run.leaseToken,
     lease_until: run.leaseUntil,
+  };
+  const { error } = await client().from("hpp_sync_runs").upsert({
+    ...base,
+    mode: run.mode,
+    target_month: run.targetMonth,
+    summary: run.summary,
+    readings: run.readings.length ? run.readings : null,
+    writes: run.writes.length ? run.writes : null,
   });
-  if (error) fail(error, "menyimpan sync HPP");
+  if (!error) return;
+  // Before migration 0041 the new columns do not exist. Cron and manual syncs keep working without them.
+  if (hppColumnsMissing(error)) {
+    if (run.mode === "preview") throw new AppError(HPP_REFRESH_MIGRATION);
+    const old = await client().from("hpp_sync_runs").upsert(base);
+    if (!old.error) return;
+    fail(old.error, "menyimpan sync HPP");
+  }
+  fail(error, "menyimpan sync HPP");
+}
+
+export const HPP_REFRESH_MIGRATION = "Refresh HPP per bulan butuh migrasi 0041_aj40_hpp_refresh.sql. Jalankan dulu di SQL Editor.";
+
+function hppColumnsMissing(error: { message?: string; code?: string }): boolean {
+  return error.code === "PGRST204" || error.code === "42703" || /column .*(mode|target_month|summary|readings|writes)/i.test(error.message ?? "");
+}
+
+/** Every stored cost row for these months, both sources, with fetch time. Paged, so it is not cut at 1000 rows. */
+export async function listCostRows(months: string[]): Promise<CostPoint[]> {
+  const wanted = [...new Set(months.map(monthStart))];
+  if (!wanted.length) return [];
+  if (!supabaseConfigured()) {
+    return readFile().costs.filter((row) => wanted.includes(monthStart(row.periodMonth))).map((row) => ({ ...row, periodMonth: monthStart(row.periodMonth) }));
+  }
+  const sb = client();
+  const rows = await pageQuery<Record<string, unknown>>("membaca HPP", (from, to) =>
+    sb.from("product_costs").select("sku, period_month, unit_cost, source, fetched_at").in("period_month", wanted).order("id").range(from, to));
+  return rows.map((row) => ({
+    sku: String(row.sku),
+    periodMonth: monthStart(String(row.period_month)),
+    unitCost: Number(row.unit_cost),
+    source: row.source === "manual" ? "manual" as const : "accurate" as const,
+    fetchedAt: String(row.fetched_at ?? ""),
+  }));
+}
+
+/**
+ * Writes Accurate values for one month in batches. The Accurate row is written first, then the manual
+ * row for the same SKU and month is removed, so a failure in between leaves the manual value in place
+ * and the apply can simply be repeated. Reads Accurate nothing and writes nothing to Accurate.
+ */
+export async function writeAccurateCosts(rows: { sku: string; unitCost: number; itemId: string | null }[], runId: string, periodMonth: string): Promise<number> {
+  const month = monthStart(periodMonth);
+  if (!rows.length) return 0;
+  const now = new Date().toISOString();
+  if (!supabaseConfigured()) {
+    const db = readFile();
+    const skus = new Set(rows.map((row) => row.sku));
+    db.costs = db.costs.filter((row) => !(skus.has(row.sku) && monthStart(row.periodMonth) === month));
+    for (const row of rows) {
+      db.costs.push({ sku: row.sku, periodMonth: month, unitCost: row.unitCost, source: "accurate", fetchedAt: now });
+      const product = db.products.find((item) => item.sku === row.sku);
+      if (product) product.accurateFound = "true";
+    }
+    writeFile(db);
+    return rows.length;
+  }
+  const sb = client();
+  for (let index = 0; index < rows.length; index += 200) {
+    const slice = rows.slice(index, index + 200);
+    const skus = slice.map((row) => row.sku);
+    const inserted = await sb.from("product_costs").upsert(
+      slice.map((row) => ({ sku: row.sku, period_month: month, unit_cost: row.unitCost, source: "accurate", fetched_at: now, sync_run_id: runId })),
+      { onConflict: "sku,period_month,source" },
+    );
+    if (inserted.error) fail(inserted.error, "menyimpan HPP Accurate");
+    const removed = await sb.from("product_costs").delete().eq("period_month", month).eq("source", "manual").in("sku", skus);
+    if (removed.error) fail(removed.error, "mengganti HPP manual");
+    for (const row of slice) {
+      if (!row.itemId) continue;
+      const marked = await sb.from("products").update({ accurate_found: "true", accurate_item_id: row.itemId, updated_at: now }).eq("sku", row.sku).neq("accurate_found", "true");
+      if (marked.error) fail(marked.error, "menandai produk Accurate");
+    }
+  }
+  return rows.length;
 }
 
 const PRODUCT_MIGRATION = "Jalankan supabase/migrations/0024_product_master.sql di SQL Editor.";
@@ -798,14 +918,15 @@ export async function fetchProductFeeRates(sku: string, from: string, to: string
   return rows.map(mapFeeRateRow).filter((row): row is ProductFeeAggregate => row != null);
 }
 
-export async function recordAccurateCost(sku: string, unitCost: number, runId: string, found: boolean, itemId: string | null, periodMonth: string): Promise<void> {
+/** keepManual: the daily job stores the Accurate value but never removes a manual row. */
+export async function recordAccurateCost(sku: string, unitCost: number, runId: string, found: boolean, itemId: string | null, periodMonth: string, options: { keepManual?: boolean } = {}): Promise<void> {
   const month = monthStart(periodMonth);
   if (!supabaseConfigured()) {
     const db = readFile();
     const product = db.products.find((row) => row.sku === sku);
     if (product) product.accurateFound = found ? "true" : "false";
     if (found) {
-      db.costs = db.costs.filter((row) => !(row.sku === sku && row.periodMonth === month));
+      db.costs = db.costs.filter((row) => !(row.sku === sku && row.periodMonth === month && !(options.keepManual && row.source === "manual")));
       db.costs.push({ sku, periodMonth: month, unitCost, source: "accurate", fetchedAt: new Date().toISOString() });
     }
     writeFile(db);
@@ -819,7 +940,7 @@ export async function recordAccurateCost(sku: string, unitCost: number, runId: s
   }).eq("sku", sku);
   if (error) fail(error, "menandai produk Accurate");
   if (!found) return;
-  await sb.from("product_costs").delete().eq("sku", sku).eq("period_month", month).eq("source", "manual");
+  if (!options.keepManual) await sb.from("product_costs").delete().eq("sku", sku).eq("period_month", month).eq("source", "manual");
   const inserted = await sb.from("product_costs").upsert({
     sku, period_month: month, unit_cost: unitCost, source: "accurate", fetched_at: new Date().toISOString(), sync_run_id: runId,
   }, { onConflict: "sku,period_month,source" });

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { HppRefreshButton } from "@/components/hpp-refresh";
 import { ActionButton, reported, reportedOk, Spinner, TableShell } from "@/components/ui/feedback";
 import { Pager, useClientPage } from "@/components/ui/pager";
 import { api } from "@/lib/api-client";
@@ -162,7 +163,7 @@ export function HppMaster() {
         <div className="desc">Nilai di tabel adalah DPP dari Accurate. Dashboard memakai HPP inkl. PPN = DPP × 1,11. SKU tanpa HPP bernilai 0 dan tanggal updated kosong.</div>
         <div className="actions">
           {canEdit ? <button className="btn pri" onClick={() => { setAddOpen(true); setAddSku(""); setAddCost(""); api<{ rows: Product[] }>("/api/products?dataStatus=active").then((result) => setSkuChoices(result.rows)).catch((error: Error) => setMessage(error.message)); }}>Tambah</button> : null}
-          {canSync ? <ActionButton className="btn" onClick={() => api("/api/products/sync", { method: "POST", body: JSON.stringify({ refreshAll: true }) }).then(() => { setMessage(reportedOk("Sync HPP bulan ini dijalankan.")); return load(); }).catch((error: Error) => setMessage(reported(error, "Sync HPP gagal.")))}>Sync HPP bulan ini</ActionButton> : <span className="small mut">Sync HPP hanya untuk Super Admin dan Admin.</span>}
+          {canSync ? <HppRefreshButton onDone={() => load()} /> : <span className="small mut">Sync HPP hanya untuk Super Admin dan Admin.</span>}
         </div>
       </div>
       {pending && confirmed !== "yes" ? <div className="pendbar"><b>{pending}</b> SKU belum dikonfirmasi pada saringan ini.</div> : null}
