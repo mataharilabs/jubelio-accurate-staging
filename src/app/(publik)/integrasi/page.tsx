@@ -11,6 +11,9 @@ export const metadata: Metadata = {
 const SCOPE_COPY: Record<string, string> = {
   sales_invoice_view: "Membaca faktur penjualan yang sudah ada, agar pembaruan dan penghapusan mengenai dokumen yang tepat.",
   sales_invoice_save: "Membuat, mengubah, dan menghapus faktur penjualan setelah admin menjalankan sync.",
+  sales_invoice_delete: "Menghapus faktur penjualan untuk pesanan batal atau retur yang belum tutup buku, setelah admin mengonfirmasi ringkasan.",
+  sales_return_view: "Membaca Retur Penjualan, agar retur yang sama tidak dibuat dua kali.",
+  sales_return_save: "Membuat Retur Penjualan untuk pesanan retur yang sudah tutup buku, setelah admin mengonfirmasi ringkasan.",
   customer_view: "Membaca pelanggan untuk mencocokkan nama pembeli dengan nomor pelanggan yang sudah ada.",
   customer_save: "Membuat pelanggan baru bila nama pembeli belum ada di Accurate.",
   warehouse_view: "Membaca gudang, supaya baris faktur dapat merujuk gudang yang sudah ada.",
@@ -45,7 +48,8 @@ export default function IntegrasiPage() {
         <ul>
           <li>Pelanggan baru, lewat customer/save, hanya bila nama pembeli pada pesanan belum ada.</li>
           <li>Faktur penjualan, lewat sales-invoice/save. Nomor faktur memakai nomor pesanan.</li>
-          <li>Penghapusan faktur penjualan, lewat sales-invoice/delete, untuk pesanan batal atau retur yang belum tutup buku dan memang harus dihapus menurut aturan sync.</li>
+          <li>Penghapusan faktur penjualan, lewat sales-invoice/delete, untuk pesanan batal atau retur yang belum tutup buku dan memang harus dihapus menurut aturan sync. Sebelum menghapus, aplikasi membaca faktur dulu untuk memastikan faktur masih ada.</li>
+          <li>Retur Penjualan, lewat sales-return/save, untuk pesanan retur yang sudah tutup buku. Retur merujuk nomor faktur asal.</li>
         </ul>
         <p>Gudang, cabang, dan master barang tidak dibuat atau diubah oleh aplikasi ini.</p>
       </section>

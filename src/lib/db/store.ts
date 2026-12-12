@@ -66,6 +66,8 @@ export type SyncWrite = {
   accurateId: string | null;
   accurateNumber: string | null;
   error: string | null;
+  /** Per-order outcome written to sync_log (who, when, what), for example "Tidak ada faktur di Accurate". */
+  note?: string | null;
 };
 
 export interface DataStore {
@@ -91,6 +93,8 @@ export interface DataStore {
   prepareSync(nos: string[]): Promise<PreparedSync[]>;
   setDecision(noPesanan: string, decision: "confirmed" | "ignored", by: string): Promise<void>;
   recordSync(by: string, items: SyncWrite[], note: string): Promise<SyncBatch>;
+  /** Current status per order number (no_pesanan). Missing orders are left out. Read only. */
+  currentStatuses(nos: string[]): Promise<Map<string, string>>;
   syncHistory(): Promise<{ batches: SyncBatch[]; items: SyncBatchItem[] }>;
   orderHistory(noPesanan: string): Promise<{ versions: OrderVersion[]; changes: FieldChange[]; items: SyncBatchItem[] }>;
   listChannelMaps(): Promise<ChannelMapRow[]>;

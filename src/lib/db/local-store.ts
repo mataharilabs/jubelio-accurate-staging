@@ -700,10 +700,20 @@ export class LocalStore implements DataStore {
     }
     this.db.syncBatches.unshift(batch);
     for (const item of items) {
-      if (item.status === "berhasil") await this.logSync({ actor: by, action: "sync", noPesanan: item.noPesanan, note });
+      if (item.status === "berhasil") await this.logSync({ actor: by, action: "sync", noPesanan: item.noPesanan, note: item.note || note });
+      else if (item.note) await this.logSync({ actor: by, action: "sync", noPesanan: item.noPesanan, note: item.note });
     }
     this.persist();
     return batch;
+  }
+
+  async currentStatuses(nos: string[]): Promise<Map<string, string>> {
+    const wanted = new Set(nos.filter(Boolean));
+    const out = new Map<string, string>();
+    for (const version of this.db.versions) {
+      if (version.isCurrent && wanted.has(version.noPesanan)) out.set(version.noPesanan, version.status);
+    }
+    return out;
   }
 
   async syncHistory() {

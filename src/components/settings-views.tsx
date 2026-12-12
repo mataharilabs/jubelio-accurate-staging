@@ -964,7 +964,7 @@ export function AccurateView({ preferredDatabaseId = "" }: { preferredDatabaseId
           <li>Cancel belum tutup buku: status CANCELED di web, penjualan dihapus saat sync. Tidak di-soft-delete.</li>
           <li>Cancel sudah tutup buku: tidak diproses otomatis. Finance menangani manual, lalu Abaikan.</li>
           <li>Retur Case 1 balik semua: harga web tetap. Belum tutup buku = hapus penjualan. Sudah tutup buku = buat Retur.</li>
-          <li>Retur Case 2/3: pesanan asal tetap berharga. Jubelio membuat no-R harga 0, channel Internal, toko Barang Hilang.</li>
+          <li>Retur Case 2/3: pesanan asal tetap berharga dan diproses seperti Case 1. Admin membuat no-R di Jubelio (harga 0, channel Internal, toko Barang Hilang); aplikasi tidak membuat pesanan -R.</li>
           <li>Pesanan yang sudah sync tidak bisa dihapus. {info.accurate.salesPush ? "Pengiriman penjualan ke Accurate sedang aktif." : "Pengiriman jual/retur ditahan sampai ACCURATE_SALES_PUSH=enabled."}</li>
         </ol>
       </div>

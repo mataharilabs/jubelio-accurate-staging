@@ -1,6 +1,6 @@
 import { after, NextResponse } from "next/server";
 import { recentDays } from "@/lib/jubelio/adapter";
-import { advancePull, beginScheduledPull, continueRunning } from "@/lib/jubelio/runner";
+import { advancePull, beginScheduledPull, continueRunning, queueStatusRecheck } from "@/lib/jubelio/runner";
 import { DAILY_END_OFFSET, DAILY_START_OFFSET, STEP_BUDGET_MS, WEEKLY_END_OFFSET, WEEKLY_START_OFFSET } from "@/lib/jubelio/schedule";
 import { beginHppSync, hppSyncNeeded } from "@/lib/products/hpp-sync";
 
@@ -26,6 +26,9 @@ async function runCron(request: Request) {
     : recentDays(today, DAILY_START_OFFSET, DAILY_END_OFFSET);
   // Only the two Vercel crons reach this route. They are allowed to open a new window.
   const job = await beginScheduledPull(schedule, `cron:${schedule}`, days);
+  // AJ-35: the Sunday cron also queues the H-29..H-60 status re-check behind the weekly job.
+  // Same queue, lease and step budget; no extra Vercel cron is needed.
+  if (schedule === "weekly") await queueStatusRecheck(today);
   if (!job) return { status: "idle" as const };
   const step = await advancePull(job.id, STEP_BUDGET_MS);
   if (!step.busy && step.job.status !== "running") await continueRunning();

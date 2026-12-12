@@ -90,6 +90,18 @@ export type ExistingInvoiceLine = {
   detailId: string;
   itemNo: string;
   quantity: number;
+  /** Optional, read when detail.do returns them. Used to price a Sales Return. */
+  unitPrice?: number;
+  itemCashDiscount?: number;
+  warehouseName?: string;
+};
+
+/** Invoice header and lines from sales-invoice/detail.do, for a Sales Return. */
+export type InvoiceForReturn = {
+  id: string;
+  number: string;
+  customerNo: string;
+  lines: ExistingInvoiceLine[];
 };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -183,7 +195,64 @@ function parseDetailLine(value: unknown, index: number): ExistingInvoiceLine {
   if (quantity == null) {
     throw new AppError(`Qty SKU ${itemNo} pada faktur Accurate tidak bisa dibaca. Update dibatalkan.`);
   }
-  return { detailId, itemNo, quantity };
+  const line: ExistingInvoiceLine = { detailId, itemNo, quantity };
+  const unitPrice = optionalNumber(row.unitPrice);
+  if (unitPrice != null) line.unitPrice = unitPrice;
+  const discount = optionalNumber(row.itemCashDiscount);
+  if (discount != null) line.itemCashDiscount = discount;
+  const warehouse = asRecord(row.warehouse);
+  const warehouseName = text(row.warehouseName) || (warehouse ? text(warehouse.name) : "");
+  if (warehouseName) line.warehouseName = warehouseName;
+  return line;
+}
+
+function optionalNumber(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value.trim());
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+/** Invoice object inside a detail.do envelope (d, r, or the body itself). */
+function invoiceObject(json: Record<string, unknown>): Record<string, unknown> {
+  for (const candidate of [json.d, json.r]) {
+    const record = asRecord(candidate);
+    if (record && (record.id != null || record.number != null || record.detailItem != null)) return record;
+  }
+  return json;
+}
+
+/**
+ * Header (id, number, customerNo) and lines from sales-invoice/detail.do, for a Sales Return.
+ * Throws when Accurate did not return s:true or the customer number is missing.
+ */
+export function parseInvoiceForReturn(body: unknown): InvoiceForReturn {
+  const lines = parseSalesInvoiceDetail(body);
+  const json = asRecord(body) ?? {};
+  const invoice = invoiceObject(json);
+  const customer = asRecord(invoice.customer);
+  const customerNo = text(invoice.customerNo) || (customer ? text(customer.customerNo || customer.no) : "");
+  if (!customerNo) throw new AppError("Nomor pelanggan pada faktur Accurate tidak terbaca. Retur dibatalkan.");
+  return { id: text(invoice.id), number: text(invoice.number || invoice.no), customerNo, lines };
+}
+
+/**
+ * detail.do?id= result. Null when Accurate says the invoice is not found (s:false with a
+ * not-found message, or no record). Other refusals throw.
+ */
+export function readInvoiceById(body: unknown, id: string): ExistingInvoice | null {
+  const json = asRecord(body) ?? {};
+  if (json.s === false) {
+    const detail = Array.isArray(json.d) ? json.d.map(String).join(" ") : text(json.d);
+    if (!detail || /not found|tidak ditemukan|no data|tidak ada|sudah dihapus|deleted/i.test(detail)) return null;
+    throw new AppError(detail);
+  }
+  const invoice = invoiceObject(json);
+  const foundId = text(invoice.id);
+  if (!foundId || foundId !== String(id).trim()) return null;
+  return { id: foundId, number: text(invoice.number || invoice.no) };
 }
 
 /**
