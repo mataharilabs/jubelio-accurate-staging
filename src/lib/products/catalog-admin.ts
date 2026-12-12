@@ -33,9 +33,9 @@ export type CatalogOverviewRow = CatalogItem & {
   productCount: number;
   /** Of those, the products that are not deleted. */
   activeProductCount: number;
-  /** Categories only: the 7 standard channels (0 where there is no row). */
+  /** Categories only: the saved rows of the fee channels. A channel with no row is not here (it is in feesMissingChannels). */
   fees?: ChannelFeeRow[];
-  /** Categories only: standard channels with no saved row. */
+  /** Categories only: fee channels with no saved row ("Belum diisi"). */
   feesMissingChannels?: string[];
   /** Categories only: saved fees of channels that were deleted in Master Channel Penjualan. Kept, never dropped. */
   archivedFees?: ChannelFeeRow[];
@@ -100,7 +100,7 @@ export type CatalogEntryInput = {
   /** Brands only. */
   code?: string;
   note?: string;
-  /** Categories only: the full set of 7 channels, already validated. */
+  /** Categories only: the channels the form filled, already validated. Empty channels are not in it (AJ-39). */
   fees?: ChannelFeeRow[];
 };
 
@@ -111,7 +111,7 @@ function brandNoteMissing(error: { message?: string; code?: string }): boolean {
 /** Create or update one category or brand. Categories save their fee set with it. */
 export async function saveCatalogEntry(kind: CatalogKind, input: CatalogEntryInput, by: string): Promise<{ id: string; created: boolean }> {
   const label = catalogLabel(kind);
-  if (kind === "categories" && !input.fees) throw new AppError("Biaya platform kategori wajib diisi.");
+  if (kind === "categories" && !input.fees) throw new AppError("Data biaya platform kategori tidak lengkap.");
   const db = client();
   const all = await refs(kind);
   const id = input.id?.trim() || null;

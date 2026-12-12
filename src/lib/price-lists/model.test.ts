@@ -102,12 +102,13 @@ describe("perkiraan profit per channel", () => {
     expect(byMoq.find((row) => row.channel.name === "Shopee")?.quantity).toBe(1);
   });
 
-  it("no category or incomplete category fees: platform channels show no margin, others still do", () => {
+  it("no category: platform channels show no margin; a channel without a fee row is 'noFee' only for that channel", () => {
     const none = simulatePriceList(entry({ categoryId: null }), channels, null);
     expect(none.find((row) => row.channel.name === "Shopee")?.status).toBe("noCategory");
     expect(none.find((row) => row.channel.name === "Internal")?.status).toBe("ok");
     const partial = simulatePriceList(entry(), channels, fees.slice(0, 3));
-    expect(partial.find((row) => row.channel.name === "Lazada")?.status).toBe("incomplete");
+    expect(partial.find((row) => row.channel.name === "Lazada")?.status).toBe("noFee");
+    expect(partial.find((row) => row.channel.name === "Lazada")?.simulation).toBeNull();
     expect(partial.find((row) => row.channel.name === "Shopee")?.status).toBe("ok");
     expect(simulatePriceList(entry({ srp: null }), channels, fees)[0]?.status).toBe("noPrice");
     expect(simulatePriceList(entry({ hpp: null }), channels, fees)[0]?.status).toBe("noHpp");
@@ -205,8 +206,10 @@ describe("master channel", () => {
     expect(set.missing).toEqual(["Zalora"]);
     // A row saved before 0038 (no channel id) still matches by name.
     expect(categoryFeeSet([{ channel: "shopee", adminPct: 5, paymentPct: 0, servicePct: 0, fixedPerOrder: 0 }], [byName("Shopee")]).fees[0]).toMatchObject({ adminPct: 5, channelId: "ch0" });
-    const parsed = parseFeeSet(feeChannels.map((channel) => ({ channel: channel.name, adminPct: "1" })), feeChannels);
+    const parsed = parseFeeSet(feeChannels.map((channel) => ({ channel: channel.name, adminPct: "1", paymentPct: "1", servicePct: "0", fixedPerOrder: "0" })), feeChannels);
     expect(parsed.ok && parsed.fees.map((row) => row.channelId)).toEqual([...channels.slice(0, 7).map((channel) => channel.id), "new"]);
-    expect(parseFeeSet(channels.slice(0, 7).map((channel) => ({ channel: channel.name })), feeChannels)).toMatchObject({ ok: false });
+    // Channels sent empty are "belum diisi" (not saved), and a channel missing from the list (Zalora) is left alone.
+    const empty = parseFeeSet(channels.slice(0, 7).map((channel) => ({ channel: channel.name })), feeChannels);
+    expect(empty).toEqual({ ok: true, fees: [], cleared: channels.slice(0, 7).map((channel) => channel.name) });
   });
 });

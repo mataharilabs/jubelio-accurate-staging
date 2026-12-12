@@ -33,8 +33,12 @@ export async function readCategoryFees(): Promise<{ rows: CategoryFeeRows; missi
   return { rows: groupCategoryFeeRows((data ?? []) as unknown as Record<string, unknown>[]), missing: false };
 }
 
-/** Save the full fee set (every fee channel) of one category. */
+/**
+ * Save the filled fee rows of one category (AJ-39). Upsert only: a channel that is not in `fees` (left empty,
+ * or not touched by the form) keeps whatever row it has and never gets a 0 row.
+ */
 export async function writeCategoryFeeSet(categoryId: string, fees: readonly CategoryFeeRow[], actor: string): Promise<void> {
+  if (!fees.length) return;
   const stamp = new Date().toISOString();
   const rows = fees.map((fee) => ({
     category_id: categoryId,

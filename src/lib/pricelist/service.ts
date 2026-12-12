@@ -101,6 +101,7 @@ export async function loadPriceListState(): Promise<PriceListState> {
         categoryName: row.categoryName,
         hpp: row.hpp == null ? null : hppInclusive(row.hpp),
         srp: srp.map.get(row.sku) ?? null,
+        // Only the channels with a saved row; a channel without one has no margin (AJ-39), never a 0 fee.
         fees: resolved.status === "ok" ? resolved.set?.fees : undefined,
         feeStatus: resolved.status,
       };

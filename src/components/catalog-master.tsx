@@ -5,6 +5,7 @@ import { ActionButton, reported, reportedOk, Spinner, TableShell } from "@/compo
 import { Pager, useClientPage } from "@/components/ui/pager";
 import { api } from "@/lib/api-client";
 import { canMaintainMaster } from "@/lib/auth/permissions";
+import { missingFeeLabel } from "@/lib/calculator/category-fees";
 import { formatNumber, numId, rp } from "@/lib/format";
 
 /**
@@ -113,7 +114,7 @@ export function CatalogEditor({ kind, title }: { kind: Kind; title: string }) {
 
   function copyFees(sourceId: string) {
     const source = data.rows.find((row) => row.id === sourceId);
-    setForm((current) => current ? { ...current, copyFrom: sourceId, fees: source ? feeFields(data.feeChannels, source.fees, source.feesMissingChannels) : current.fees } : current);
+    setForm((current) => current ? { ...current, copyFrom: sourceId, fees: source ? feeFields(data.feeChannels, source.fees, source.feesMissingChannels).map((copied, at) => source.feesMissingChannels?.includes(copied.channel) ? current.fees[at] ?? copied : copied) : current.fees } : current);
   }
 
   async function save() {
@@ -191,7 +192,7 @@ export function CatalogEditor({ kind, title }: { kind: Kind; title: string }) {
               <tbody>
                 {page.shown.map((row) => (
                   <tr key={row.id} className={row.active ? "" : "deleted"}>
-                    <td data-label="Nama"><b>{row.name}</b></td>
+                    <td data-label="Nama"><b>{row.name}</b>{isCategory && row.active && row.feesMissingChannels?.length && !data.feesTableMissing ? <div className="small mut" title={"Biaya platform channel ini belum diisi, jadi margin channel ini tidak dihitung. Channel lain tetap dihitung."}>{missingFeeLabel(row.feesMissingChannels, data.feeChannels.length)}</div> : null}</td>
                     {isCategory ? null : <td data-label="Kode">{row.code || "—"}</td>}
                     <td data-label="Keterangan">{row.note || "—"}</td>
                     <td data-label="Tanggal update">{formatUpdated(row.updatedAt)}{row.updatedBy ? <div className="small mut">{row.updatedBy}</div> : null}</td>
@@ -229,14 +230,14 @@ export function CatalogEditor({ kind, title }: { kind: Kind; title: string }) {
           {isCategory ? (
             <>
               <h3 className="mt">Biaya platform</h3>
-              {viewing.feesMissingChannels?.length ? <div className="warnbox">Biaya belum lengkap: {viewing.feesMissingChannels.join(", ")}. Produk di kategori ini belum punya margin sampai dilengkapi lewat Ubah.</div> : null}
+              {viewing.feesMissingChannels?.length ? <div className="note">{missingFeeLabel(viewing.feesMissingChannels, data.feeChannels.length)}. Margin channel yang belum diisi tidak dihitung; channel lain tetap dihitung. Isi lewat Ubah.</div> : null}
               <div className="tscroll"><table className="small"><thead><tr><th>Channel</th><th className="n">Admin (%)</th><th className="n">Pembayaran (%)</th><th className="n">Layanan (%)</th><th className="n">Tetap (Rp/pesanan)</th></tr></thead><tbody>
-                {(viewing.fees ?? []).map((fee) => {
-                  const empty = viewing.feesMissingChannels?.includes(fee.channel);
+                {data.feeChannels.map((channel) => {
+                  const fee = (viewing.fees ?? []).find((row) => row.channel === channel);
                   return (
-                    <tr key={fee.channel}>
-                      <td>{fee.channel}</td>
-                      {empty ? <td colSpan={4} className="mut">Belum diisi</td> : <><td className="n">{formatNumber(fee.adminPct, 2)}</td><td className="n">{formatNumber(fee.paymentPct, 2)}</td><td className="n">{formatNumber(fee.servicePct, 2)}</td><td className="n">{rp(fee.fixedPerOrder)}</td></>}
+                    <tr key={channel}>
+                      <td>{channel}</td>
+                      {fee ? <><td className="n">{formatNumber(fee.adminPct, 2)}</td><td className="n">{formatNumber(fee.paymentPct, 2)}</td><td className="n">{formatNumber(fee.servicePct, 2)}</td><td className="n">{rp(fee.fixedPerOrder)}</td></> : <td colSpan={4} className="mut">Belum diisi</td>}
                     </tr>
                   );
                 })}
@@ -274,11 +275,11 @@ export function CatalogEditor({ kind, title }: { kind: Kind; title: string }) {
                   {data.rows.filter((row) => row.active && row.id !== form.id).map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}
                 </select>
               </div>
-              <p className="small mut">Persen dihitung dari nilai penjualan. Tetap adalah rupiah sekali per pesanan. Kolom kosong dihitung 0.</p>
+              <p className="small mut">Persen dihitung dari nilai penjualan. Tetap adalah rupiah sekali per pesanan. Kosongkan keempat kolom jika biaya channel itu belum ada datanya: channel tersebut ditandai Belum diisi dan margin-nya tidak dihitung (tidak disimpan sebagai 0). Ketik 0 jika memang tanpa biaya. Channel yang sudah terisi tidak bisa dikosongkan lagi.</p>
               <div className="tscroll"><table className="small"><thead><tr><th>Channel</th><th>Admin (%)</th><th>Pembayaran (%)</th><th>Layanan (%)</th><th>Tetap (Rp)</th></tr></thead><tbody>
                 {form.fees.map((fee, index) => (
                   <tr key={fee.channel}>
-                    <td>{fee.channel}</td>
+                    <td>{fee.channel}{!fee.admin.trim() && !fee.payment.trim() && !fee.service.trim() && !fee.fixed.trim() ? <div className="small mut">Belum diisi</div> : null}</td>
                     <td><input aria-label={fee.channel + " admin"} type="number" min="0" max="100" step="0.01" value={fee.admin} onChange={(event) => setFee(index, "admin", event.target.value)} /></td>
                     <td><input aria-label={fee.channel + " pembayaran"} type="number" min="0" max="100" step="0.01" value={fee.payment} onChange={(event) => setFee(index, "payment", event.target.value)} /></td>
                     <td><input aria-label={fee.channel + " layanan"} type="number" min="0" max="100" step="0.01" value={fee.service} onChange={(event) => setFee(index, "service", event.target.value)} /></td>
