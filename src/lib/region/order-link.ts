@@ -8,7 +8,17 @@ export type GeoPairNames = {
   provinceOfficial: string;
   cityRaw: string;
   cityOfficial: string;
+  /** Other raw spellings merged into the same row. Each count row is still added once. */
+  variants?: { provinceRaw: string; cityRaw: string }[];
 };
+
+function provinceNames(input: GeoPairNames): string[] {
+  return uniqueText([input.provinceRaw, ...(input.variants ?? []).map((row) => row.provinceRaw), input.provinceOfficial]);
+}
+
+function cityNames(input: GeoPairNames): string[] {
+  return uniqueText([input.cityRaw, ...(input.variants ?? []).map((row) => row.cityRaw), input.cityOfficial]);
+}
 
 /**
  * Tautan /pesanan untuk satu pasangan provinsi/kota.
@@ -20,8 +30,8 @@ export type GeoPairNames = {
  * itu, jadi tautannya disembunyikan (pemanggil menampilkan "—").
  */
 export function geoOrdersHref(input: GeoPairNames): string | null {
-  const provinces = uniqueText([input.provinceRaw, input.provinceOfficial]);
-  const cities = uniqueText([input.cityRaw, input.cityOfficial]);
+  const provinces = provinceNames(input);
+  const cities = cityNames(input);
   if ([...provinces, ...cities].some((value) => value.includes(","))) return null;
   if (!provinces.length && !cities.length) return null;
   const filters = emptyPesananFilters();
@@ -61,8 +71,8 @@ export function regionCountHit(candidate: string, stored: string): boolean {
 
 /** Jumlah pesanan yang provinsi dan kotanya cocok dengan mentah atau resmi. Satu baris hitungan hanya dijumlah sekali. */
 export function matchGeoOrderCount(pair: GeoPairNames, counts: readonly GeoCountRow[]): number {
-  const provinces = uniqueText([pair.provinceRaw, pair.provinceOfficial]);
-  const cities = uniqueText([pair.cityRaw, pair.cityOfficial]);
+  const provinces = provinceNames(pair);
+  const cities = cityNames(pair);
   if (!provinces.length && !cities.length) return 0;
   let total = 0;
   for (const row of counts) {

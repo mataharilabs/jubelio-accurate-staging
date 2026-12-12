@@ -86,7 +86,8 @@ export async function commitGeoRows(store: GeoCommitStore, items: unknown[], aud
   const latest = new Map<string, GeoMapInput>();
   for (const item of items) {
     const row = normalizeGeoInput(item);
-    latest.set(geoPairKey(row.provinceRaw, row.cityRaw), row);
+    // Exact raw text: a merged row sends every spelling variant and each one needs its own map row.
+    latest.set(`${row.provinceRaw}\u0000${row.cityRaw}`, row);
   }
   const ready: GeoMapInput[] = [];
   const failed: GeoSaveFailure[] = [];
@@ -97,16 +98,19 @@ export async function commitGeoRows(store: GeoCommitStore, items: unknown[], aud
   }
   const written = ready.length ? await store.saveGeoMaps(ready) : { saved: [], failed: [] };
   const savedKeys: string[] = [];
+  let savedCount = 0;
   for (const row of written.saved) {
     try {
       await closeProvinceReviews(store, row.provinceRaw);
       if (row.cityRaw) await closeCityReviews(store, row.provinceRaw, row.cityRaw, await store.listProvinceMaps());
       await audit(row);
-      savedKeys.push(geoPairKey(row.provinceRaw, row.cityRaw));
+      savedCount += 1;
+      const key = geoPairKey(row.provinceRaw, row.cityRaw);
+      if (!savedKeys.includes(key)) savedKeys.push(key);
     } catch (error) {
       failed.push(failure(row, error instanceof Error && error.message ? error.message : "Gagal menyimpan."));
     }
   }
   for (const item of written.failed) failed.push(failure(item.row, item.error));
-  return { saved: savedKeys.length, savedKeys, failed };
+  return { saved: savedCount, savedKeys, failed };
 }

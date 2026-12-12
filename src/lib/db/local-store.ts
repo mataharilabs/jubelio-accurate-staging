@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { reviewsToInsert } from "@/lib/region/review-gate";
 import path from "node:path";
 import type { CleanLine } from "@/lib/cleanup/rapikan";
 import { sanitizeSettings } from "@/lib/db/defaults";
@@ -115,14 +116,9 @@ function currentMap(db: LocalDB): Map<string, OrderVersion> {
   return map;
 }
 
-function addReviews(db: LocalDB, items: Omit<ReviewItem, "id" | "status">[]) {
-  for (const item of items) {
-    const existing = db.reviews.find((row) => row.kind === item.kind && row.rawKey === item.rawKey);
-    if (existing) {
-      if (existing.status === "resolved") continue;
-      existing.detail = item.detail;
-      continue;
-    }
+/** Insert only: an existing review (open or resolved) is left as is, and an approved map opens nothing. */
+export function addReviews(db: Pick<LocalDB, "reviews" | "provinces" | "cities">, items: Omit<ReviewItem, "id" | "status">[]) {
+  for (const item of reviewsToInsert(items, db.reviews, db.provinces, db.cities)) {
     db.reviews.push({ ...item, id: crypto.randomUUID(), status: "open" });
   }
 }
@@ -882,7 +878,12 @@ export class LocalStore implements DataStore {
   async listReviews() { return this.db.reviews; }
   async resolveReview(id: string) {
     const row = this.db.reviews.find((item) => item.id === id);
-    if (row) row.status = "resolved";
+    if (row) {
+      const now = new Date().toISOString();
+      row.status = "resolved";
+      row.resolvedAt = now;
+      row.updatedAt = now;
+    }
     this.persist();
   }
   async geoOrderCounts(): Promise<GeoOrderCount[] | null> {
