@@ -1,4 +1,4 @@
-import { customerCode } from "@/lib/cleanup/rapikan";
+import { resolveCustomerCode } from "@/lib/cleanup/rapikan";
 import type { OrderLine, OrderVersion } from "@/lib/db/types";
 import { orderRevenue } from "@/lib/domain/orders";
 import { AppError } from "@/lib/errors";
@@ -98,7 +98,7 @@ export function buildManualOrder(
     channel: input.channel.trim(),
     storeName: input.storeName.trim(),
     customerName: input.customerName.trim(),
-    customerCode: customerCode(input.customerName),
+    customerCode: resolveCustomerCode(input.customerName.trim(), clock.day, null),
     province: input.province.trim(),
     city: input.city.trim(),
     kurir: input.kurir.trim(),

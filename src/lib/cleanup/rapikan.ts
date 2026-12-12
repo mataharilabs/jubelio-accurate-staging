@@ -5,6 +5,7 @@
  */
 
 import { allocateBundleAmounts, parentFromBundleKey, type WeightPart } from "@/lib/domain/bundle-weight";
+import { buyerCodeFromName, usesBuyerCode } from "@/lib/cleanup/customer-code";
 import { findCity, findProvince } from "@/lib/region/names";
 
 export const DROPPED_STATUSES = new Set(["PENDING", "PAID", "CANCELED", "CANCELLED", "CANCEL"]);
@@ -184,9 +185,21 @@ export function stripInvisible(value: string | null): string | null {
   return value.replace(INVISIBLE, "");
 }
 
+/** Old 3-letter Rapi code. Only orders before 1 December 2026 keep it (see resolveCustomerCode). */
 export function customerCode(name: string | null | undefined): string {
   const letters = String(name ?? "").replace(/[^A-Za-z]/g, "").toUpperCase();
   return (letters + "XXX").slice(0, 3);
+}
+
+/**
+ * AJ-41: customer code stored on an order.
+ * Order day on or after 2026-12-01 (WIB): first 5 characters of the buyer name as stored, always recomputed,
+ * so a file value, an old 3-letter code or a name change never leaves a stale code.
+ * Earlier orders: the value from the file when there is one, else the old 3-letter code.
+ */
+export function resolveCustomerCode(name: string | null | undefined, day: string | null | undefined, provided?: string | null): string {
+  if (usesBuyerCode(day)) return buyerCodeFromName(name);
+  return provided || customerCode(name);
 }
 
 /** Wall-clock stamp stored as UTC components, rounded to the nearest second. */
@@ -507,7 +520,7 @@ export function rapikan(rows: RawSalesRow[], maps: RapikanMaps, range?: { from?:
       unitDiskon,
       revenuePerUnit: revenue,
       customerName: row.customerName,
-      customerCode: customerCode(row.customerName),
+      customerCode: resolveCustomerCode(row.customerName, clock?.day, null),
       province: row.province,
       city: row.city,
       provinceRaw: row.provinceRaw,
