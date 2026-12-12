@@ -1,4 +1,4 @@
-import { categoryFeeSet, feeStatusFor } from "@/lib/calculator/category-fees";
+import { feeStatusFor } from "@/lib/calculator/category-fees";
 import { readCategoryFees } from "@/lib/calculator/category-fee-service";
 import type { CalculatorProductData } from "@/lib/calculator/product-prefill";
 import { AppError } from "@/lib/errors";
@@ -22,7 +22,8 @@ export async function calculatorProductData(sku: string): Promise<CalculatorProd
     categoryName: product.categoryName,
     hpp: product.hpp,
     srp: product.srp,
-    fees: (resolved.set ?? categoryFeeSet(undefined)).fees,
+    fees: resolved.set?.fees ?? [],
+    feeMissingChannels: resolved.set?.missing ?? [],
     feeStatus: resolved.status,
     settings: state.settings,
     srpMissing: state.tablesMissing,

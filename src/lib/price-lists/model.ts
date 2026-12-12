@@ -162,7 +162,7 @@ export function hppInclusiveOf(hpp: number | null, includesPpn: boolean): number
   return includesPpn ? hpp : Math.round(hpp * HPP_PPN_FACTOR * 100) / 100;
 }
 
-export type ChannelResultStatus = "ok" | "belowMoq" | "noCategory" | "incomplete" | "noPrice" | "noHpp";
+export type ChannelResultStatus = "ok" | "belowMoq" | "noCategory" | "noFee" | "noPrice" | "noHpp";
 
 export type ChannelResult = {
   channel: SalesChannel;
@@ -179,7 +179,7 @@ export const STATUS_LABEL: Record<ChannelResultStatus, string> = {
   ok: "",
   belowMoq: "Tidak berlaku (di bawah MoQ)",
   noCategory: "Tentukan kategori dulu",
-  incomplete: "Biaya kategori belum lengkap",
+  noFee: "Biaya platform belum diisi",
   noPrice: "SRP belum diisi",
   noHpp: "HPP belum diisi",
 };
@@ -216,7 +216,8 @@ export function simulatePriceList(
       }
       const found = findCategoryFee(categoryFees, channel);
       if (!found) {
-        out.push({ ...base, status: "incomplete" });
+        // AJ-39: this channel has no fee row in the category. No margin for it, no zero fallback; other channels are unaffected.
+        out.push({ ...base, status: "noFee" });
         continue;
       }
       fee = { channel: channel.name, adminPct: found.adminPct, paymentPct: found.paymentPct, servicePct: found.servicePct, fixedPerOrder: found.fixedPerOrder };

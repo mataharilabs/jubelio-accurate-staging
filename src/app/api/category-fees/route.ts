@@ -7,7 +7,7 @@ import { AppError } from "@/lib/errors";
 import { fail, requireSession } from "@/lib/http";
 import { listCatalog } from "@/lib/products/service";
 
-/** Active categories with their 7-channel fee sets, for the Calculator "Biaya dari kategori" picker. Read only; edit in menu Kategori. */
+/** Active categories with their saved fee rows (channels without a row are listed in `missing`, never as 0), for the Calculator "Biaya dari kategori" picker. Read only; edit in menu Kategori. */
 export async function GET() {
   try {
     const session = await requireSession();
@@ -22,7 +22,7 @@ export async function GET() {
         .filter((item) => item.active)
         .map((item) => {
           const set = categoryFeeSet(fees.rows.get(item.id));
-          return { id: item.id, name: item.name, fees: set.fees, complete: set.complete };
+          return { id: item.id, name: item.name, fees: set.fees, missing: set.missing, complete: set.complete };
         }),
     });
   } catch (error) {

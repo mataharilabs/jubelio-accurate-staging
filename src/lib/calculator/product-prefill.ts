@@ -26,9 +26,11 @@ export type CalculatorProductData = {
   hpp: number | null;
   /** Saved SRP. Null without one. */
   srp: number | null;
-  /** Fees of the category, 7 standard channels. Zeros when there is no category or a channel has no row. */
+  /** Saved fees of the category: only the channels that have a row (AJ-39). Empty without a category. Never zero-filled. */
   fees: ChannelFeeRow[];
-  /** "noCategory": Tentukan kategori dulu. "incomplete": the category misses fee rows. */
+  /** Fee channels of the category without a row ("Belum diisi"). They get no row in the Calculator and no margin. */
+  feeMissingChannels: string[];
+  /** "noCategory": Tentukan kategori dulu. "ok": margin is calculated for every channel in `fees`. */
   feeStatus: FeeStatus;
   settings: PriceListSettings;
   srpMissing: boolean;
@@ -63,7 +65,7 @@ export function applyPriceListPrices(channels: readonly ChannelFeeInput[], srp: 
   });
 }
 
-/** The 7 fee channels from the category, then Internal and the Offline channels with no fee. */
+/** The category's channels that have a saved fee row, then Internal and the Offline channels with no fee. A channel without a row is left out (no 0 fee). */
 export function productChannels(fees: readonly ChannelFeeRow[]): ChannelFeeInput[] {
   const rows: ChannelFeeInput[] = fees.map((fee) => ({
     channel: fee.channel,
@@ -99,7 +101,7 @@ export function productPrefill(current: CalculatorInput, data: CalculatorProduct
   const base = srp ?? fallback;
   const basis = srp ? "srp" : fallback ? "history" : null;
   if (!data.categoryId) notes.push("Tentukan kategori dulu di Master Produk. Biaya platform belum ada, jadi margin belum bisa dihitung.");
-  else if (data.feeStatus === "incomplete") notes.push("Biaya platform kategori " + (data.categoryName ?? "") + " belum lengkap. Lengkapi lewat Ubah di menu Kategori; channel tanpa biaya dihitung 0.");
+  else if (data.feeMissingChannels.length) notes.push("Biaya platform belum diisi untuk: " + data.feeMissingChannels.join(", ") + " (kategori " + (data.categoryName ?? "") + "). Channel itu tidak dihitung marginnya dan tidak ditampilkan; channel lain tetap dihitung. Isi lewat Ubah di menu Kategori.");
   if (basis === "history") notes.push("SRP belum diisi di Price List. Harga jual tertinggi 3 bulan terakhir dipakai sebagai SRP.");
   if (basis == null) notes.push("SRP belum diisi dan tidak ada penjualan 3 bulan terakhir. Isi harga jual manual.");
   if (data.hpp == null) notes.push("Produk ini belum punya HPP di master. Isi HPP manual.");

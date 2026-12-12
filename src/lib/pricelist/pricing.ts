@@ -158,8 +158,12 @@ function hasFee(row: ChannelFeeInput): boolean {
   return row.adminPct > 0 || row.paymentPct > 0 || row.servicePct > 0 || row.fixedPerOrder > 0;
 }
 
+function findFee(fees: PriceListFees, name: string): ChannelFeeInput | undefined {
+  return fees.find((row) => row.channel.toLowerCase() === name.toLowerCase());
+}
+
 function sharedFee(fees: PriceListFees, name: string): ChannelFeeInput {
-  return fees.find((row) => row.channel.toLowerCase() === name.toLowerCase()) ?? zeroFee(name);
+  return findFee(fees, name) ?? zeroFee(name);
 }
 
 /**
@@ -167,18 +171,30 @@ function sharedFee(fees: PriceListFees, name: string): ChannelFeeInput {
  *   Marketplace: the chosen marketplace, the average of the configured ones, or all configured ones.
  *   POS, Website: the shared fee of that channel.
  *   Internal, Offline Tier 1/2, Offline Distributor: no fee (there is no platform for them).
+ *
+ * strict (AJ-39, the fees of a product's category): a channel with no fee row has NO candidates (empty list =
+ * "Biaya platform belum diisi", no margin) instead of a zero fee, and a row with explicit zeros counts as filled.
+ * The marketplace uses the marketplaces that have a row; it is empty only when none of them has one (or the
+ * chosen marketplace has none). Not strict (list-wide fees of the old shared table) keeps the zero fallback.
  */
-export function channelFeeCandidates(channel: PriceListChannelId, settings: PriceListSettings, fees: PriceListFees): ChannelFeeInput[] {
+export function channelFeeCandidates(channel: PriceListChannelId, settings: PriceListSettings, fees: PriceListFees, options: { strict?: boolean } = {}): ChannelFeeInput[] {
+  const strict = options.strict === true;
   const label = channelLabel(channel);
-  if (channel === "pos") return [{ ...sharedFee(fees, "POS"), channel: label }];
-  if (channel === "website") return [{ ...sharedFee(fees, "Website"), channel: label }];
+  if (channel === "pos" || channel === "website") {
+    const name = channel === "pos" ? "POS" : "Website";
+    const found = findFee(fees, name);
+    if (strict) return found ? [{ ...found, channel: label }] : [];
+    return [{ ...sharedFee(fees, name), channel: label }];
+  }
   if (channel !== "marketplace") return [zeroFee(label)];
-  const marketplaces = MARKETPLACE_FEE_CHANNELS.map((name) => sharedFee(fees, name));
-  const configured = marketplaces.filter(hasFee);
+  const none = (): ChannelFeeInput[] => (strict ? [] : [zeroFee(label)]);
+  const configured = strict
+    ? MARKETPLACE_FEE_CHANNELS.flatMap((name) => { const found = findFee(fees, name); return found ? [found] : []; })
+    : MARKETPLACE_FEE_CHANNELS.map((name) => sharedFee(fees, name)).filter(hasFee);
   const choice = settings.marketplaceFee;
-  if (choice === "highest") return configured.length ? configured.map((row) => ({ ...row, channel: label })) : [zeroFee(label)];
+  if (choice === "highest") return configured.length ? configured.map((row) => ({ ...row, channel: label })) : none();
   if (choice === "average") {
-    if (!configured.length) return [zeroFee(label)];
+    if (!configured.length) return none();
     const mean = (pick: (row: ChannelFeeInput) => number) => configured.reduce((total, row) => total + pick(row), 0) / configured.length;
     return [{
       channel: label,
@@ -187,6 +203,10 @@ export function channelFeeCandidates(channel: PriceListChannelId, settings: Pric
       servicePct: mean((row) => row.servicePct),
       fixedPerOrder: mean((row) => row.fixedPerOrder),
     }];
+  }
+  if (strict) {
+    const chosen = findFee(fees, choice);
+    return chosen ? [{ ...chosen, channel: label }] : [];
   }
   return [{ ...sharedFee(fees, choice), channel: label }];
 }
@@ -202,11 +222,15 @@ export type PriceListProduct = {
   hpp: number | null;
   /** Saved SRP. Null when none. */
   srp: number | null;
-  /** Platform fees for this product: its category's fees. Missing means the list-wide fees given to the row function. */
+  /**
+   * Platform fees for this product: the saved rows of its category (only channels that have one, AJ-39).
+   * Missing means the list-wide fees given to the row function.
+   */
   fees?: ChannelFeeInput[];
   /**
-   * "noCategory" (Tentukan kategori dulu) and "incomplete" (the category has no full fee set) mean the margin
-   * cannot be estimated: prices still show, margin is empty. Missing or "ok" means margin is calculated.
+   * "noCategory" (Tentukan kategori dulu) means the margin cannot be estimated: prices still show, margin is empty.
+   * Missing or "ok" means margin is calculated per channel; a channel without a fee row has no margin
+   * (PriceListCell.feeMissing) while the others do.
    */
   feeStatus?: FeeStatus;
 };
@@ -215,7 +239,9 @@ export type PriceListCell = {
   channel: PriceListChannelId;
   price: number;
   discountPct: number;
-  /** Laba per unit. Null when the product has no HPP. */
+  /** True when the channel has no fee row in the product's category ("Biaya platform belum diisi"): no margin, no zero fallback. */
+  feeMissing: boolean;
+  /** Laba per unit. Null when the product has no HPP or no fee. */
   profit: number | null;
   marginPct: number | null;
   feasible: boolean | null;
@@ -233,9 +259,11 @@ function cellFor(product: PriceListProduct, srp: number, channel: PriceListChann
   const discountPct = channel === "marketplace" ? 0 : clampDiscount(settings.discounts[channel], 0);
   const hasHpp = product.hpp != null && product.hpp > 0;
   const hasFees = product.feeStatus == null || product.feeStatus === "ok";
-  if (!hasHpp || !hasFees) return { channel, price, discountPct, profit: null, marginPct: null, feasible: null };
+  if (!hasHpp || !hasFees) return { channel, price, discountPct, feeMissing: false, profit: null, marginPct: null, feasible: null };
+  const candidates = channelFeeCandidates(channel, settings, product.fees ?? fees, { strict: product.fees != null });
+  if (!candidates.length) return { channel, price, discountPct, feeMissing: true, profit: null, marginPct: null, feasible: null };
   let worst: { profit: number; marginPct: number | null; feasible: boolean } | null = null;
-  for (const fee of channelFeeCandidates(channel, settings, product.fees ?? fees)) {
+  for (const fee of candidates) {
     const row = simulateChannel({
       ...defaultCalculatorInput(),
       hpp: product.hpp ?? 0,
@@ -247,7 +275,7 @@ function cellFor(product: PriceListProduct, srp: number, channel: PriceListChann
     }, fee);
     if (worst == null || row.profitPerUnit < worst.profit) worst = { profit: row.profitPerUnit, marginPct: row.marginPct, feasible: row.feasible };
   }
-  return { channel, price, discountPct, profit: worst?.profit ?? null, marginPct: worst?.marginPct ?? null, feasible: worst?.feasible ?? null };
+  return { channel, price, discountPct, feeMissing: false, profit: worst?.profit ?? null, marginPct: worst?.marginPct ?? null, feasible: worst?.feasible ?? null };
 }
 
 export function priceListRow(product: PriceListProduct, settings: PriceListSettings, fees: PriceListFees, options: PriceListOptions): PriceListRow {

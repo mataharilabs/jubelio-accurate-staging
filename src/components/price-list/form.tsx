@@ -242,7 +242,7 @@ export function PriceListForm({ type, id, view = false }: { type: PriceListType;
   const computedHpp = isPriceList ? autoHpp(form) : null;
   const shareSum = (parse(form.platformPct) ?? 0) + (parse(form.sellerPct) ?? 0);
   const okResults = results.filter((result) => result.simulation);
-  const missingFeeChannels = form.categoryId ? results.filter((result) => result.status === "incomplete").map((result) => result.channel.name) : [];
+  const missingFeeChannels = form.categoryId ? results.filter((result) => result.status === "noFee").map((result) => result.channel.name) : [];
 
   function pickProduct(hit: ProductHit) {
     setQuery("");
@@ -466,7 +466,7 @@ export function PriceListForm({ type, id, view = false }: { type: PriceListType;
           {form.excludePpn ? <p className="small mut">Exclude PPN: profit sebenarnya dengan DPP harga jual (÷ 1,11) dan DPP HPP (÷ 1,11). Biaya platform, packing, marketing, dan afiliasi tidak dibagi 1,11.</p> : null}
           {!form.categoryId ? <div className="warnbox">Tentukan kategori dulu: channel dengan biaya platform belum bisa dihitung.</div> : null}
           {ctx.feesTableMissing && form.categoryId ? <div className="warnbox">Tabel biaya kategori belum ada di database.</div> : null}
-          {missingFeeChannels.length ? <div className="note">Biaya kategori belum lengkap untuk: {missingFeeChannels.join(", ")}. Lengkapi lewat Ubah di menu Kategori.</div> : null}
+          {missingFeeChannels.length ? <div className="note">Biaya platform belum diisi untuk: {missingFeeChannels.join(", ")}. Margin channel lain tetap dihitung. Isi lewat Ubah di menu Kategori.</div> : null}
           <p className="small mut" title={REVENUE_HINT}>Margin = harga jual − HPP − biaya platform kategori − marketing, afiliasi, packing, dan bagian voucher penjual, dibagi revenue. Channel yang tidak dicentang Dijual tidak ditampilkan.</p>
           <ProfitTable results={results} excludePpn={form.excludePpn} targetMarginPct={input.targetMarginPct} />
         </section>

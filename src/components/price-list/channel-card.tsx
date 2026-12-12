@@ -110,7 +110,7 @@ export function ChannelCard() {
           <label className="small mt" style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <input type="checkbox" checked={form.hasPlatformFee} onChange={(event) => setForm({ ...form, hasPlatformFee: event.target.checked })} /> Ada biaya platform (diisi per kategori di menu Kategori)
           </label>
-          {form.hasPlatformFee ? <div className="note mt">Setelah disimpan, setiap kategori perlu mengisi biaya channel ini. Sampai diisi, margin channel ini tampil &ldquo;Biaya kategori belum lengkap&rdquo;.</div> : null}
+          {form.hasPlatformFee ? <div className="note mt">Setelah disimpan, setiap kategori perlu mengisi biaya channel ini. Sampai diisi, margin channel ini tampil &ldquo;Biaya platform belum diisi&rdquo; (channel lain tetap dihitung).</div> : null}
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
             <button type="button" className="btn" onClick={() => setForm(null)}>Batal</button>
             <ActionButton className="btn pri" disabled={!form.name.trim()} onClick={async () => { if (await post({ action: "save", ...form }, "Channel disimpan.", "Gagal menyimpan channel.")) setForm(null); }}>Simpan</ActionButton>

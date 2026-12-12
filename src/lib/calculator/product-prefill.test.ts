@@ -12,7 +12,7 @@ const fees = normalizeChannelFees([
 ]);
 
 function data(patch: Partial<CalculatorProductData> = {}): CalculatorProductData {
-  return { sku: "S-1", name: "Sabun", categoryId: "c1", categoryName: "Sabun Mandi", hpp: 40_000, srp: 100_000, fees, feeStatus: "ok", settings, srpMissing: false, categoryFeesMissing: false, ...patch };
+  return { sku: "S-1", name: "Sabun", categoryId: "c1", categoryName: "Sabun Mandi", hpp: 40_000, srp: 100_000, fees, feeMissingChannels: [], feeStatus: "ok", settings, srpMissing: false, categoryFeesMissing: false, ...patch };
 }
 
 describe("per-channel harga jual in the Calculator", () => {
@@ -80,5 +80,28 @@ describe("Calculator: Data produk", () => {
     expect(by["Toko teman"]?.sellingPrice).toBe(1);
     expect(priceChannelForName("offline distributor")).toBe("distributor");
     expect(priceChannelForName("Jubelio POS")).toBe("pos");
+  });
+});
+
+describe("Calculator: kategori dengan channel yang belum diisi (AJ-39)", () => {
+  const partial = normalizeChannelFees([{ channel: "Shopee", adminPct: 10, paymentPct: 2, servicePct: 8, fixedPerOrder: 1250 }, { channel: "POS", paymentPct: 1 }]).filter((row) => row.channel === "Shopee" || row.channel === "POS");
+
+  it("keeps only channels with a fee row (no zero rows), and names the missing ones in a note", () => {
+    const filled = productPrefill(defaultCalculatorInput(), data({ fees: partial, feeMissingChannels: ["TikTok Shop", "Tokopedia", "Lazada", "Blibli", "Website"] }));
+    const names = filled.input.channels.map((row) => row.channel);
+    expect(names).toEqual(["Shopee", "POS", "Internal", "Offline Tier 1", "Offline Tier 2", "Offline Distributor"]);
+    expect(filled.notes.join(" ")).toMatch(/Biaya platform belum diisi untuk: TikTok Shop, Tokopedia, Lazada, Blibli, Website/);
+    expect(filled.notes.join(" ")).not.toMatch(/dihitung 0/);
+    const results = Object.fromEntries(simulateCalculator(filled.input).map((row) => [row.channel, row]));
+    expect(results.Shopee?.marginPct).not.toBeNull();
+    expect(results.POS?.sellingPrice).toBe(90_000);
+    expect(results.Blibli).toBeUndefined();
+  });
+
+  it("an explicit 0 fee row stays a channel with a margin", () => {
+    const zero = [{ channel: "Shopee", adminPct: 0, paymentPct: 0, servicePct: 0, fixedPerOrder: 0 }];
+    const filled = productPrefill(defaultCalculatorInput(), data({ fees: zero, feeMissingChannels: [] }));
+    expect(filled.notes).toEqual([]);
+    expect(filled.input.channels[0]).toMatchObject({ channel: "Shopee", adminPct: 0 });
   });
 });

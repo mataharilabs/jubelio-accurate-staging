@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { recordAudit } from "@/lib/access/store";
-import { parseFeeSet } from "@/lib/calculator/category-fees";
+import { clearedFeeError, parseFeeSet } from "@/lib/calculator/category-fees";
+import { readCategoryFees } from "@/lib/calculator/category-fee-service";
 import { listFeeChannels } from "@/lib/price-lists/service";
 import { AppError } from "@/lib/errors";
 import { fail, requireMaster, requirePermission } from "@/lib/http";
@@ -59,10 +60,18 @@ export async function POST(request: Request, context: { params: Promise<{ kind: 
     }
     if (action !== "save") throw new AppError("Aksi tidak dikenal.");
     let fees;
+    let cleared: string[] = [];
     if (savedKind === "categories") {
-      const parsed = parseFeeSet(body.fees, (await listFeeChannels()).channels);
+      const channels = (await listFeeChannels()).channels;
+      const parsed = parseFeeSet(body.fees, channels);
       if (!parsed.ok) throw new AppError(parsed.error);
       fees = parsed.fees;
+      cleared = parsed.cleared;
+      // AJ-39: an empty channel is "belum diisi" (no row). A channel that already has a row cannot be emptied (no deleted_at).
+      if (cleared.length && body.id) {
+        const blocked = clearedFeeError((await readCategoryFees()).rows.get(body.id), cleared, channels);
+        if (blocked) throw new AppError(blocked);
+      }
     }
     const saved = await saveCatalogEntry(savedKind, { id: body.id, name: body.name ?? "", code: body.code, note: body.note, fees }, session.email);
     await recordAudit({
@@ -71,7 +80,7 @@ export async function POST(request: Request, context: { params: Promise<{ kind: 
       entity: savedKind,
       entityId: saved.id,
       before: null,
-      after: { name: body.name ?? "", code: body.code ?? "", note: body.note ?? "", fees: fees ?? null },
+      after: { name: body.name ?? "", code: body.code ?? "", note: body.note ?? "", fees: fees ?? null, feesEmpty: cleared },
     });
     return NextResponse.json({ ok: true, id: saved.id });
   } catch (error) {
