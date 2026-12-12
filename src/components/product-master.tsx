@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { HppRefreshButton } from "@/components/hpp-refresh";
 import { ActionButton, reported, reportedOk, Spinner, TableShell } from "@/components/ui/feedback";
 import { Pager, usePageSize } from "@/components/ui/pager";
 import { api, track } from "@/lib/api-client";
@@ -215,8 +216,8 @@ export function ProductList() {
   const [run, setRun] = useState<HppRun | null>(null);
   const [runs, setRuns] = useState<HppRun[]>([]);
   const [configured, setConfigured] = useState(true);
-  const [refreshAll, setRefreshAll] = useState(false);
   const [canAdd, setCanAdd] = useState(false);
+  const [canSync, setCanSync] = useState(false);
   const [viewSku, setViewSku] = useState<string | null>(null);
   const [detail, setDetail] = useState<ProductDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -275,7 +276,8 @@ export function ProductList() {
   useEffect(() => {
     api<{ role?: string; permissions?: string[] }>("/api/auth/me").then((me) => {
       setCanAdd(canMaintainMaster(me.role ?? "", me.permissions ?? [], "products.manage"));
-    }).catch(() => setCanAdd(false));
+      setCanSync((me.permissions ?? []).includes("hpp.sync"));
+    }).catch(() => { setCanAdd(false); setCanSync(false); });
     loadMeta().catch((err: Error) => setError(reported(err, "Gagal memuat master.")));
   }, []);
 
@@ -361,11 +363,11 @@ export function ProductList() {
         <div className="desc">Nama produk dari master item Jubelio. Brand dan kategori dikelola di web. Pilih kolom, urutkan header, dan buka Lihat untuk HPP terakhir, biaya platform rata-rata, serta estimasi margin.</div>
         <div className="actions">
           {canAdd ? <button className="btn pri" onClick={() => setEdit({ sku: "", name: "", unitCost: "", creating: true })}>Tambah</button> : null}
-          <ActionButton className="btn" onClick={() => api<{ run?: HppRun }>("/api/products/sync", { method: "POST", body: JSON.stringify({ refreshAll }) }).then((result) => { setRun(result.run ?? null); if (result.run?.error && result.run.error !== "Snapshot bulan ini sudah lengkap.") setError(reported(new Error(result.run.error))); else setMessage(reportedOk("Sync HPP selesai.")); return Promise.all([load(filtersRef.current), loadMeta()]); }).catch((err: Error) => setError(reported(err, "Sync HPP gagal.")))}>Sync HPP Accurate</ActionButton>
+          <ActionButton className="btn" onClick={() => api<{ run?: HppRun }>("/api/products/sync", { method: "POST", body: JSON.stringify({}) }).then((result) => { setRun(result.run ?? null); if (result.run?.error && result.run.error !== "Snapshot bulan ini sudah lengkap.") setError(reported(new Error(result.run.error))); else setMessage(reportedOk("Sync HPP selesai.")); return Promise.all([load(filtersRef.current), loadMeta()]); }).catch((err: Error) => setError(reported(err, "Sync HPP gagal.")))}>Sync HPP Accurate</ActionButton>
           <ActionButton className="btn" onClick={() => api<{ changed?: number; fallback?: number; pending?: number; error?: string | null }>("/api/products/names", { method: "POST" }).then((result) => { const text = result.error && result.error !== "Tidak ada nama yang perlu diperbarui." ? result.error : `Nama Jubelio: ${result.changed ?? 0} berubah, ${result.fallback ?? 0} tetap, ${result.pending ?? 0} antre.`; if (result.error && result.error !== "Tidak ada nama yang perlu diperbarui.") setError(reported(new Error(text))); else setMessage(reportedOk(text)); return load(filtersRef.current); }).catch((err: Error) => setError(reported(err, "Gagal memperbarui nama.")))}>Perbarui nama Jubelio</ActionButton>
           <label className="btn">Impor Excel<input hidden type="file" accept=".xlsx" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (!file) return; const form = new FormData(); form.set("file", file); track(fetch("/api/products/import", { method: "POST", body: form })).then(async (response) => { if (!response.ok) { const body = await response.json().catch(() => ({})) as { error?: string }; throw new Error(body.error || "Impor gagal."); } const body = await response.json().catch(() => ({})) as { count?: number; skipped?: number; unknownCategories?: string[]; unknownBrands?: string[] }; setMessage(reportedOk(importSummary(body))); return load(filtersRef.current); }).catch((err: Error) => setError(reported(err, "Impor gagal."))); }} /></label>
           <button className="btn" onClick={() => { const params = productExportParams(filtersRef.current, picked); window.location.href = `/api/products/template?${params.toString()}`; }}>Ekspor {picked.length ? `(${picked.length})` : ""}</button>
-          <label className="btn"><input type="checkbox" checked={refreshAll} onChange={(event) => setRefreshAll(event.target.checked)} /> Perbarui semua SKU bulan ini</label>
+          {canSync ? <HppRefreshButton onDone={() => Promise.all([load(filtersRef.current), loadMeta()])} /> : null}
         </div>
       </div>
       {error ? <div className="warnbox">{error}</div> : null}

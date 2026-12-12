@@ -303,6 +303,11 @@ const HPP_RUN: HppRun = {
   months: ["2026-12-01"],
   leaseToken: null,
   leaseUntil: null,
+  mode: "gaps",
+  targetMonth: null,
+  summary: null,
+  readings: [],
+  writes: [],
 };
 
 function json(body: unknown, status = 200): Response {
