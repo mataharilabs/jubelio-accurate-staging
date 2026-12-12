@@ -42,6 +42,19 @@ export function foldRegion(value: string): string {
     .toLowerCase();
 }
 
+/**
+ * Row key for the geo mapping list: NFKC, no NUL, trimmed, lower case, and without
+ * whitespace and . - ( ) /. Spacing, case and punctuation typos share one key.
+ */
+export function regionKey(value: string): string {
+  return value
+    .normalize("NFKC")
+    .replaceAll("\u0000", "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s.\-()/]+/g, "");
+}
+
 export function compactRegion(value: string): string {
   return foldRegion(value).replace(/ /g, "");
 }

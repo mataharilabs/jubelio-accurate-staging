@@ -10,7 +10,7 @@ import { splitWeights, weightTotalError } from "@/lib/domain/bundle-weight";
 import { chunkDateRange, formatDayRange } from "@/lib/domain/pull-range";
 import { isBundlePending, isMappingPending } from "@/lib/domain/phase3";
 import type { AppSettings, BundleAffectedOrders, BundleDefinition, BundlePlaceholder, ChannelMapRow, CityMapRow, ProvinceMapRow, ReviewItem } from "@/lib/db/types";
-import { recommendationOf, type GeoPair } from "@/lib/region/pairs";
+import { geoSaveItems, recommendationOf, type GeoPair } from "@/lib/region/pairs";
 import { geoOrdersHref } from "@/lib/region/order-link";
 import { citiesInProvince, OFFICIAL_CITIES, OFFICIAL_PROVINCES, suggestCity, suggestProvince, type NameSuggestion } from "@/lib/region/names";
 
@@ -144,7 +144,8 @@ function GeoMapping() {
   const filtered = rows.filter((row) => {
     if (mapFilter === "belum" && !row.pending) return false;
     if (mapFilter === "sudah" && row.pending) return false;
-    const hay = `${row.provinceRaw} ${row.cityRaw} ${row.provinceOfficial} ${row.cityOfficial} ${row.provinceSuggestion} ${row.citySuggestion}`.toLowerCase();
+    const variants = (row.variants ?? []).map((item) => `${item.provinceRaw} ${item.cityRaw}`).join(" ");
+    const hay = `${row.provinceRaw} ${row.cityRaw} ${row.provinceOfficial} ${row.cityOfficial} ${row.provinceSuggestion} ${row.citySuggestion} ${variants}`.toLowerCase();
     return !q.trim() || hay.includes(q.trim().toLowerCase());
   });
   const listing = useClientPage(filtered, "geo-map", 25);
@@ -155,15 +156,8 @@ function GeoMapping() {
     provinceOfficial: row.provinceOfficial || row.provinceSuggestion,
     cityOfficial: row.cityRaw ? (row.cityOfficial || row.citySuggestion) : "",
   };
-  const payloadOf = (row: GeoPair) => {
-    const value = draftOf(row);
-    return {
-      provinceRaw: row.provinceRaw,
-      cityRaw: row.cityRaw,
-      provinceOfficial: value.provinceOfficial.trim(),
-      cityOfficial: row.cityRaw ? value.cityOfficial.trim() : "",
-    };
-  };
+  // A merged row saves the same standard names for every raw spelling it holds.
+  const payloadOf = (row: GeoPair) => geoSaveItems(row, draftOf(row));
   const dirtyCount = Object.keys(edits).length;
   const pageKeys = shown.map((row) => row.key);
   const selectedOnPage = pageKeys.filter((key) => checked.has(key)).length;
@@ -218,7 +212,7 @@ function GeoMapping() {
   }
 
   async function saveChecked() {
-    const items = rows.filter((row) => checked.has(row.key)).map(payloadOf);
+    const items = rows.filter((row) => checked.has(row.key)).flatMap(payloadOf);
     if (!items.length || saving) return;
     setSaving(true);
     setMessage(null);
@@ -261,7 +255,11 @@ function GeoMapping() {
     setSaving(true);
     setMessage(null);
     try {
-      await api("/api/mappings/geo", { method: "POST", body: JSON.stringify(payloadOf(row)) });
+      const result = await api<GeoBulkResult>("/api/mappings/geo", { method: "POST", body: JSON.stringify({ items: payloadOf(row) }) });
+      if (result.failed.length) {
+        setFailures((current) => [...current.filter((item) => item.key !== row.key), ...result.failed]);
+        throw new Error(result.failed[0]?.error || "Gagal menyimpan.");
+      }
       setToast(reportedOk("1 mapping disetujui."));
       setFailures((current) => current.filter((item) => item.key !== row.key));
       await refresh();
@@ -297,7 +295,7 @@ function GeoMapping() {
   return (
     <div>
       <div className="pagehead">
-        <div className="desc">Satu baris untuk setiap kombinasi provinsi dan kota dari Jubelio. Centang baris lalu Simpan untuk menyimpan sekaligus. Setujui hanya muncul bila ada rekomendasi yang belum dikonfirmasi.</div>
+        <div className="desc">Satu baris untuk setiap kombinasi provinsi dan kota dari Jubelio. Centang baris lalu Simpan untuk menyimpan sekaligus. Setujui hanya muncul bila ada rekomendasi yang belum dikonfirmasi. Ejaan yang hanya beda spasi, huruf besar, atau tanda baca digabung jadi satu baris; Setujui/Simpan menyimpan semua ejaan itu sekaligus.</div>
         <div className="actions">
           <button className="btn pri" onClick={() => setAdding(true)}>Tambah</button>
         </div>
@@ -346,7 +344,10 @@ function GeoMapping() {
                   <input list="provinsi-resmi" value={value.provinceOfficial} placeholder={row.provinceSuggestion || "Pilih"} onChange={(event) => changeOfficial(row, "provinceOfficial", event.target.value)} />
                   {row.pending && row.provinceSuggestion && value.provinceOfficial !== row.provinceSuggestion ? <div className="small mut">Saran: {row.provinceSuggestion}</div> : null}
                 </td>
-                <td data-label="Kota (Jubelio)"><span className="mono">{row.cityRaw || "—"}</span></td>
+                <td data-label="Kota (Jubelio)">
+                  <span className="mono">{row.cityRaw || "—"}</span>
+                  {(row.variants?.length ?? 0) > 1 ? <div className="small mut">Ejaan lain ({row.variants.length - 1}): {row.variants.slice(1).map((item) => [item.provinceRaw, item.cityRaw].filter(Boolean).join(" / ")).join("; ")}</div> : null}
+                </td>
                 <td data-label="Kota standar">
                   <input list={listId} value={value.cityOfficial} placeholder={row.citySuggestion || "Pilih"} disabled={!row.cityRaw} onChange={(event) => changeOfficial(row, "cityOfficial", event.target.value)} />
                   <datalist id={listId}>{cityOptions.map((name) => <option key={name} value={name} />)}</datalist>

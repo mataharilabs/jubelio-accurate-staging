@@ -206,6 +206,9 @@ export type ReviewItem = {
   rawKey: string;
   detail: Record<string, string>;
   status: "open" | "resolved";
+  /** Set when closed (migration 0040). Missing on rows closed before it. */
+  resolvedAt?: string | null;
+  updatedAt?: string | null;
 };
 
 export type CustomerMapping = {

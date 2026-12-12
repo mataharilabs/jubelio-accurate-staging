@@ -436,8 +436,13 @@ export function rapikan(rows: RawSalesRow[], maps: RapikanMaps, range?: { from?:
       if (loc) row.flags.push("pos-kota");
       continue;
     }
+    // The warehouse decides the place, so there is nothing to map and no review to open.
     row.city = hit.city;
-    if (row.provinceRawEmpty) row.province = hit.province;
+    row.flags = row.flags.filter((flag) => flag !== "kota");
+    if (row.provinceRawEmpty) {
+      row.province = hit.province;
+      row.flags = row.flags.filter((flag) => flag !== "provinsi");
+    }
   }
 
   type Group = Working & { sub: number | null; count: number };

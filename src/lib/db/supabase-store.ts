@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { reviewsToInsert } from "@/lib/region/review-gate";
 import type { CleanLine } from "@/lib/cleanup/rapikan";
 import { sanitizeSettings } from "@/lib/db/defaults";
 import { bucketLabel } from "@/lib/domain/aggregate";
@@ -108,6 +109,14 @@ function explain(error: { message?: string; code?: string } | null, action: stri
     throw new AppError("Tabel baru belum ada di Supabase. Jalankan supabase/migrations/0002_ecommerce.sql di SQL Editor.");
   }
   throw new AppError(error?.message || `Gagal ${action}.`);
+}
+
+/** review_items.resolved_at / updated_at come from migration 0040, which may not be applied yet. */
+export function missingReviewTimes(error: { message?: string; code?: string } | null): boolean {
+  if (!error) return false;
+  const text = error.message ?? "";
+  if (!/resolved_at|updated_at/.test(text)) return false;
+  return error.code === "42703" || error.code === "PGRST204" || /column/i.test(text);
 }
 
 function missingRpc(error: { message?: string; code?: string } | null, name: string): boolean {
@@ -748,12 +757,16 @@ export class SupabaseStore implements DataStore {
     if (plan.reviews.length) {
       steps.push({
         run: async () => {
-          const { error } = await this.sb.from("review_items").upsert(plan.reviews.map((review) => ({
+          // Insert only: a resolved review stays resolved, and an already approved map opens nothing.
+          const [existing, provinces, cities] = await Promise.all([this.listReviews(), this.listProvinceMaps(), this.listCityMaps()]);
+          const fresh = reviewsToInsert(plan.reviews, existing, provinces, cities);
+          if (!fresh.length) return;
+          const { error } = await this.sb.from("review_items").upsert(fresh.map((review) => ({
             kind: review.kind,
             raw_key: review.rawKey,
             detail: review.detail,
             status: "open",
-          })), { onConflict: "kind,raw_key" });
+          })), { onConflict: "kind,raw_key", ignoreDuplicates: true });
           if (error) explain(error, "menyimpan antrean review");
         },
         undo: async () => {},
@@ -1363,7 +1376,14 @@ export class SupabaseStore implements DataStore {
     }));
   }
   async resolveReview(id: string) {
-    const { error } = await this.sb.from("review_items").update({ status: "resolved" }).eq("id", id);
+    const now = new Date().toISOString();
+    const { error } = await this.sb.from("review_items").update({ status: "resolved", resolved_at: now, updated_at: now }).eq("id", id);
+    if (error && missingReviewTimes(error)) {
+      // Migration 0040 not applied yet: close the review without the timestamps.
+      const retry = await this.sb.from("review_items").update({ status: "resolved" }).eq("id", id);
+      if (retry.error) explain(retry.error, "menutup review");
+      return;
+    }
     if (error) explain(error, "menutup review");
   }
   async geoOrderCounts(): Promise<GeoOrderCount[] | null> {
