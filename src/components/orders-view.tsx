@@ -27,6 +27,7 @@ import {
 } from "@/lib/domain/order-list";
 import { currentMonthRange, lastNDays, previousMonthRange, yesterdayWib } from "@/lib/domain/phase3";
 import { classifyLossCause, lossPercents, type LossCause } from "@/lib/domain/loss-cause";
+import { usesBuyerCode } from "@/lib/cleanup/customer-code";
 import { numId, rp } from "@/lib/format";
 import { OFFICIAL_CITIES, OFFICIAL_PROVINCES } from "@/lib/region/names";
 
@@ -630,6 +631,7 @@ export function OrdersView() {
                 <div>Tanggal: {detail.day || "—"}</div>
                 <div>Status pesanan: {detail.status || "—"}</div>
                 <div>Pelanggan: {detail.customerName || "—"}</div>
+                <div>Kode Customer: {usesBuyerCode(detail.day) ? (detail.customerCode || "—") : "—"}</div>
                 <div>Provinsi / kota: {detail.province || "—"} / {detail.city || "—"}</div>
                 <div>Pembayaran: {paymentStatusLabel(detail.paymentStatus)}{detail.paidAt ? ` · ${detail.paidAt}` : ""}{detail.paidAtSource === "settlement" ? " (tanggal impor settlement)" : ""}</div>
                 <div>Sync: {syncLabel(detail)}{detail.syncedAt ? ` · ${detail.syncedAt.slice(0, 16).replace("T", " ")}` : ""}</div>

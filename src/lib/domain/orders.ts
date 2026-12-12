@@ -1,4 +1,4 @@
-import { customerCode, recomputeLines, type CleanLine } from "@/lib/cleanup/rapikan";
+import { recomputeLines, resolveCustomerCode, type CleanLine } from "@/lib/cleanup/rapikan";
 import type { FieldChange, OrderLine, OrderVersion, ReviewItem, SyncCategory } from "@/lib/db/types";
 
 const MONEY_EPS = 0.5;
@@ -61,7 +61,7 @@ export function versionFromCleanLines(
     channel: first?.channel ?? "",
     storeName: first?.storeName ?? "",
     customerName: first?.customerName ?? "",
-    customerCode: first?.customerCode || customerCode(first?.customerName),
+    customerCode: resolveCustomerCode(first?.customerName, first?.day, first?.customerCode),
     province: first?.province ?? "",
     city: first?.city ?? "",
     kurir: first?.kurir ?? "",
