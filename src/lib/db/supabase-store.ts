@@ -11,7 +11,7 @@ import { buildReturnVersions, canSoftDeleteOrder, syncFailureForVersion, type Sy
 import { planCancels, planImport } from "@/lib/domain/plan";
 import { reviewRow } from "@/lib/domain/review-rows";
 import { SYNC_EXPORT_PAGE, SYNC_EXPORT_PARALLEL, syncExportPageSize, syncExportRestPages } from "@/lib/domain/sync-queue";
-import type { DataStore, PreparedSync, SyncReviewPage, SyncReviewQuery, SyncWrite } from "@/lib/db/store";
+import { SYNC_BATCH_RUNNING, type DataStore, type PreparedSync, type SyncReviewPage, type SyncReviewQuery, type SyncWrite } from "@/lib/db/store";
 import type {
   AccurateCustomerCache,
   AccurateTokens,
@@ -55,6 +55,23 @@ import { accurateConfigured, supabaseServiceKey, supabaseUrl } from "@/lib/env";
 import { AppError } from "@/lib/errors";
 
 type Row = Record<string, unknown>;
+
+/** sync_log text for a successful order when the executor gave no note of its own. */
+const SYNC_ITEM_DONE = "Selesai";
+
+function batchCounters(batch: SyncBatch): Row {
+  return {
+    success_count: batch.successCount,
+    fail_count: batch.failCount,
+    total_nilai: batch.totalNilai,
+    revenue: batch.revenue,
+    note: batch.note,
+  };
+}
+
+function batchRow(batch: SyncBatch): Row {
+  return { id: batch.id, created_at: batch.createdAt, created_by: batch.createdBy, order_count: batch.orderCount, ...batchCounters(batch) };
+}
 
 function num(value: unknown, fallback = 0): number {
   if (value == null || value === "") return fallback;
@@ -1070,54 +1087,31 @@ export class SupabaseStore implements DataStore {
     if (decision === "ignored") await this.logSync({ actor: by, action: "ignore", noPesanan, note: "Abaikan sync" });
   }
 
-  async recordSync(by: string, items: SyncWrite[], note: string): Promise<SyncBatch> {
-    const versions = items.length
-      ? await this.hydrate(await selectIn(this.sb, "order_versions", "id", items.map((item) => item.versionId), "membaca versi sync"))
-      : [];
-    const byId = new Map(versions.map((version) => [version.id, version]));
-    const batchId = crypto.randomUUID();
-    const createdAt = new Date().toISOString();
-    let totalNilai = 0;
-    let revenue = 0;
-    for (const item of items) {
-      if (item.status !== "berhasil") continue;
-      const version = byId.get(item.versionId);
-      totalNilai += version?.totalNilaiPesanan ?? 0;
-      revenue += version?.revenue ?? 0;
-    }
+  async beginSyncBatch(by: string, orderCount: number): Promise<SyncBatch> {
     const batch: SyncBatch = {
-      id: batchId,
-      createdAt,
+      id: crypto.randomUUID(),
+      createdAt: new Date().toISOString(),
       createdBy: by,
-      orderCount: items.length,
-      successCount: items.filter((item) => item.status === "berhasil").length,
-      failCount: items.filter((item) => item.status === "gagal").length,
-      totalNilai,
-      revenue,
-      note,
+      orderCount,
+      successCount: 0,
+      failCount: 0,
+      totalNilai: 0,
+      revenue: 0,
+      note: SYNC_BATCH_RUNNING,
     };
-    const inserted = await this.sb.from("sync_batches").insert({
-      id: batch.id, created_at: batch.createdAt, created_by: by, order_count: batch.orderCount,
-      success_count: batch.successCount, fail_count: batch.failCount, total_nilai: totalNilai, revenue, note,
-    });
+    const inserted = await this.sb.from("sync_batches").insert(batchRow(batch));
     if (inserted.error) explain(inserted.error, "menyimpan batch sync");
-    if (items.length) {
-      const rows = await this.sb.from("sync_batch_items").insert(items.map((item) => ({
-        batch_id: batchId,
-        no_pesanan: item.noPesanan,
-        version_id: item.versionId,
-        category: item.category,
-        action: item.action,
-        status: item.status,
-        accurate_id: item.accurateId,
-        accurate_number: item.accurateNumber,
-        error: item.error,
-        created_at: createdAt,
-      })));
-      if (rows.error) explain(rows.error, "menyimpan detail sync");
-    }
-    for (const item of items) {
-      if (item.status !== "berhasil") continue;
+    return batch;
+  }
+
+  /**
+   * One order's outcome, saved immediately after its Accurate call. sync_states goes first because it is what
+   * takes the order out of the queue; the batch item and the counters follow. Idempotent on retry: the upsert
+   * is keyed on no_pesanan and the item insert is only reached once the state is saved.
+   */
+  async recordSyncItem(batch: SyncBatch, by: string, item: SyncWrite): Promise<void> {
+    const at = new Date().toISOString();
+    if (item.status === "berhasil") {
       const { error } = await this.sb.from("sync_states").upsert({
         no_pesanan: item.noPesanan,
         last_synced_version_id: item.versionId,
@@ -1126,16 +1120,61 @@ export class SupabaseStore implements DataStore {
         last_sync_status: item.action === "delete" ? "void" : "tersinkron",
         decision: null,
         decision_version_id: null,
-        updated_at: createdAt,
-        synced_at: createdAt,
+        updated_at: at,
+        synced_at: at,
       });
       if (error) explain(error, "menyimpan status sync");
-      await this.logSync({ actor: by, action: "sync", noPesanan: item.noPesanan, note: item.note || note });
     }
-    for (const item of items) {
-      if (item.status !== "gagal" || !item.note) continue;
-      await this.logSync({ actor: by, action: "sync", noPesanan: item.noPesanan, note: item.note });
+    const rows = await this.sb.from("sync_batch_items").insert({
+      batch_id: batch.id,
+      no_pesanan: item.noPesanan,
+      version_id: item.versionId,
+      category: item.category,
+      action: item.action,
+      status: item.status,
+      accurate_id: item.accurateId,
+      accurate_number: item.accurateNumber,
+      error: item.error,
+      created_at: at,
+    });
+    if (rows.error) explain(rows.error, "menyimpan detail sync");
+    if (item.status === "berhasil") {
+      batch.successCount += 1;
+      const { data } = await this.sb.from("order_versions").select("total_nilai_pesanan,revenue").eq("id", item.versionId).maybeSingle();
+      batch.totalNilai += num((data as Row | null)?.total_nilai_pesanan);
+      batch.revenue += num((data as Row | null)?.revenue);
+    } else {
+      batch.failCount += 1;
     }
+    // Counters and log lines are best effort: the order itself is already saved above.
+    await this.sb.from("sync_batches").update(batchCounters(batch)).eq("id", batch.id);
+    if (item.status === "berhasil") await this.logSync({ actor: by, action: "sync", noPesanan: item.noPesanan, note: item.note || SYNC_ITEM_DONE });
+    else if (item.note) await this.logSync({ actor: by, action: "sync", noPesanan: item.noPesanan, note: item.note });
+  }
+
+  async loadSyncBatch(id: string): Promise<SyncBatch | null> {
+    const { data, error } = await this.sb.from("sync_batches").select("*").eq("id", id).maybeSingle();
+    if (error) explain(error, "membaca batch sync");
+    if (!data) return null;
+    const row = data as Row;
+    return {
+      id: str(row.id),
+      createdAt: str(row.created_at),
+      createdBy: strOrNull(row.created_by),
+      orderCount: num(row.order_count),
+      successCount: num(row.success_count),
+      failCount: num(row.fail_count),
+      totalNilai: num(row.total_nilai),
+      revenue: num(row.revenue),
+      note: str(row.note),
+    };
+  }
+
+  async finishSyncBatch(batch: SyncBatch, note: string): Promise<SyncBatch> {
+    batch.note = note;
+    batch.orderCount = Math.max(batch.orderCount, batch.successCount + batch.failCount);
+    const { error } = await this.sb.from("sync_batches").update({ ...batchCounters(batch), order_count: batch.orderCount }).eq("id", batch.id);
+    if (error) explain(error, "menyimpan batch sync");
     return batch;
   }
 

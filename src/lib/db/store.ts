@@ -57,6 +57,9 @@ export type SyncReviewPage = {
   facets: { stores: string[]; channels: string[] };
 };
 
+/** Note on a sync batch row while orders are still being pushed (or the function was cut off before it finished). */
+export const SYNC_BATCH_RUNNING = "Berjalan";
+
 export type SyncWrite = {
   noPesanan: string;
   versionId: string;
@@ -92,7 +95,17 @@ export interface DataStore {
   countSyncQueue(): Promise<number>;
   prepareSync(nos: string[]): Promise<PreparedSync[]>;
   setDecision(noPesanan: string, decision: "confirmed" | "ignored", by: string): Promise<void>;
-  recordSync(by: string, items: SyncWrite[], note: string): Promise<SyncBatch>;
+  /**
+   * AJ-43: a sync batch is written incrementally so a function timeout can never lose results.
+   * beginSyncBatch inserts the batch row BEFORE any Accurate call (note = SYNC_BATCH_RUNNING),
+   * recordSyncItem saves ONE order's outcome (batch item + sync_states + sync_log) right after that order,
+   * finishSyncBatch writes the final counts and note. recordSyncItem mutates the batch counters in place.
+   */
+  beginSyncBatch(by: string, orderCount: number): Promise<SyncBatch>;
+  recordSyncItem(batch: SyncBatch, by: string, item: SyncWrite): Promise<void>;
+  finishSyncBatch(batch: SyncBatch, note: string): Promise<SyncBatch>;
+  /** AJ-43: a background job resumes its own batch in a later invocation. Null when the row is gone. */
+  loadSyncBatch(id: string): Promise<SyncBatch | null>;
   /** Current status per order number (no_pesanan). Missing orders are left out. Read only. */
   currentStatuses(nos: string[]): Promise<Map<string, string>>;
   syncHistory(): Promise<{ batches: SyncBatch[]; items: SyncBatchItem[] }>;
