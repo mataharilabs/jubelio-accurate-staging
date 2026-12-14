@@ -15,7 +15,7 @@ import { reportOf } from "@/lib/domain/aggregate";
 import { extendedHpp } from "@/lib/fees/money";
 import { attachMarketing } from "@/lib/marketing/dashboard";
 import { reviewRow } from "@/lib/domain/review-rows";
-import type { DataStore, PreparedSync, SyncReviewPage, SyncReviewQuery, SyncWrite } from "@/lib/db/store";
+import { SYNC_BATCH_RUNNING, type DataStore, type PreparedSync, type SyncReviewPage, type SyncReviewQuery, type SyncWrite } from "@/lib/db/store";
 import type {
   AccurateCustomerCache,
   AccurateTokens,
@@ -647,38 +647,43 @@ export class LocalStore implements DataStore {
     this.persist();
   }
 
-  async recordSync(by: string, items: SyncWrite[], note: string): Promise<SyncBatch> {
+  async beginSyncBatch(by: string, orderCount: number): Promise<SyncBatch> {
     const batch: SyncBatch = {
       id: crypto.randomUUID(),
       createdAt: new Date().toISOString(),
       createdBy: by,
-      orderCount: items.length,
-      successCount: items.filter((item) => item.status === "berhasil").length,
-      failCount: items.filter((item) => item.status === "gagal").length,
+      orderCount,
+      successCount: 0,
+      failCount: 0,
       totalNilai: 0,
       revenue: 0,
-      note,
+      note: SYNC_BATCH_RUNNING,
     };
-    for (const item of items) {
-      const version = this.db.versions.find((row) => row.id === item.versionId);
-      if (item.status === "berhasil" && version) {
-        batch.totalNilai += version.totalNilaiPesanan ?? 0;
-        batch.revenue += version.revenue ?? 0;
-      }
-      this.db.syncItems.push({
-        id: crypto.randomUUID(),
-        batchId: batch.id,
-        noPesanan: item.noPesanan,
-        versionId: item.versionId,
-        category: item.category,
-        action: item.action,
-        status: item.status,
-        accurateId: item.accurateId,
-        accurateNumber: item.accurateNumber,
-        error: item.error,
-        createdAt: batch.createdAt,
-      });
-      if (item.status !== "berhasil") continue;
+    this.db.syncBatches.unshift(batch);
+    this.persist();
+    return batch;
+  }
+
+  async recordSyncItem(batch: SyncBatch, by: string, item: SyncWrite): Promise<void> {
+    const at = new Date().toISOString();
+    const version = this.db.versions.find((row) => row.id === item.versionId);
+    this.db.syncItems.push({
+      id: crypto.randomUUID(),
+      batchId: batch.id,
+      noPesanan: item.noPesanan,
+      versionId: item.versionId,
+      category: item.category,
+      action: item.action,
+      status: item.status,
+      accurateId: item.accurateId,
+      accurateNumber: item.accurateNumber,
+      error: item.error,
+      createdAt: at,
+    });
+    if (item.status === "berhasil") {
+      batch.successCount += 1;
+      batch.totalNilai += version?.totalNilaiPesanan ?? 0;
+      batch.revenue += version?.revenue ?? 0;
       const state = this.db.syncStates.find((row) => row.noPesanan === item.noPesanan);
       const next: SyncState = {
         noPesanan: item.noPesanan,
@@ -688,17 +693,26 @@ export class LocalStore implements DataStore {
         lastSyncStatus: item.action === "delete" ? "void" : "tersinkron",
         decision: null,
         decisionVersionId: null,
-        updatedAt: batch.createdAt,
-        syncedAt: batch.createdAt,
+        updatedAt: at,
+        syncedAt: at,
       };
       if (state) Object.assign(state, next);
       else this.db.syncStates.push(next);
+      await this.logSync({ actor: by, action: "sync", noPesanan: item.noPesanan, note: item.note || "Selesai" });
+    } else {
+      batch.failCount += 1;
+      if (item.note) await this.logSync({ actor: by, action: "sync", noPesanan: item.noPesanan, note: item.note });
     }
-    this.db.syncBatches.unshift(batch);
-    for (const item of items) {
-      if (item.status === "berhasil") await this.logSync({ actor: by, action: "sync", noPesanan: item.noPesanan, note: item.note || note });
-      else if (item.note) await this.logSync({ actor: by, action: "sync", noPesanan: item.noPesanan, note: item.note });
-    }
+    this.persist();
+  }
+
+  async loadSyncBatch(id: string): Promise<SyncBatch | null> {
+    return this.db.syncBatches.find((row) => row.id === id) ?? null;
+  }
+
+  async finishSyncBatch(batch: SyncBatch, note: string): Promise<SyncBatch> {
+    batch.note = note;
+    batch.orderCount = Math.max(batch.orderCount, batch.successCount + batch.failCount);
     this.persist();
     return batch;
   }

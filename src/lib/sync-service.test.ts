@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DataStore, SyncWrite } from "@/lib/db/store";
+import type { DataStore } from "@/lib/db/store";
 import type { OrderLine, OrderVersion, SyncState } from "@/lib/db/types";
 import { defaultSettings } from "@/lib/db/defaults";
 import { reviewRow } from "@/lib/domain/review-rows";
@@ -22,6 +22,7 @@ vi.mock("@/lib/accurate/client", () => ({
 
 import { findSalesInvoiceByNumber, openDatabase, readSalesInvoiceDetail, saveSalesInvoice } from "@/lib/accurate/client";
 import { getStore } from "@/lib/db";
+import { syncBatchMock } from "@/lib/test-support/sync-batch-mock";
 import { executeSync } from "@/lib/sync-service";
 
 const ENV_KEYS = ["ACCURATE_SALES_PUSH", "ACCURATE_CLIENT_ID", "ACCURATE_CLIENT_SECRET", "ACCURATE_DATABASE_ID"] as const;
@@ -97,17 +98,7 @@ function prepared(qty: number, accurateId: string | null) {
 
 function installStore(item: ReturnType<typeof prepared>) {
   const logSync = vi.fn(async (entry: { note?: string }) => entry.note ?? "");
-  const recordSync = vi.fn(async (_by: string, writes: SyncWrite[], note: string) => ({
-    id: "batch",
-    createdAt: "2026-12-01T00:00:00.000Z",
-    createdBy: "tester",
-    orderCount: writes.length,
-    successCount: writes.filter((row) => row.status === "berhasil").length,
-    failCount: writes.filter((row) => row.status === "gagal").length,
-    totalNilai: 0,
-    revenue: 0,
-    note,
-  }));
+  const batch = syncBatchMock();
   vi.mocked(getStore).mockResolvedValue({
     prepareSync: async () => [item],
     getSettings: async () => defaultSettings(),
@@ -123,9 +114,11 @@ function installStore(item: ReturnType<typeof prepared>) {
     findAccurateCustomer: async () => null,
     saveAccurateCustomer: async () => undefined,
     logSync,
-    recordSync,
+    beginSyncBatch: batch.beginSyncBatch,
+    recordSyncItem: batch.recordSyncItem,
+    finishSyncBatch: batch.finishSyncBatch,
   } as unknown as DataStore);
-  return { logSync, recordSync };
+  return { logSync, batch };
 }
 
 describe("executeSync invoice lines", () => {

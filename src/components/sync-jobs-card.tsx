@@ -1,0 +1,60 @@
+"use client";
+
+import { useState } from "react";
+import type { SyncJob, SyncJobItem } from "@/lib/sync-jobs/store";
+import { ITEM_STATUS_LABEL, isOpenJob, jobProgressText, jobStatusLabel } from "@/lib/sync-jobs/view";
+
+function stamp(value?: string | null) {
+  if (!value) return "—";
+  return new Date(value).toLocaleString("id-ID", { timeZone: "Asia/Jakarta", dateStyle: "short", timeStyle: "medium" });
+}
+
+/** AJ-43: background sync jobs (active first, then recent), with per-order results. */
+export function SyncJobsCard({ jobs, items, nowMs, failed }: { jobs: SyncJob[]; items: SyncJobItem[]; nowMs: number; failed: string | null }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const sorted = [...jobs].sort((a, b) => Number(isOpenJob(b)) - Number(isOpenJob(a)) || b.createdAt.localeCompare(a.createdAt));
+  return (
+    <div className="tablecard" style={{ marginBottom: 12 }}>
+      <div className="th3"><b>Job sync (background)</b> <span className="small mut">berjalan di server, tetap lanjut walau halaman ditutup atau internet putus</span></div>
+      {failed ? <div className="warnbox small">{failed}</div> : null}
+      {!sorted.length && !failed ? <div className="small mut" style={{ padding: 8 }}>Belum ada job sync.</div> : null}
+      {sorted.map((job) => {
+        const mine = items.filter((item) => item.jobId === job.id).sort((a, b) => a.position - b.position);
+        const pct = job.total ? Math.round((job.doneCount / job.total) * 100) : 100;
+        const expanded = open === job.id;
+        return (
+          <div key={job.id} className="card" style={{ margin: 8, padding: 10 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+              <div className="small">
+                <b>{stamp(job.createdAt)}</b> · {job.createdBy} · <span className={`pill ${isOpenJob(job) ? "p-info" : job.failCount ? "p-warn" : "p-ok"}`}>{jobStatusLabel(job, nowMs)}</span>
+              </div>
+              <button type="button" className="btn sm" onClick={() => setOpen(expanded ? null : job.id)}>{expanded ? "Tutup detail" : "Detail per pesanan"}</button>
+            </div>
+            <div className="small" style={{ marginTop: 6 }} role="status">{jobProgressText(job)}</div>
+            <div aria-hidden="true" style={{ height: 6, background: "var(--line, #e5e7eb)", borderRadius: 3, marginTop: 4 }}>
+              <div style={{ width: `${pct}%`, height: 6, background: job.failCount ? "var(--warn, #b54708)" : "var(--ok, #067647)", borderRadius: 3 }} />
+            </div>
+            {job.error && isOpenJob(job) ? <div className="small mut" style={{ marginTop: 4 }}>{job.error}</div> : null}
+            {expanded ? (
+              <div className="tscroll" style={{ maxHeight: 260, marginTop: 8 }}>
+                <table className="small">
+                  <thead><tr><th>No pesanan</th><th>Tindakan</th><th>Status</th><th>Keterangan</th></tr></thead>
+                  <tbody>
+                    {mine.map((item) => (
+                      <tr key={item.noPesanan}>
+                        <td>{item.noPesanan}</td>
+                        <td>{item.plannedAction ?? "—"}</td>
+                        <td><span className={`pill ${item.status === "berhasil" ? "p-ok" : item.status === "gagal" ? "p-bad" : item.status === "dilewati" ? "p-gray" : "p-info"}`}>{ITEM_STATUS_LABEL[item.status]}</span></td>
+                        <td style={{ whiteSpace: "normal", maxWidth: 420 }}>{item.error || item.note || (item.accurateNumber ? `Faktur ${item.accurateNumber}` : "")}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+}

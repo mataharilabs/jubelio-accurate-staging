@@ -10,6 +10,8 @@ import { invoiceTotals } from "@/lib/accurate/invoice";
 import { accurateIntent, RETURN_CASE_LABELS, RETURN_CASE_REQUIRED, returnCaseMissing, SYNC_FAILED_REASON, syncReason, type ReturnCase } from "@/lib/domain/phase3";
 import { SYNC_COLUMNS, parseSyncSort, toggleSyncSort, type SyncSortField } from "@/lib/domain/sync-sort";
 import { syncLogEmptyText, syncQueueEmptyText } from "@/lib/domain/sync-queue";
+import { enqueueMessage, newlyFinished, pollDelayMs, type SyncJobsResponse } from "@/lib/sync-jobs/view";
+import { SyncJobsCard } from "@/components/sync-jobs-card";
 import { rp } from "@/lib/format";
 
 type LogRow = { at: string; actor: string | null; action: string; noPesanan: string; note: string };
@@ -161,6 +163,10 @@ export function SyncView() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [jobs, setJobs] = useState<SyncJobsResponse>({ jobs: [], items: [], openNos: [] });
+  const [jobsFailed, setJobsFailed] = useState<string | null>(null);
+  const [jobsTick, setJobsTick] = useState(0);
+  const [clock, setClock] = useState(() => Date.now());
   const [reviewFailed, setReviewFailed] = useState(false);
   const [logFailed, setLogFailed] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
@@ -240,6 +246,34 @@ export function SyncView() {
     load().catch((err: Error) => setError(err.message));
   }, [hydrated, load]);
 
+  // AJ-43: background job status. Fast poll while a job is open; reload the queue when one finishes.
+  useEffect(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let previous: SyncJobsResponse["jobs"] = [];
+    const poll = async () => {
+      try {
+        const next = await api<SyncJobsResponse>("/api/sync/jobs");
+        if (cancelled) return;
+        setJobs(next);
+        setJobsFailed(null);
+        setClock(next.serverTime ? Date.parse(next.serverTime) : Date.now());
+        if (newlyFinished(previous, next.jobs).length) loadRef.current({ keepError: true }).catch(() => undefined);
+        previous = next.jobs;
+        timer = setTimeout(poll, pollDelayMs(next.jobs));
+      } catch (err) {
+        if (cancelled) return;
+        setJobsFailed(problem(err));
+        timer = setTimeout(poll, 30_000);
+      }
+    };
+    poll();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [jobsTick]);
+
   useEffect(() => {
     const pages = Math.max(1, Math.ceil(total / Math.max(pageSize, 1)) || 1);
     if (page > pages - 1) setPage(pages - 1);
@@ -256,7 +290,8 @@ export function SyncView() {
 
   const logPage = useClientPage(log, "sync-log", 50);
   const chosen = [...selected.values()];
-  const syncable = chosen.filter(canSync);
+  const queuedNos = useMemo(() => new Set(jobs.openNos), [jobs.openNos]);
+  const syncable = chosen.filter((item) => canSync(item) && !queuedNos.has(item.row.noPesanan));
   const waitingCase = chosen.filter(needsCase).length;
   const salesPush = meta?.salesPush === true;
   const databaseId = meta?.accurateDatabaseId ?? "";
@@ -327,11 +362,12 @@ export function SyncView() {
     setError(null);
     try {
       const hasVoid = detailsFor(nos).some((item) => isVoidLabel(item.intent.label));
-      const result = await api<{ items?: SyncResultItem[] }>("/api/sync/execute", { method: "POST", body: JSON.stringify({ nos, confirmVoid: hasVoid }) });
-      setMessage(reportedOk(syncResultText(result.items ?? [])));
+      // AJ-43: queue a background job and return at once. The server keeps going without this page.
+      const result = await api<{ jobId: string | null; accepted: string[]; alreadyQueued: string[]; notSent: string[] }>("/api/sync/execute", { method: "POST", body: JSON.stringify({ nos, confirmVoid: hasVoid }) });
+      setMessage(reportedOk(enqueueMessage(result)));
       setConfirm(null);
       setSelected(new Map());
-      await loadRef.current();
+      setJobsTick((tick) => tick + 1);
     } catch (err) {
       setError(reported(err, "Sync gagal."));
       setConfirm(null);
@@ -355,7 +391,7 @@ export function SyncView() {
     setSelected((current) => {
       const next = new Map(current);
       if (on) {
-        for (const item of described) next.set(item.row.noPesanan, item);
+        for (const item of described) if (!queuedNos.has(item.row.noPesanan)) next.set(item.row.noPesanan, item);
       } else {
         for (const no of pageNos) next.delete(no);
       }
@@ -375,6 +411,7 @@ export function SyncView() {
         </div>
       </div>
       {error ? <div className="warnbox" style={{ marginBottom: 12 }}>{error}</div> : null}
+      <SyncJobsCard jobs={jobs.jobs} items={jobs.items} nowMs={clock} failed={jobsFailed} />
       {message ? <div className="note" style={{ marginBottom: 12 }}>{message}</div> : null}
       {meta && salesPush && databaseId ? <div className="note" style={{ marginBottom: 12 }}>Pengiriman penjualan aktif. Sync mengirim data ke Accurate, database <b>{databaseLabel}</b>.</div> : null}
       {meta && salesPush && !databaseId ? <div className="warnbox" style={{ marginBottom: 12 }}>Pengiriman penjualan aktif, tetapi ID database Accurate kosong. Isi database di Koneksi Accurate sebelum sync.</div> : null}
@@ -412,8 +449,8 @@ export function SyncView() {
                 const closed = row.day && ppn ? row.day <= ppn : false;
                 return (
                   <tr key={row.noPesanan} className={selected.has(row.noPesanan) ? "sel" : ""}>
-                    <td><input type="checkbox" checked={selected.has(row.noPesanan)} onChange={(event) => toggle(row.noPesanan, event.target.checked)} /></td>
-                    <td data-label="No Pesanan"><b>{row.noPesanan}</b>{row.current.lossSibling ? <div><span className="pill p-pur">-R · Barang Hilang</span></div> : null}<div className="mut">{row.current.customerName}</div></td>
+                    <td><input type="checkbox" checked={selected.has(row.noPesanan)} disabled={queuedNos.has(row.noPesanan)} title={queuedNos.has(row.noPesanan) ? "Sudah ada di job sync yang berjalan" : undefined} onChange={(event) => toggle(row.noPesanan, event.target.checked)} /></td>
+                    <td data-label="No Pesanan"><b>{row.noPesanan}</b>{queuedNos.has(row.noPesanan) ? <div><span className="pill p-info">Dalam job sync</span></div> : null}{row.current.lossSibling ? <div><span className="pill p-pur">-R · Barang Hilang</span></div> : null}<div className="mut">{row.current.customerName}</div></td>
                     <td data-label="Tgl">{row.day}</td>
                     <td data-label="Toko">{row.current.storeName}</td>
                     <td data-label="Channel">{row.current.channel}</td>
@@ -439,7 +476,7 @@ export function SyncView() {
                     <td data-label="Updated">{stamp(row.current.contentUpdatedAt)}</td>
                     <td data-label="Synced">{stamp(row.syncedAt)}</td>
                     <td className="nowrap">
-                      <button className="btn sm pri" disabled={busy || !canSync({ row, intent, why })} title={intent.block ? "Sudah tutup buku — hanya Abaikan" : needsCase({ row, intent, why }) ? RETURN_CASE_REQUIRED : intent.label.startsWith("Tidak dikirim") ? "Tidak dikirim. Gunakan Abaikan." : "Sync"} onClick={() => setConfirm([row.noPesanan])}>Sync</button>
+                      <button className="btn sm pri" disabled={busy || queuedNos.has(row.noPesanan) || !canSync({ row, intent, why })} title={intent.block ? "Sudah tutup buku — hanya Abaikan" : needsCase({ row, intent, why }) ? RETURN_CASE_REQUIRED : intent.label.startsWith("Tidak dikirim") ? "Tidak dikirim. Gunakan Abaikan." : "Sync"} onClick={() => setConfirm([row.noPesanan])}>Sync</button>
                       <ActionButton className="btn sm" disabled={busy} onClick={() => ignore([row.noPesanan])}>Abaikan</ActionButton>
                     </td>
                   </tr>

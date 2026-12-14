@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DataStore, SyncWrite } from "@/lib/db/store";
+import type { DataStore } from "@/lib/db/store";
 import type { OrderLine, OrderVersion, SyncState } from "@/lib/db/types";
 import { defaultSettings } from "@/lib/db/defaults";
 import { reviewRow } from "@/lib/domain/review-rows";
@@ -41,6 +41,7 @@ import {
   saveSalesReturn,
 } from "@/lib/accurate/client";
 import { getStore } from "@/lib/db";
+import { syncBatchMock } from "@/lib/test-support/sync-batch-mock";
 import { executeSync, NO_INVOICE_NOTE, VOID_CONFIRM_REQUIRED } from "@/lib/sync-service";
 
 const ENV_KEYS = ["ACCURATE_SALES_PUSH", "ACCURATE_CLIENT_ID", "ACCURATE_CLIENT_SECRET", "ACCURATE_DATABASE_ID"] as const;
@@ -94,11 +95,7 @@ function prepared(current: OrderVersion, state: Partial<SyncState> | null = null
 
 function installStore(items: ReturnType<typeof prepared>[], scope = ACCURATE_SCOPE, settings: Partial<ReturnType<typeof defaultSettings>> = {}) {
   const logSync = vi.fn(async () => undefined);
-  const recordSync = vi.fn(async (_by: string, writes: SyncWrite[], note: string) => ({
-    id: "batch", createdAt: "2026-12-12T00:00:00.000Z", createdBy: "tester", orderCount: writes.length,
-    successCount: writes.filter((row) => row.status === "berhasil").length, failCount: writes.filter((row) => row.status === "gagal").length,
-    totalNilai: 0, revenue: 0, note,
-  }));
+  const batch = syncBatchMock();
   vi.mocked(getStore).mockResolvedValue({
     prepareSync: async () => items,
     getSettings: async () => ({ ...defaultSettings(), ppnReportDate: PPN, defaultWarehouse: "", defaultBranch: "", ...settings }),
@@ -107,9 +104,11 @@ function installStore(items: ReturnType<typeof prepared>[], scope = ACCURATE_SCO
     findAccurateCustomer: async () => null,
     saveAccurateCustomer: async () => undefined,
     logSync,
-    recordSync,
+    beginSyncBatch: batch.beginSyncBatch,
+    recordSyncItem: batch.recordSyncItem,
+    finishSyncBatch: batch.finishSyncBatch,
   } as unknown as DataStore);
-  return { logSync, recordSync };
+  return { logSync, batch };
 }
 
 function noAccurateCalls() {
@@ -142,7 +141,7 @@ describe("AJ-35 cancel/retur to Accurate", () => {
   });
 
   it("deletes the invoice after a GET by number when the order was never synced by the app (manual mark / December)", async () => {
-    const { recordSync } = installStore([prepared(order(), { syncedAt: "2026-12-08T06:17:30.000Z" })]);
+    const { batch } = installStore([prepared(order(), { syncedAt: "2026-12-08T06:17:30.000Z" })]);
     vi.mocked(findSalesInvoiceByNumber).mockResolvedValue({ id: "501", number: "SO-1" });
     const result = await executeSync(["SO-1"], "admin@test", { confirmVoid: true });
     expect(findSalesInvoiceByNumber).toHaveBeenCalledWith("token-test", "https://zeus.accurate.id", "session-test", "SO-1");
@@ -150,7 +149,7 @@ describe("AJ-35 cancel/retur to Accurate", () => {
     expect(vi.mocked(findSalesInvoiceByNumber).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(deleteSalesInvoice).mock.invocationCallOrder[0]);
     expect(result.items[0]).toMatchObject({ status: "berhasil", action: "delete", accurateId: "501" });
     expect(result.items[0].note).toMatch(/dihapus karena cancel/);
-    expect(recordSync).toHaveBeenCalledTimes(1);
+    expect(batch.recordSyncItem).toHaveBeenCalledTimes(1);
   });
 
   it("uses accurate_id first and confirms it with detail.do before deleting", async () => {
@@ -182,7 +181,7 @@ describe("AJ-35 cancel/retur to Accurate", () => {
   });
 
   it("shows Accurate's refusal per order and continues with the others", async () => {
-    const { recordSync } = installStore([
+    const { batch } = installStore([
       prepared(order({ noPesanan: "SO-PAID" })),
       prepared(order({ noPesanan: "SO-OK" })),
     ]);
@@ -196,7 +195,7 @@ describe("AJ-35 cancel/retur to Accurate", () => {
     expect(result.items[0]).toMatchObject({ noPesanan: "SO-PAID", status: "gagal", action: "delete", accurateId: "1" });
     expect(result.items[0].error).toMatch(/pelunasan/);
     expect(result.items[1]).toMatchObject({ noPesanan: "SO-OK", status: "berhasil" });
-    expect(recordSync.mock.calls[0][2]).toBe("Sebagian gagal");
+    expect(batch.finishSyncBatch.mock.calls[0][1]).toBe("Sebagian gagal");
   });
 
   it("creates a Sales Return after tutup buku (every invoice line, warehouse Utama, no branch) and never deletes", async () => {
