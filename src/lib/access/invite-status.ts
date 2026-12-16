@@ -6,6 +6,22 @@ export type AuthStatus = "none" | "invited" | "signed_in" | "account";
 export const INVITE_SAVE_MAIL_FAILED = "Pengguna disimpan, tetapi undangan belum terkirim. Coba kirim ulang.";
 export const INVITE_RESEND_MAIL_FAILED = "Undangan belum terkirim. Coba kirim ulang.";
 
+/** Supabase refused to send because the hourly email limit was reached (HTTP 429). */
+export const INVITE_RATE_LIMITED =
+  "Batas kirim email per jam dari Supabase tercapai. Pengguna sudah tersimpan; coba Kirim ulang undangan sekitar 1 jam lagi.";
+
+/**
+ * Auth refused to send mail because of the email rate limit.
+ * Match the code, the HTTP status, or the message.
+ */
+export function isEmailRateLimited(error: { message?: string; status?: number; code?: string } | null | undefined): boolean {
+  if (!error) return false;
+  const code = String(error.code ?? "").toLowerCase();
+  if (code === "over_email_send_rate_limit" || code === "over_request_rate_limit") return true;
+  if (error.status === 429) return true;
+  return /rate limit/i.test(error.message ?? "");
+}
+
 export type AuthPresence = {
   last_sign_in_at?: string | null;
   invited_at?: string | null;

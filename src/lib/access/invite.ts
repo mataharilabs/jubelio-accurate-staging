@@ -2,13 +2,23 @@ import { createClient } from "@supabase/supabase-js";
 import { AppError } from "@/lib/errors";
 import { supabaseServiceKey, supabaseUrl } from "@/lib/env";
 import {
+  INVITE_RATE_LIMITED,
   INVITE_SAVE_MAIL_FAILED,
+  isEmailRateLimited,
   authStatusFor,
   isExistingAuthUser,
   normalizeEmail,
   type AuthStatus,
   type InviteResult,
 } from "@/lib/access/invite-status";
+
+/** Supabase email rate limit (429). The route passes this message through instead of the generic one. */
+export class InviteRateLimitError extends AppError {
+  constructor() {
+    super(INVITE_RATE_LIMITED, 429);
+    this.name = "InviteRateLimitError";
+  }
+}
 
 export class InviteMailError extends AppError {
   constructor() {
@@ -32,16 +42,22 @@ export async function inviteOrRecover(email: string, redirectTo: string): Promis
   let invited: { error: { message?: string; status?: number; code?: string } | null };
   try {
     invited = await client.auth.admin.inviteUserByEmail(normalized, { redirectTo });
-  } catch {
+  } catch (error) {
+    if (isEmailRateLimited(error as { message?: string; status?: number; code?: string })) throw new InviteRateLimitError();
     throw new InviteMailError();
   }
   if (!invited.error) return "sent";
+  if (isEmailRateLimited(invited.error)) throw new InviteRateLimitError();
   if (!isExistingAuthUser(invited.error)) throw new InviteMailError();
   try {
     const recovered = await client.auth.resetPasswordForEmail(normalized, { redirectTo });
-    if (recovered.error) throw new InviteMailError();
+    if (recovered.error) {
+      if (isEmailRateLimited(recovered.error)) throw new InviteRateLimitError();
+      throw new InviteMailError();
+    }
   } catch (error) {
-    if (error instanceof InviteMailError) throw error;
+    if (error instanceof InviteRateLimitError || error instanceof InviteMailError) throw error;
+    if (isEmailRateLimited(error as { message?: string; status?: number; code?: string })) throw new InviteRateLimitError();
     throw new InviteMailError();
   }
   return "recovered";

@@ -27,6 +27,9 @@ export function UsersView() {
   const [perms, setPerms] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [me, setMe] = useState<{ email: string; permissions: string[] } | null>(null);
+  const [savingId, setSavingId] = useState<string | null>(null);
+  const [editingRoleId, setEditingRoleId] = useState<string | null>(null);
 
   function load() {
     setLoading(true);
@@ -37,6 +40,13 @@ export function UsersView() {
     }).catch((err: Error) => setError(reported(err, "Gagal memuat pengguna."))).finally(() => setLoading(false));
   }
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    api<{ email: string; permissions?: string[] }>("/api/auth/me")
+      .then((result) => setMe({ email: result.email, permissions: result.permissions ?? [] }))
+      .catch(() => setMe({ email: "", permissions: [] }));
+  }, []);
+  const canManageUsers = me?.permissions.includes("users.manage") ?? false;
+  const canManageRoles = me?.permissions.includes("roles.manage") ?? false;
   const userPage = useClientPage(users, "users", 25);
 
   function addUser() {
@@ -58,6 +68,46 @@ export function UsersView() {
       reportedOk(inviteToast(result.invite, user.email, "resend"));
       load();
     }).catch((err: Error) => setError(reported(err, "Gagal mengirim undangan.")));
+  }
+
+  function changeRole(user: User, nextRoleId: string) {
+    if (!nextRoleId || nextRoleId === user.roleId) return Promise.resolve();
+    const nextName = roles.find((role) => role.id === nextRoleId)?.name ?? "";
+    setSavingId(user.id);
+    return api("/api/users", { method: "POST", body: JSON.stringify({ id: user.id, email: user.email, roleId: nextRoleId, active: user.active }) }).then(() => {
+      setError(null);
+      reportedOk(`Peran ${user.email} diubah menjadi ${nextName}.`);
+      load();
+    }).catch((err: Error) => {
+      setError(reported(err, "Gagal mengubah peran pengguna."));
+      load();
+    }).finally(() => setSavingId(null));
+  }
+
+  function startEditRole(role: Role) {
+    setEditingRoleId(role.id);
+    setRoleName(role.name);
+    setPerms([...role.permissions]);
+    setError(null);
+  }
+
+  function cancelEditRole() {
+    setEditingRoleId(null);
+    setRoleName("");
+    setPerms([]);
+  }
+
+  function saveRoleForm() {
+    const editing = editingRoleId;
+    const body = editing ? { id: editing, name: roleName, permissions: perms } : { name: roleName, permissions: perms };
+    return api("/api/users", { method: "PUT", body: JSON.stringify(body) }).then(() => {
+      setRoleName("");
+      setPerms([]);
+      setEditingRoleId(null);
+      setError(null);
+      reportedOk(editing ? "Peran diperbarui." : "Peran ditambahkan.");
+      load();
+    }).catch((err: Error) => setError(reported(err, editing ? "Gagal menyimpan peran." : "Gagal menambah peran.")));
   }
 
   function setActive(user: User) {
@@ -85,7 +135,19 @@ export function UsersView() {
             <tr key={user.id}>
               <td data-label="Nama">{user.displayName || "—"}</td>
               <td data-label="Email">{user.email}</td>
-              <td data-label="Peran"><span className="pill p-pur">{roles.find((role) => role.id === user.roleId)?.name}</span></td>
+              <td data-label="Peran">
+                {canManageUsers ? (
+                  <select
+                    aria-label={`Peran ${user.email}`}
+                    value={user.roleId}
+                    disabled={savingId === user.id}
+                    onChange={(event) => { void changeRole(user, event.target.value); }}
+                  >
+                    {roles.some((role) => role.id === user.roleId) ? null : <option value={user.roleId}>—</option>}
+                    {roles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}
+                  </select>
+                ) : <span className="pill p-pur">{roles.find((role) => role.id === user.roleId)?.name}</span>}
+              </td>
               <td data-label="Status">{user.active ? <span className="pill p-ok">Aktif</span> : <span className="pill p-gray">Nonaktif</span>}</td>
               <td data-label="Akun">{user.authStatus ? <span className={`pill ${akunClass(user.authStatus)}`}>{authStatusLabel(user.authStatus)}</span> : <span className="mut">—</span>}</td>
               <td>
@@ -100,19 +162,24 @@ export function UsersView() {
         <Pager page={userPage.page} pageSize={userPage.pageSize} total={userPage.total} shown={userPage.shown.length} onPage={userPage.setPage} onPageSize={userPage.setPageSize} />
         </TableShell>
       </div>
-      <div className="card">
-        <h3>Peran</h3>
+      {canManageRoles ? <div className="card">
+        <h3>{editingRoleId ? "Ubah peran" : "Peran"}</h3>
+        {editingRoleId ? <p className="small mut">Mengubah nama atau hak akses peran <b>{roles.find((role) => role.id === editingRoleId)?.name}</b>. Perubahan langsung berlaku untuk semua pengguna dengan peran ini.</p> : null}
         <input placeholder="Nama peran" value={roleName} onChange={(event) => setRoleName(event.target.value)} />
         <div className="mt" style={{ display: "grid", gap: 4 }}>
           {PERMISSIONS.map((permission) => (
             <label key={permission} className="small"><input type="checkbox" checked={perms.includes(permission)} onChange={() => setPerms((current) => current.includes(permission) ? current.filter((item) => item !== permission) : [...current, permission])} /> {permission}</label>
           ))}
         </div>
-        <ActionButton className="btn mt" onClick={() => api("/api/users", { method: "PUT", body: JSON.stringify({ name: roleName, permissions: perms }) }).then(() => { setRoleName(""); setPerms([]); reportedOk("Peran ditambahkan."); load(); }).catch((err: Error) => setError(reported(err, "Gagal menambah peran.")))}>Tambah peran</ActionButton>
-      </div>
+        <div className="actions mt">
+          <ActionButton className="btn" onClick={saveRoleForm}>{editingRoleId ? "Simpan perubahan" : "Tambah peran"}</ActionButton>
+          {editingRoleId ? <button type="button" className="btn ghost" onClick={cancelEditRole}>Batal</button> : null}
+        </div>
+      </div> : null}
       <div className="card" style={{ gridColumn: "1 / -1" }}>
         <h3>Hak akses per peran</h3>
-        <div className="tscroll"><table className="small"><thead><tr><th>Akses</th>{roles.map((role) => <th key={role.id} className="c">{role.name}</th>)}</tr></thead><tbody>
+        <div className="tscroll"><table className="small"><thead><tr><th>Akses</th>{roles.map((role) => <th key={role.id} className="c">{role.name}</th>)}</tr></thead>
+          {canManageRoles ? <tbody><tr><td className="mut">Aksi</td>{roles.map((role) => <td key={role.id} className="c">{role.system ? <span className="mut small" title="Peran sistem tidak bisa diubah">Sistem</span> : <button type="button" className="btn sm" onClick={() => startEditRole(role)}>Ubah</button>}</td>)}</tr></tbody> : null}<tbody>
           {PERMISSIONS.map((permission) => <tr key={permission}><td>{permission}</td>{roles.map((role) => <td key={role.id} className="c">{role.permissions.includes(permission) ? <span className="up">✓</span> : <span className="mut">—</span>}</td>)}</tr>)}
         </tbody></table></div>
       </div>

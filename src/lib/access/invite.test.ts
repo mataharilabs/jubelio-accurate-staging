@@ -16,8 +16,8 @@ vi.mock("@supabase/supabase-js", () => ({
 }));
 
 import { createClient } from "@supabase/supabase-js";
-import { InviteMailError, authStatusByEmail, inviteOrRecover } from "@/lib/access/invite";
-import { INVITE_SAVE_MAIL_FAILED } from "@/lib/access/invite-status";
+import { InviteMailError, InviteRateLimitError, authStatusByEmail, inviteOrRecover } from "@/lib/access/invite";
+import { INVITE_RATE_LIMITED, INVITE_SAVE_MAIL_FAILED } from "@/lib/access/invite-status";
 
 const { inviteUserByEmail, resetPasswordForEmail, listUsers } = auth;
 
@@ -65,6 +65,26 @@ describe("invite or recover", () => {
     });
     await expect(inviteOrRecover("gio@example.com", redirectTo)).resolves.toBe("recovered");
     expect(resetPasswordForEmail).toHaveBeenCalledWith("gio@example.com", { redirectTo });
+  });
+
+  it("reports the Supabase email rate limit on invite with its own message", async () => {
+    inviteUserByEmail.mockResolvedValue({
+      data: { user: null },
+      error: { message: "email rate limit exceeded", status: 429, code: "over_email_send_rate_limit" },
+    });
+    await expect(inviteOrRecover("ananda@example.com", redirectTo)).rejects.toBeInstanceOf(InviteRateLimitError);
+    await expect(inviteOrRecover("ananda@example.com", redirectTo)).rejects.toThrow(INVITE_RATE_LIMITED);
+    expect(resetPasswordForEmail).not.toHaveBeenCalled();
+  });
+
+  it("reports the Supabase email rate limit on recovery with its own message", async () => {
+    inviteUserByEmail.mockResolvedValue({
+      data: { user: null },
+      error: { message: "A user with this email address has already been registered", status: 422, code: "email_exists" },
+    });
+    resetPasswordForEmail.mockResolvedValue({ data: null, error: { message: "email rate limit exceeded", status: 429, code: "over_email_send_rate_limit" } });
+    await expect(inviteOrRecover("rafika@example.com", redirectTo)).rejects.toBeInstanceOf(InviteRateLimitError);
+    await expect(inviteOrRecover("rafika@example.com", redirectTo)).rejects.toThrow(INVITE_RATE_LIMITED);
   });
 
   it("turns a mail failure into the Indonesian error without the provider payload", async () => {
