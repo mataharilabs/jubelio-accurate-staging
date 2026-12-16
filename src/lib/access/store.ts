@@ -154,22 +154,43 @@ export async function saveRole(input: { id?: string; name: string; permissions: 
   const permissions = sanitizePermissions(input.permissions);
   const name = input.name.trim();
   if (!name) throw new AppError("Nama peran wajib diisi.");
+  const duplicate = (await listRoles()).find(
+    (role) => role.name.toLowerCase() === name.toLowerCase() && role.id !== input.id,
+  );
+  if (duplicate) throw new AppError(`Nama peran "${duplicate.name}" sudah dipakai.`, 409);
+  if (input.id) {
+    const existing = await findRole(input.id);
+    if (!existing) throw new AppError("Peran tidak ditemukan.", 404);
+    if (existing.system) throw new AppError("Peran sistem (Super Admin dan Admin) tidak bisa diubah.", 403);
+  }
   if (supabaseConfigured()) {
     const client = sb();
     if (input.id) {
-      const { error } = await client.from("roles").update({ name, permissions, updated_at: new Date().toISOString() }).eq("id", input.id).eq("is_system", false);
-      if (error) fail(error, "menyimpan peran");
+      const { data, error } = await client
+        .from("roles")
+        .update({ name, permissions, updated_at: new Date().toISOString() })
+        .eq("id", input.id)
+        .eq("is_system", false)
+        .select("id");
+      if (error) {
+        if (error.code === "23505") throw new AppError(`Nama peran "${name}" sudah dipakai.`, 409);
+        fail(error, "menyimpan peran");
+      }
+      if (!data?.length) throw new AppError("Peran tidak ditemukan atau merupakan peran sistem.", 404);
       return;
     }
     const { error } = await client.from("roles").insert({ name, permissions, is_system: false });
-    if (error) fail(error, "membuat peran");
+    if (error) {
+      if (error.code === "23505") throw new AppError(`Nama peran "${name}" sudah dipakai.`, 409);
+      fail(error, "membuat peran");
+    }
     return;
   }
   const db = readFile();
   if (input.id) {
     const role = db.roles.find((item) => item.id === input.id);
-    if (!role) throw new AppError("Peran tidak ditemukan.");
-    if (role.system) throw new AppError("Peran sistem tidak diubah namanya dari sini.");
+    if (!role) throw new AppError("Peran tidak ditemukan.", 404);
+    if (role.system) throw new AppError("Peran sistem (Super Admin dan Admin) tidak bisa diubah.", 403);
     role.name = name;
     role.permissions = permissions;
   } else {
@@ -190,22 +211,36 @@ export async function listUsers(): Promise<UserRecord[]> {
   });
 }
 
-export async function saveUser(input: { id?: string; email: string; displayName?: string; roleId: string; active?: boolean }) {
+/**
+ * Save a user. `updateId` updates that row by id and never inserts, so an edit cannot create a
+ * second row or fall through to an email upsert. Without it, a new email is inserted.
+ */
+export async function saveUser(input: { id?: string; updateId?: string | null; email: string; displayName?: string; roleId: string; active?: boolean }) {
   const email = input.email.trim().toLowerCase();
   if (!email) throw new AppError("Email wajib diisi.");
   if (supabaseConfigured()) {
     const client = sb();
     const payload = { email, display_name: input.displayName ?? "", role_id: input.roleId, active: input.active !== false, updated_at: new Date().toISOString() };
-    const { error } = input.id
-      ? await client.from("app_users").update(payload).eq("id", input.id)
-      : await client.from("app_users").upsert(payload, { onConflict: "email" });
-    if (error) fail(error, "menyimpan pengguna");
+    const updateId = input.updateId ?? input.id;
+    if (updateId) {
+      const { data, error } = await client.from("app_users").update(payload).eq("id", updateId).select("id");
+      if (error) fail(error, "menyimpan pengguna");
+      if (!data?.length) throw new AppError("Pengguna tidak ditemukan.", 404);
+      return;
+    }
+    const { error } = await client.from("app_users").insert(payload);
+    if (error) {
+      if (error.code === "23505") throw new AppError("Email ini sudah terdaftar sebagai pengguna. Muat ulang halaman lalu ubah dari daftar.", 409);
+      fail(error, "menyimpan pengguna");
+    }
     return;
   }
   const db = readFile();
   const role = db.roles.find((item) => item.id === input.roleId);
   if (!role) throw new AppError("Peran tidak ditemukan.");
-  const existing = db.users.find((user) => user.id === input.id || user.email === email);
+  const updateId = input.updateId ?? input.id;
+  const existing = db.users.find((user) => (updateId ? user.id === updateId : user.email === email));
+  if (updateId && !existing) throw new AppError("Pengguna tidak ditemukan.", 404);
   if (existing) {
     existing.email = email;
     existing.displayName = input.displayName ?? existing.displayName;

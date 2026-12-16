@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { findAppUser, listRoles, listUsers, recordAudit, saveRole, saveUser } from "@/lib/access/store";
 import { InviteMailError, authStatusByEmail, inviteOrRecover } from "@/lib/access/invite";
+import { planUserSave } from "@/lib/access/user-role-guard";
 import { requestOrigin } from "@/lib/auth/links";
 import {
   INVITE_RESEND_MAIL_FAILED,
@@ -30,6 +31,7 @@ async function deliverInvite(email: string, request: Request, actorEmail: string
   try {
     invite = await inviteOrRecover(email, redirectTo(request));
   } catch (error) {
+    // Rate limit (429) and other specific AppErrors keep their own message.
     if (error instanceof InviteMailError || !(error instanceof AppError)) {
       throw new AppError(failure, 502);
     }
@@ -82,13 +84,38 @@ export async function POST(request: Request) {
     }
 
     if (!email || !body.roleId) return NextResponse.json({ error: "Email dan peran wajib diisi." }, { status: 400 });
-    await saveUser({ id: body.id, email, displayName: body.displayName, roleId: body.roleId, active: body.active });
-    await recordAudit({ actorEmail: session.email, action: "user.save", entity: "app_user", entityId: email, before: null, after: body });
 
-    // An existing row's Aktif/Nonaktif toggle sends `id` and must not mail again.
-    if (body.id || !supabaseConfigured()) return NextResponse.json({ ok: true });
+    const [users, roles] = await Promise.all([listUsers(), listRoles()]);
+    const plan = planUserSave(users, roles, { id: body.id, email, roleId: body.roleId, active: body.active });
+    if (!plan.ok) return NextResponse.json({ error: plan.error }, { status: plan.status });
 
-    const invite = await deliverInvite(email, request, session.email, INVITE_SAVE_MAIL_FAILED);
+    // An edit by id keeps the stored email: the login account in Supabase Auth is tied to it.
+    const savedEmail = body.id && plan.target ? normalizeEmail(plan.target.email) : email;
+    await saveUser({
+      updateId: plan.updateId,
+      email: savedEmail,
+      displayName: body.displayName ?? plan.target?.displayName,
+      roleId: body.roleId,
+      active: body.active,
+    });
+
+    const before = plan.target
+      ? { email: plan.target.email, roleId: plan.target.roleId, roleName: plan.target.roleName, active: plan.target.active }
+      : null;
+    const after = {
+      email: savedEmail,
+      roleId: body.roleId,
+      roleName: roles.find((role) => role.id === body.roleId)?.name ?? "",
+      active: body.active !== false,
+    };
+    const action = !plan.target ? "user.save" : plan.roleChanged ? "user.role" : "user.save";
+    await recordAudit({ actorEmail: session.email, action, entity: "app_user", entityId: savedEmail, before, after });
+
+    // Only a brand-new user gets an invite. Edits by id, and "Tambah" for an email that already
+    // exists (for example to change its role), never send an invite or recovery email.
+    if (plan.updateId || !supabaseConfigured()) return NextResponse.json({ ok: true });
+
+    const invite = await deliverInvite(savedEmail, request, session.email, INVITE_SAVE_MAIL_FAILED);
     return NextResponse.json({ ok: true, invite });
   } catch (error) {
     return fail(error);
@@ -100,8 +127,18 @@ export async function PUT(request: Request) {
     const session = await requirePermission("roles.manage");
     const body = (await request.json()) as { id?: string; name?: string; permissions?: string[] };
     if (!body.name) return NextResponse.json({ error: "Nama peran wajib diisi." }, { status: 400 });
-    await saveRole({ id: body.id, name: body.name, permissions: body.permissions ?? [] });
-    await recordAudit({ actorEmail: session.email, action: "role.save", entity: "role", entityId: body.id ?? body.name, before: null, after: body });
+    const id = typeof body.id === "string" && body.id.trim() ? body.id.trim() : undefined;
+    const beforeRole = id ? (await listRoles()).find((role) => role.id === id) ?? null : null;
+    await saveRole({ id, name: body.name, permissions: body.permissions ?? [] });
+    const saved = (await listRoles()).find((role) => (id ? role.id === id : role.name === body.name?.trim()));
+    await recordAudit({
+      actorEmail: session.email,
+      action: id ? "role.update" : "role.save",
+      entity: "role",
+      entityId: id ?? body.name,
+      before: beforeRole ? { name: beforeRole.name, permissions: beforeRole.permissions } : null,
+      after: { name: saved?.name ?? body.name, permissions: saved?.permissions ?? body.permissions ?? [] },
+    });
     return NextResponse.json({ ok: true });
   } catch (error) {
     return fail(error);
