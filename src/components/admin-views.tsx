@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ActionButton, reported, reportedOk, TableShell } from "@/components/ui/feedback";
+import { ActionButton, reported, reportedOk, TableShell, toastBad, toastOk } from "@/components/ui/feedback";
 import { Pager, useClientPage } from "@/components/ui/pager";
 import { api } from "@/lib/api-client";
 import { authStatusLabel, canResendInvite, inviteToast, normalizeEmail, type AuthStatus, type InviteResult } from "@/lib/access/invite-status";
@@ -30,6 +30,7 @@ export function UsersView() {
   const [me, setMe] = useState<{ email: string; permissions: string[] } | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [editingRoleId, setEditingRoleId] = useState<string | null>(null);
+  const [manualLink, setManualLink] = useState<{ email: string; link: string } | null>(null);
 
   function load() {
     setLoading(true);
@@ -68,6 +69,45 @@ export function UsersView() {
       reportedOk(inviteToast(result.invite, user.email, "resend"));
       load();
     }).catch((err: Error) => setError(reported(err, "Gagal mengirim undangan.")));
+  }
+
+  async function copyText(text: string): Promise<boolean> {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // fall through to the legacy copy
+    }
+    try {
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(area);
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+
+  function copyInviteLink(user: User) {
+    return api<{ link: string }>("/api/users/invite-link", { method: "POST", body: JSON.stringify({ email: user.email }) }).then(async (result) => {
+      setError(null);
+      if (await copyText(result.link)) {
+        toastOk("Link disalin. Berlaku 24 jam, kirim hanya ke orangnya langsung.");
+        setManualLink(null);
+      } else {
+        setManualLink({ email: user.email, link: result.link });
+        toastBad("Browser tidak mengizinkan menyalin otomatis. Salin link dari kotak di bawah.");
+      }
+      load();
+    }).catch((err: Error) => setError(reported(err, "Gagal membuat link undangan.")));
   }
 
   function changeRole(user: User, nextRoleId: string) {
@@ -129,6 +169,15 @@ export function UsersView() {
           <select value={roleId} onChange={(event) => setRoleId(event.target.value)}>{roles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}</select>
           <ActionButton className="btn pri" onClick={addUser}>Tambah</ActionButton>
         </div>
+        {manualLink ? (
+          <div className="note mt">
+            <div className="small">Link undangan untuk <b>{manualLink.email}</b>. Berlaku 24 jam, kirim hanya ke orangnya langsung.</div>
+            <div className="actions mt">
+              <input readOnly value={manualLink.link} aria-label={`Link undangan ${manualLink.email}`} style={{ flex: 1, minWidth: 240 }} onFocus={(event) => event.currentTarget.select()} />
+              <button type="button" className="btn sm" onClick={() => setManualLink(null)}>Tutup</button>
+            </div>
+          </div>
+        ) : null}
         <TableShell loading={loading}>
         <table className="cards mt"><thead><tr><th>Nama</th><th>Email</th><th>Peran</th><th>Status</th><th>Akun</th><th></th></tr></thead><tbody>
           {userPage.shown.map((user) => (
@@ -153,6 +202,7 @@ export function UsersView() {
               <td>
                 <div className="actions">
                   {canResendInvite(user.authStatus) ? <ActionButton className="btn sm" onClick={() => resendInvite(user)}>Kirim ulang undangan</ActionButton> : null}
+                  {canManageUsers && canResendInvite(user.authStatus) ? <ActionButton className="btn sm" onClick={() => copyInviteLink(user)}>Salin link undangan</ActionButton> : null}
                   <ActionButton className="btn sm" onClick={() => setActive(user)}>{user.active ? "Nonaktifkan" : "Aktifkan"}</ActionButton>
                 </div>
               </td>
