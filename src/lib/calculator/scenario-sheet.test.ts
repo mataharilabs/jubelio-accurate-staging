@@ -36,17 +36,18 @@ describe("scenarioWorkbook", () => {
     expect(row["Jumlah unit"]).toBe(2);
     expect(row.Voucher).toBe("Voucher berlaku");
     expect(row["Nilai penjualan"]).toBe(162_000);
-    expect(row.Revenue).toBe(162_000);
-    expect(row["Revenue dasar margin"]).toBe(162_000);
+    expect(row["Gross Revenue Seller"]).toBe(171_000);
+    expect(row.Revenue).toBe(171_000);
+    expect(row["Revenue dasar margin"]).toBe(171_000);
     expect(row["Yang dibayar pembeli"]).toBe(162_000);
     expect(row["Diskon voucher"]).toBe(-18_000);
     expect(row["Bagian voucher penjual"]).toBe(-9_000);
-    expect(row["Biaya admin"]).toBe(-8_100);
+    expect(row["Biaya admin"]).toBe(-8_550);
     expect(row["Biaya tetap"]).toBe(-1_000);
-    expect(row["Biaya platform"]).toBe(-9_100);
+    expect(row["Biaya platform"]).toBe(-9_550);
     expect(row["Nilai penjualan sebelum voucher"]).toBe(180_000);
     const waterfall = [
-      row["Nilai penjualan sebelum voucher"],
+      row["Nilai pembelian"] ?? row["Nilai penjualan sebelum voucher"],
       row["Bagian voucher penjual"],
       row["HPP total"],
       row["Biaya admin"],
@@ -58,9 +59,9 @@ describe("scenarioWorkbook", () => {
       row["Komisi afiliasi"],
     ].reduce<number>((total, value) => total + Number(value || 0), 0);
     expect(waterfall).toBe(row.Profit);
-    expect(row.Profit).toBe(180_000 - 80_000 - 9_000 - 9_100 - 5_000);
-    expect(row["Laba per unit"]).toBe(38_450);
-    expect(row["% profit dari revenue"]).toBe(47.47);
+    expect(row.Profit).toBe(180_000 - 80_000 - 9_000 - 9_550 - 5_000);
+    expect(row["Laba per unit"]).toBe(38_225);
+    expect(row["% profit dari revenue"]).toBe(44.71);
     expect(row["% dari revenue"]).toBeUndefined();
     const notes = XLSX.utils.sheet_to_json<string[]>(open.Sheets.Keterangan, { header: 1 }).flat().join(" ");
     expect(notes).toContain("Diskon voucher adalah diskon penuh");

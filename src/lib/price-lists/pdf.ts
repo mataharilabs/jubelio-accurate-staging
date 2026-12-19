@@ -76,8 +76,11 @@ export function pdfEntryModel(entry: PriceListEntry, channels: readonly SalesCha
   const assumptions: string[] = [];
   const store = amount(entry.storeDiscount);
   const acos = amount(entry.acos);
-  if (store) assumptions.push("Disc toko " + store);
-  if (acos) assumptions.push("ACOS/biaya iklan " + acos);
+  if (store) assumptions.push("Disc toko " + store + (entry.storeDiscount.mode === "nominal" ? " per pesanan" : ""));
+  const channelAcos = entry.channels.filter((row) => row.sold !== false).map((row) => row.acos ?? entry.acos);
+  const acosUniform = channelAcos.every((item) => item.mode === (channelAcos[0]?.mode ?? entry.acos.mode) && item.value === (channelAcos[0]?.value ?? entry.acos.value));
+  if (acosUniform && acos) assumptions.push("ACOS/biaya iklan " + acos);
+  else if (!acosUniform) assumptions.push("ACOS per channel");
   if (entry.affiliatePct > 0) assumptions.push("Affiliate " + pct(entry.affiliatePct));
   if (entry.packingPerOrder > 0) assumptions.push("Packing " + pdfMoney(entry.packingPerOrder));
   const voucher = entry.voucher;
@@ -86,7 +89,10 @@ export function pdfEntryModel(entry: PriceListEntry, channels: readonly SalesCha
     if (voucher.maxDiscount != null) parts.push("maks " + pdfMoney(voucher.maxDiscount));
     if (voucher.minSpend != null) parts.push("min belanja " + pdfMoney(voucher.minSpend));
     parts.push("platform " + pct(voucher.platformPct) + " / penjual " + pct(voucher.sellerPct));
-    assumptions.push(parts.join(", ") + (entry.ignoreVoucher ? " (diabaikan)" : ""));
+    const voucherOn = entry.channels.filter((row) => row.sold !== false && (row.useVoucher ?? entry.ignoreVoucher !== true));
+    const voucherOff = entry.channels.filter((row) => row.sold !== false && (row.useVoucher ?? entry.ignoreVoucher !== true) === false);
+    const voucherNote = voucherOff.length && voucherOn.length ? " (sebagian channel)" : voucherOn.length ? "" : " (diabaikan)";
+    assumptions.push(parts.join(", ") + voucherNote);
   }
 
   const rows: PdfChannelRow[] = simulatePriceList(entry, channels, entry.categoryId ? categoryFees : null).map((result) => {

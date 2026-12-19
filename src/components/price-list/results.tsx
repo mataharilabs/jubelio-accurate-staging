@@ -5,7 +5,7 @@ import { sellerSimulationLines } from "@/lib/calculator/simulation-lines";
 import { formatNumber, rp } from "@/lib/format";
 import { STATUS_LABEL, type ChannelResult } from "@/lib/price-lists/model";
 
-export const REVENUE_HINT = "Revenue = nilai penjualan / jumlah unit. Nilai penjualan = (harga jual − diskon jual) × unit − diskon voucher, dan voucher hanya mengurangi bila berlaku.";
+export const REVENUE_HINT = "Revenue = Gross Revenue Seller / jumlah unit. Gross Revenue Seller = nilai pembelian − porsi voucher ditanggung penjual. Nilai pembelian = harga jual × unit − diskon toko (nominal Rp sekali per pesanan). Subsidi voucher platform tidak mengurangi Gross Revenue Seller.";
 
 export function moneyClass(value: number): string {
   if (value > 0) return "up";
@@ -35,7 +35,7 @@ export function ProfitTable({ results, excludePpn, targetMarginPct }: { results:
             <th className="n">Qty</th>
             <th>Status</th>
             <th>Voucher</th>
-            <th className="n">{excludePpn ? "Nilai penjualan (tanpa PPN)" : "Nilai penjualan"}</th>
+            <th className="n">{excludePpn ? "Gross Revenue Seller (tanpa PPN)" : "Gross Revenue Seller"}</th>
             <th className="n">{excludePpn ? "HPP / unit (tanpa PPN)" : "HPP / unit"}</th>
             <th className="n">Laba / unit</th>
             <th className="n" title={REVENUE_HINT}>Margin (% revenue)</th>
@@ -66,7 +66,7 @@ export function ProfitTable({ results, excludePpn, targetMarginPct }: { results:
                   {result.belowTarget ? <div><span className="pill p-bad">Di bawah target {formatNumber(targetMarginPct, 2)}%</span></div> : null}
                 </td>
                 <td data-label="Voucher"><VoucherPill applies={sim.voucherApplies} ignored={sim.voucherIgnored} /></td>
-                <td className="n" data-label="Nilai penjualan">{rp(sim.excludePpn ? sim.revenueBasis : sim.nilaiPenjualan)}</td>
+                <td className="n" data-label="Gross Revenue Seller">{rp(sim.excludePpn ? sim.revenueBasis : sim.grossRevenueSeller)}</td>
                 <td className="n" data-label="HPP / unit">{rp(sim.hpp)}</td>
                 <td className={"n " + moneyClass(sim.profitPerUnit)} data-label="Laba / unit">{rp(sim.profitPerUnit)}</td>
                 <td className={"n " + (sim.marginPct == null ? "" : moneyClass(sim.marginPct))} data-label="Margin">{sim.marginPct == null ? "—" : formatNumber(sim.marginPct, 2) + "%"}</td>
@@ -102,16 +102,16 @@ export function Breakdown({ row }: { row: ChannelSimulation }) {
         <div>
           <b>Sisi pembeli</b>
           <MoneyLine label="Harga jual / unit" value={rp(row.sellingPrice)} />
-          <MoneyLine label="Diskon jual / unit" value={formatDeduction(row.sellerDiscount)} />
-          <MoneyLine label="Harga setelah diskon / unit" value={rp(row.priceAfterDiscount)} />
           <MoneyLine label="Jumlah unit" value={formatNumber(row.quantity, 0)} />
+          <MoneyLine label="Subtotal" value={rp(row.sellingPrice * row.quantity)} />
+          <MoneyLine label={row.discountMode === "nominal" ? "Diskon toko (Rp per pesanan)" : "Diskon toko"} value={formatDeduction(row.sellerDiscountTotal)} />
           <MoneyLine label="Nilai pembelian" value={rp(row.purchaseValue)} />
           <MoneyLine label="Diskon voucher co-funded" value={formatDeduction(row.voucherDiscount)} />
           <MoneyLine label="Yang dibayar pembeli" value={rp(row.buyerPays)} tone="up" />
         </div>
         <div>
           <b>Sisi penjual</b>
-          <p className="mut">Persen biaya platform, marketing, dan afiliasi dihitung dari nilai penjualan setelah diskon voucher penuh. Subsidi voucher platform tidak mengurangi profit.{row.excludePpn ? " Exclude PPN aktif: PPN dikeluarkan dari nilai penjualan setelah bagian voucher penjual, dan HPP tanpa PPN (DPP). Biaya tidak dibagi 1,11." : ""}</p>
+          <p className="mut">Persen biaya platform, marketing, dan afiliasi dihitung dari Gross Revenue Seller (nilai pembelian − porsi voucher penjual). Subsidi voucher platform tidak mengurangi dasar biaya maupun profit. Margin % memakai Gross Revenue Seller sebagai penyebut.{row.excludePpn ? " Exclude PPN aktif: PPN dikeluarkan dari Gross Revenue Seller, dan HPP tanpa PPN (DPP). Biaya tidak dibagi 1,11." : ""}</p>
           {sellerSimulationLines(row).map((line) => <MoneyLine key={line.label} label={line.label} value={line.value} tone={line.tone} />)}
         </div>
       </div>

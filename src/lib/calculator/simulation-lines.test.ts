@@ -33,11 +33,11 @@ describe("sellerSimulationLines", () => {
     // The numbers are still on the simulation, only the rows are gone.
     expect(row.nilaiPenjualan).toBe(162_000);
     expect(row.platformVoucher).toBe(9_000);
-    expect(lines[0]?.label).toBe("Nilai penjualan sebelum voucher");
+    expect(lines[0]?.label).toBe("Nilai pembelian");
     expect(lines[0]?.amount).toBe(180_000);
     const profit = lines.find((line) => line.label === "Profit diterima penjual");
     const perUnit = lines.find((line) => line.label === "Laba per unit");
-    expect(profit?.value).toContain("% dari revenue");
+    expect(profit?.value).toContain("% dari Gross Revenue Seller");
     expect(profit?.amount).toBeUndefined();
     expect(perUnit?.value).toBe("Rp45.500");
     expect(perUnit?.value).not.toContain("%");

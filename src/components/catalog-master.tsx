@@ -275,7 +275,7 @@ export function CatalogEditor({ kind, title }: { kind: Kind; title: string }) {
                   {data.rows.filter((row) => row.active && row.id !== form.id).map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}
                 </select>
               </div>
-              <p className="small mut">Persen dihitung dari nilai penjualan. Tetap adalah rupiah sekali per pesanan. Kosongkan keempat kolom jika biaya channel itu belum ada datanya: channel tersebut ditandai Belum diisi dan margin-nya tidak dihitung (tidak disimpan sebagai 0). Ketik 0 jika memang tanpa biaya. Channel yang sudah terisi tidak bisa dikosongkan lagi.</p>
+              <p className="small mut">Persen dihitung dari Gross Revenue Seller (nilai pembelian − porsi voucher ditanggung penjual). Tetap adalah rupiah sekali per pesanan. Kosongkan keempat kolom jika biaya channel itu belum ada datanya: channel tersebut ditandai Belum diisi dan margin-nya tidak dihitung (tidak disimpan sebagai 0). Ketik 0 jika memang tanpa biaya. Channel yang sudah terisi tidak bisa dikosongkan lagi.</p>
               <div className="tscroll"><table className="small"><thead><tr><th>Channel</th><th>Admin (%)</th><th>Pembayaran (%)</th><th>Layanan (%)</th><th>Tetap (Rp)</th></tr></thead><tbody>
                 {form.fees.map((fee, index) => (
                   <tr key={fee.channel}>

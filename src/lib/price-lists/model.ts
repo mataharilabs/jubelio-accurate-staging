@@ -34,7 +34,18 @@ export type SalesChannel = {
 };
 
 export type PriceListComponent = { sku: string; qty: number; name?: string; hpp?: number | null };
-export type PriceListChannelRow = { channelId: string; sold: boolean; discountPct: number; moq: number };
+export type PriceListChannelRow = {
+  channelId: string;
+  sold: boolean;
+  discountPct: number;
+  moq: number;
+  /** ACOS for this channel. Missing on older rows: use the entry-level ACOS. */
+  acos?: AmountInput;
+  /** Units for this channel. Missing on older rows: use the entry-level quantity. */
+  quantity?: number;
+  /** Apply the shared co-funded voucher. Missing on older rows: !ignoreVoucher. */
+  useVoucher?: boolean;
+};
 
 export type PriceListVoucher = {
   discountPct: number;
@@ -100,9 +111,22 @@ export function typeLabel(type: PriceListType): string {
   return type === "calculator" ? "Calculator" : "Price List";
 }
 
-/** Every active channel ticked Dijual, Disc 0%, MoQ 1. */
+/** Every active channel ticked Dijual, Disc 0%, MoQ 1. ACOS, Qty, and voucher fall back to the entry. */
 export function defaultChannelRows(channels: readonly SalesChannel[]): PriceListChannelRow[] {
   return channels.filter((channel) => channel.active).map((channel) => ({ channelId: channel.id, sold: true, discountPct: 0, moq: 1 }));
+}
+
+/** Fill missing per-channel ACOS, qty, and voucher toggle from the older entry-level fields. */
+export function resolveChannelRow(
+  row: PriceListChannelRow,
+  fallback: Pick<PriceListInput, "acos" | "quantity" | "ignoreVoucher">,
+): PriceListChannelRow & { acos: AmountInput; quantity: number; useVoucher: boolean } {
+  return {
+    ...row,
+    acos: row.acos ?? fallback.acos,
+    quantity: row.quantity != null && row.quantity >= 1 ? Math.round(row.quantity) : Math.max(1, Math.round(fallback.quantity || 1)),
+    useVoucher: row.useVoucher ?? fallback.ignoreVoucher !== true,
+  };
 }
 
 export function blankPriceList(type: PriceListType, channels: readonly SalesChannel[]): PriceListInput {
@@ -133,9 +157,16 @@ export function blankPriceList(type: PriceListType, channels: readonly SalesChan
 }
 
 /** Channel rows for the form: one per active channel in channel order. Saved values win, new channels get the default. */
-export function channelRowsFor(channels: readonly SalesChannel[], saved: readonly PriceListChannelRow[]): PriceListChannelRow[] {
+export function channelRowsFor(
+  channels: readonly SalesChannel[],
+  saved: readonly PriceListChannelRow[],
+  fallback?: Pick<PriceListInput, "acos" | "quantity" | "ignoreVoucher">,
+): PriceListChannelRow[] {
   const byId = new Map(saved.map((row) => [row.channelId, row]));
-  return channels.filter((channel) => channel.active).map((channel) => byId.get(channel.id) ?? { channelId: channel.id, sold: true, discountPct: 0, moq: 1 });
+  return channels.filter((channel) => channel.active).map((channel) => {
+    const row = byId.get(channel.id) ?? { channelId: channel.id, sold: true, discountPct: 0, moq: 1 };
+    return fallback ? resolveChannelRow(row, fallback) : row;
+  });
 }
 
 /** Nilai jual = SRP − disc, rounded to the rupiah. */
@@ -193,16 +224,17 @@ export function simulatePriceList(
   channels: readonly SalesChannel[],
   categoryFees: readonly CategoryFeeRow[] | null,
 ): ChannelResult[] {
-  const rows = channelRowsFor(channels, entry.channels);
+  const rows = channelRowsFor(channels, entry.channels, entry);
   const hpp = hppInclusiveOf(entry.hpp, entry.hppIncludesPpn);
   const out: ChannelResult[] = [];
-  for (const row of rows) {
+  for (const raw of rows) {
+    const row = resolveChannelRow(raw, entry);
     if (!row.sold) continue;
     const channel = channels.find((item) => item.id === row.channelId);
     if (!channel) continue;
     const price = channelSellingPrice(entry.srp, row.discountPct);
     const moq = Math.max(1, Math.round(row.moq || 1));
-    const quantity = entry.qtyMode === "moq" ? moq : Math.max(1, Math.round(entry.quantity || 1));
+    const quantity = entry.qtyMode === "moq" ? moq : Math.max(1, Math.round(row.quantity || 1));
     const base = { channel, row, price, quantity, simulation: null, belowTarget: false };
     if (entry.qtyMode === "manual" && quantity < moq) {
       out.push({ ...base, status: "belowMoq" });
@@ -233,7 +265,7 @@ export function simulatePriceList(
     const input: CalculatorInput = {
       hpp,
       sellingPrice: price,
-      marketing: entry.acos,
+      marketing: row.acos,
       discount: entry.storeDiscount,
       voucher: {
         discount: { mode: "percent", value: entry.voucher.discountPct },
@@ -244,10 +276,10 @@ export function simulatePriceList(
       },
       affiliatePct: entry.affiliatePct,
       packingPerOrder: entry.packingPerOrder,
-      channels: [fee],
+      channels: [{ ...fee, marketing: row.acos, quantity, useVoucher: row.useVoucher }],
       quantity,
       targetMarginPct: entry.targetMarginPct,
-      ...(entry.ignoreVoucher ? { ignoreVoucher: true } : {}),
+      ...(row.useVoucher ? {} : { ignoreVoucher: true }),
       ...(entry.excludePpn ? { excludePpn: true } : {}),
     };
     const simulation = simulateChannel(input, fee);
@@ -334,7 +366,19 @@ export function parsePriceListInput(raw: unknown, type: PriceListType): PriceLis
     const moqRaw = num(entry.moq);
     const moq = moqRaw == null ? 1 : Math.round(moqRaw);
     if (moq < 1) throw new PriceListInputError("MoQ minimal 1.");
-    channels.push({ channelId, sold: entry.sold !== false, discountPct, moq });
+    const quantityRaw = num(entry.quantity);
+    const quantity = quantityRaw == null ? undefined : Math.round(quantityRaw);
+    if (quantity != null && quantity < 1) throw new PriceListInputError("Qty channel minimal 1.");
+    const acos = entry.acos == null ? undefined : amount(entry.acos, "ACOS");
+    channels.push({
+      channelId,
+      sold: entry.sold !== false,
+      discountPct,
+      moq,
+      ...(acos ? { acos } : {}),
+      ...(quantity != null ? { quantity } : {}),
+      ...(entry.useVoucher === true ? { useVoucher: true } : entry.useVoucher === false ? { useVoucher: false } : {}),
+    });
   }
   const quantityRaw = num(body.quantity);
   const quantity = quantityRaw == null ? 1 : Math.round(quantityRaw);
@@ -363,7 +407,7 @@ export function parsePriceListInput(raw: unknown, type: PriceListType): PriceLis
       platformPct: nonneg(voucherRaw.platformPct, "Ditanggung platform", { max: 100 }) ?? 0,
       sellerPct: nonneg(voucherRaw.sellerPct, "Ditanggung penjual", { max: 100 }) ?? 0,
     },
-    ignoreVoucher: body.ignoreVoucher === true,
+    ignoreVoucher: body.ignoreVoucher === true || (channels.length > 0 && channels.every((row) => row.useVoucher === false)),
     qtyMode: body.qtyMode === "moq" ? "moq" : "manual",
     quantity,
     excludePpn: body.excludePpn === true,

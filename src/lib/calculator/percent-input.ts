@@ -27,7 +27,7 @@ export function percentOverLimitWarnings(fields: PercentField[]): string[] {
     if (parsed == null || parsed <= 100) continue;
     const shown = parsed.toLocaleString("id-ID", { maximumFractionDigits: 2 });
     const effect = field.zerosSales
-      ? " Perhitungan membatasinya ke 100%, jadi harga setelah diskon menjadi Rp0 dan Nilai penjualan menjadi Rp0."
+      ? " Perhitungan membatasinya ke 100%, jadi harga setelah diskon menjadi Rp0 dan Gross Revenue Seller menjadi Rp0."
       : "";
     warnings.push(
       field.label + " " + shown + "% melebihi 100%." + effect +
