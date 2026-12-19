@@ -18,6 +18,7 @@ import type {
 import { listCatalog, listProducts } from "@/lib/products/service";
 
 export const PRICE_LIST_MIGRATION = "supabase/migrations/0038_aj34_price_list_channels.sql";
+export const CHANNEL_OVERRIDE_MIGRATION = "supabase/migrations/0044_channel_acos_qty_voucher.sql";
 
 function client(): SupabaseClient {
   if (!supabaseConfigured()) throw new AppError("Supabase belum dikonfigurasi.");
@@ -29,6 +30,12 @@ function isMissingTable(error: { message?: string; code?: string } | null | unde
   const text = error.message ?? "";
   if (error.code === "42P01" || error.code === "PGRST205") return true;
   return /(sales_channels|price_lists|price_list_components|price_list_channels)/i.test(text) && /does not exist|could not find|schema cache/i.test(text);
+}
+
+function isMissingChannelOverride(error: { message?: string; code?: string } | null | undefined): boolean {
+  if (!error) return false;
+  const text = error.message ?? "";
+  return /(acos_mode|acos_value|use_voucher)/i.test(text) && /does not exist|could not find|schema cache|column/i.test(text);
 }
 
 function fail(error: { message?: string; code?: string }, action: string): never {
@@ -267,6 +274,9 @@ export async function loadPriceLists(type: PriceListType, ids: readonly string[]
     return (data ?? []) as Record<string, unknown>[];
   });
   const channels = await mapInChunks(found, async (slice) => {
+    const full = await db.from("price_list_channels").select("price_list_id, channel_id, sold, discount_pct, moq, acos_mode, acos_value, quantity, use_voucher").in("price_list_id", slice);
+    if (!full.error) return (full.data ?? []) as Record<string, unknown>[];
+    if (!isMissingChannelOverride(full.error) && !/quantity/i.test(full.error.message ?? "")) fail(full.error, "membaca channel price list");
     const { data, error } = await db.from("price_list_channels").select("price_list_id, channel_id, sold, discount_pct, moq").in("price_list_id", slice);
     if (error) fail(error, "membaca channel price list");
     return (data ?? []) as Record<string, unknown>[];
@@ -284,7 +294,20 @@ export async function loadPriceLists(type: PriceListType, ids: readonly string[]
         });
       const rows: PriceListChannelRow[] = channels
         .filter((item) => item.price_list_id === header.id)
-        .map((item) => ({ channelId: String(item.channel_id), sold: item.sold !== false, discountPct: numberOr(item.discount_pct, 0), moq: Math.max(1, numberOr(item.moq, 1)) }));
+        .map((item) => {
+          const acosMode = item.acos_mode === "nominal" ? "nominal" as const : item.acos_mode === "percent" ? "percent" as const : null;
+          const acosValue = numberOrNull(item.acos_value);
+          const quantity = numberOrNull(item.quantity);
+          return {
+            channelId: String(item.channel_id),
+            sold: item.sold !== false,
+            discountPct: numberOr(item.discount_pct, 0),
+            moq: Math.max(1, numberOr(item.moq, 1)),
+            ...(acosMode && acosValue != null ? { acos: { mode: acosMode, value: Math.max(0, acosValue) } } : {}),
+            ...(quantity != null && quantity >= 1 ? { quantity: Math.round(quantity) } : {}),
+            ...(item.use_voucher === true ? { useVoucher: true } : item.use_voucher === false ? { useVoucher: false } : {}),
+          };
+        });
       return { ...header, components: parts, channels: rows };
     })
     .sort((a, b) => (byOrder.get(a.id) ?? 0) - (byOrder.get(b.id) ?? 0));
@@ -380,11 +403,25 @@ export async function savePriceList(input: PriceListInput, by: string, existing:
     }
   }
   if (channelRows.length) {
-    const { error } = await db.from("price_list_channels").upsert(
-      channelRows.map((row) => ({ price_list_id: id, channel_id: row.channelId, sold: row.sold, discount_pct: row.discountPct, moq: row.moq, updated_at: stamp })),
-      { onConflict: "price_list_id,channel_id" },
-    );
-    if (error) fail(error, "menyimpan channel");
+    const payload = channelRows.map((row) => ({
+      price_list_id: id,
+      channel_id: row.channelId,
+      sold: row.sold,
+      discount_pct: row.discountPct,
+      moq: row.moq,
+      acos_mode: row.acos?.mode === "nominal" ? "nominal" : "percent",
+      acos_value: row.acos?.value ?? input.acos.value,
+      quantity: row.quantity ?? input.quantity,
+      use_voucher: row.useVoucher ?? input.ignoreVoucher !== true,
+      updated_at: stamp,
+    }));
+    const savedChannels = await db.from("price_list_channels").upsert(payload, { onConflict: "price_list_id,channel_id" });
+    if (savedChannels.error) {
+      if (isMissingChannelOverride(savedChannels.error)) {
+        throw new AppError("Kolom ACOS, Qty, dan voucher per channel belum ada. Jalankan " + CHANNEL_OVERRIDE_MIGRATION + " di SQL Editor.");
+      }
+      fail(savedChannels.error, "menyimpan channel");
+    }
   }
   return { id, created: !existing };
 }

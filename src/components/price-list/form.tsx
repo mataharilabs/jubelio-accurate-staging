@@ -28,7 +28,7 @@ type Category = { id: string; name: string; active: boolean; fees: CategoryFeeRo
 type Context = { channels: SalesChannel[]; categories: Category[]; feesTableMissing: boolean; canCreate: boolean };
 type ProductHit = { sku: string; name: string; hpp: number | null; categoryId: string | null };
 type Part = { sku: string; name: string; hpp: number | null; qty: string };
-type ChannelField = { channelId: string; sold: boolean; discount: string; moq: string };
+type ChannelField = { channelId: string; sold: boolean; discount: string; moq: string; acosMode: Mode; acos: string; quantity: string; useVoucher: boolean };
 type Mode = "percent" | "nominal";
 type Form = {
   id: string | null;
@@ -100,7 +100,16 @@ function formFrom(input: PriceListInput, channels: readonly SalesChannel[], auto
     qty: str(input.quantity),
     excludePpn: input.excludePpn,
     parts: input.components.map((part) => ({ sku: part.sku, name: part.name ?? "", hpp: part.hpp ?? null, qty: str(part.qty) })),
-    channels: channelRowsFor(channels, input.channels).map((row) => ({ channelId: row.channelId, sold: row.sold, discount: str(row.discountPct), moq: str(row.moq) })),
+    channels: channelRowsFor(channels, input.channels, input).map((row) => ({
+      channelId: row.channelId,
+      sold: row.sold,
+      discount: str(row.discountPct),
+      moq: str(row.moq),
+      acosMode: row.acos?.mode === "nominal" ? "nominal" : "percent",
+      acos: str(row.acos?.value ?? input.acos.value),
+      quantity: str(row.quantity ?? input.quantity),
+      useVoucher: row.useVoucher ?? input.ignoreVoucher !== true,
+    })),
   };
 }
 
@@ -127,7 +136,7 @@ function toInput(form: Form, type: PriceListType): PriceListInput {
     targetMarginPct: parse(form.target) ?? 10,
     note: form.note,
     storeDiscount: { mode: form.storeMode, value: parse(form.store) ?? 0 },
-    acos: { mode: form.acosMode, value: parse(form.acos) ?? 0 },
+    acos: { mode: form.channels[0]?.acosMode ?? form.acosMode, value: parse(form.channels[0]?.acos ?? form.acos) ?? 0 },
     affiliatePct: parse(form.affiliate) ?? 0,
     packingPerOrder: parse(form.packing) ?? 0,
     voucher: {
@@ -137,12 +146,20 @@ function toInput(form: Form, type: PriceListType): PriceListInput {
       platformPct: parse(form.platformPct) ?? 0,
       sellerPct: parse(form.sellerPct) ?? 0,
     },
-    ignoreVoucher: form.ignoreVoucher,
+    ignoreVoucher: form.channels.filter((row) => row.sold).every((row) => !row.useVoucher),
     qtyMode: form.qtyMode,
-    quantity: Math.max(1, Math.round(parse(form.qty) ?? 1)),
+    quantity: Math.max(1, Math.round(parse(form.channels.find((row) => row.sold)?.quantity ?? form.qty) ?? 1)),
     excludePpn: form.excludePpn,
     components: isPriceList ? form.parts.map((part) => ({ sku: part.sku, qty: form.componentType === "single" ? 1 : parse(part.qty) ?? 0 })) : [],
-    channels: form.channels.map((row) => ({ channelId: row.channelId, sold: row.sold, discountPct: parse(row.discount) ?? 0, moq: Math.max(1, Math.round(parse(row.moq) ?? 1)) })),
+    channels: form.channels.map((row) => ({
+      channelId: row.channelId,
+      sold: row.sold,
+      discountPct: parse(row.discount) ?? 0,
+      moq: Math.max(1, Math.round(parse(row.moq) ?? 1)),
+      acos: { mode: row.acosMode, value: parse(row.acos) ?? 0 },
+      quantity: Math.max(1, Math.round(parse(row.quantity) ?? 1)),
+      useVoucher: row.useVoucher,
+    })),
   };
 }
 
@@ -400,37 +417,45 @@ export function PriceListForm({ type, id, view = false }: { type: PriceListType;
           <h3>Channel Penjualan <small>urutan sesuai Daftar Channel</small></h3>
           <div className="tscroll">
             <table className="cards">
-              <thead><tr><th>Channel</th><th>Dijual</th><th className="n">Disc dari SRP (%)</th><th className="n">Nilai jual</th><th className="n">Minimum of Quantity (pcs)</th></tr></thead>
+              <thead><tr><th>Channel</th><th>Dijual</th><th className="n">Disc dari SRP (%)</th><th className="n">Nilai jual</th><th className="n">MoQ</th><th className="n">Qty</th><th>ACOS</th><th>Voucher</th></tr></thead>
               <tbody>
                 {form.channels.map((row, index) => {
                   const channel = channelById.get(row.channelId);
                   const set = (patch: Partial<ChannelField>) => update({ channels: form.channels.map((item, at) => (at === index ? { ...item, ...patch } : item)) });
+                  const qtyValue = form.qtyMode === "moq" ? row.moq : row.quantity;
                   return (
                     <tr key={row.channelId} className={row.sold ? "" : "deleted"}>
                       <td data-label="Channel">{channel?.name ?? "—"}{channel?.hasPlatformFee ? <div className="small mut">biaya platform dari kategori</div> : null}</td>
                       <td data-label="Dijual"><input type="checkbox" aria-label={"Dijual di " + (channel?.name ?? "")} checked={row.sold} onChange={(event) => set({ sold: event.target.checked })} /></td>
-                      <td className="n" data-label="Disc dari SRP"><input aria-label={"Disc " + (channel?.name ?? "")} type="number" min="0" max="100" step="0.01" style={{ width: 90 }} value={row.discount} onChange={(event) => set({ discount: event.target.value })} /></td>
+                      <td className="n" data-label="Disc dari SRP"><input aria-label={"Disc " + (channel?.name ?? "")} type="number" min="0" max="100" step="0.01" style={{ width: 80 }} value={row.discount} onChange={(event) => set({ discount: event.target.value })} /></td>
                       <td className="n" data-label="Nilai jual"><b>{input.srp ? rp(channelSellingPrice(input.srp, parse(row.discount) ?? 0)) : "—"}</b></td>
-                      <td className="n" data-label="MoQ"><input aria-label={"MoQ " + (channel?.name ?? "")} type="number" min="1" step="1" style={{ width: 90 }} value={row.moq} onChange={(event) => set({ moq: event.target.value })} /></td>
+                      <td className="n" data-label="MoQ"><input aria-label={"MoQ " + (channel?.name ?? "")} type="number" min="1" step="1" style={{ width: 70 }} value={row.moq} onChange={(event) => set({ moq: event.target.value })} /></td>
+                      <td className="n" data-label="Qty"><input aria-label={"Qty " + (channel?.name ?? "")} type="number" min="1" step="1" style={{ width: 70 }} value={qtyValue} disabled={form.qtyMode === "moq"} onChange={(event) => set({ quantity: event.target.value })} /></td>
+                      <td data-label="ACOS">
+                        <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                          <Seg value={row.acosMode} onChange={(mode) => set({ acosMode: mode })} />
+                          <input aria-label={"ACOS " + (channel?.name ?? "")} type="number" min="0" step="0.01" style={{ width: 80 }} value={row.acos} onChange={(event) => set({ acos: event.target.value })} />
+                        </div>
+                      </td>
+                      <td data-label="Voucher"><input type="checkbox" aria-label={"Voucher co-funded " + (channel?.name ?? "")} checked={row.useVoucher} onChange={(event) => set({ useVoucher: event.target.checked })} /></td>
                     </tr>
                   );
                 })}
-                {!form.channels.length ? <tr><td colSpan={5} className="mut">Belum ada channel aktif. Tambah di card Daftar Channel menu Price List.</td></tr> : null}
+                {!form.channels.length ? <tr><td colSpan={8} className="mut">Belum ada channel aktif. Tambah di card Daftar Channel menu Price List.</td></tr> : null}
               </tbody>
             </table>
           </div>
-          <p className="small mut">Nilai jual = SRP − Disc dari SRP, dibulatkan ke rupiah.</p>
+          <p className="small mut">Nilai jual = SRP − Disc dari SRP, dibulatkan ke rupiah. Qty, ACOS, dan voucher co-funded diatur per channel. Parameter voucher (persen, maks, min, porsi) tetap satu untuk semua channel.</p>
         </section>
 
         <section className="card">
           <h3>Marketing</h3>
           <div className="filters">
             <div className="f"><label htmlFor="pl-store">Disc toko</label><Seg value={form.storeMode} onChange={(mode) => update({ storeMode: mode })} /><input id="pl-store" type="number" min="0" step="0.01" value={form.store} onChange={(event) => update({ store: event.target.value })} /></div>
-            <div className="f"><label htmlFor="pl-acos">ACOS (biaya iklan)</label><Seg value={form.acosMode} onChange={(mode) => update({ acosMode: mode })} /><input id="pl-acos" type="number" min="0" step="0.01" value={form.acos} onChange={(event) => update({ acos: event.target.value })} /></div>
             <div className="f"><label htmlFor="pl-aff">Affiliate (%)</label><input id="pl-aff" type="number" min="0" max="100" step="0.01" value={form.affiliate} onChange={(event) => update({ affiliate: event.target.value })} /></div>
             <div className="f"><label htmlFor="pl-pack">Biaya packing (Rp per pesanan)</label><input id="pl-pack" type="number" min="0" step="1" value={form.packing} onChange={(event) => update({ packing: event.target.value })} /></div>
           </div>
-          <p className="small mut">Disc toko: % dari nilai jual, atau Rp per unit. ACOS dan Affiliate: % dari nilai penjualan; ACOS Rp = rupiah per unit. Biaya packing sekali per pesanan.</p>
+          <p className="small mut">Disc toko: % dari subtotal (harga jual × qty), atau Rp sekali per pesanan. Affiliate: % dari Gross Revenue Seller. ACOS diatur per channel di tabel Channel Penjualan (% dari Gross Revenue Seller, atau Rp per unit). Biaya packing sekali per pesanan.</p>
         </section>
 
         <section className="card">
@@ -443,7 +468,7 @@ export function PriceListForm({ type, id, view = false }: { type: PriceListType;
             <div className="f"><label htmlFor="pl-vsell">Ditanggung penjual (%)</label><input id="pl-vsell" type="number" min="0" max="100" step="0.01" value={form.sellerPct} onChange={(event) => update(applyShare(form.platformPct, event.target.value, "seller"))} /></div>
           </div>
           {(parse(form.voucherPct) ?? 0) > 0 && shareSum > 0 && Math.abs(shareSum - 100) > 0.001 ? <div className="badbox mt">Jumlah bagian {formatNumber(shareSum, 2)}%, belum 100%. Perhitungan menskalakan keduanya.</div> : null}
-          <p className="small mut">Diskon voucher dihitung sekali per pesanan dari nilai pembelian, lalu dipotong maksimal diskon. Penjual hanya menanggung persentase Ditanggung penjual.</p>
+          <p className="small mut">Diskon voucher dihitung sekali per pesanan dari nilai pembelian, lalu dipotong maksimal diskon. Penjual hanya menanggung persentase Ditanggung penjual. Centang Voucher di tiap channel untuk menerapkan voucher ini. Gross Revenue Seller = nilai pembelian − porsi voucher penjual; subsidi platform tidak mengurangi dasar biaya.</p>
         </section>
 
         <section className="card">
@@ -455,26 +480,22 @@ export function PriceListForm({ type, id, view = false }: { type: PriceListType;
                 <button type="button" className={form.qtyMode === "moq" ? "on" : ""} onClick={() => update({ qtyMode: "moq" })}>Sesuai MoQ channel</button>
               </div>
             </div>
-            {form.qtyMode === "manual" ? <div className="f"><label htmlFor="pl-qty">Qty</label><input id="pl-qty" type="number" min="1" step="1" value={form.qty} onChange={(event) => update({ qty: event.target.value })} /></div> : null}
             <label className="small" style={{ display: "inline-flex", alignItems: "center", gap: 6, minHeight: 32 }}>
               <input type="checkbox" checked={form.excludePpn} onChange={(event) => update({ excludePpn: event.target.checked })} /> Exclude PPN
             </label>
-            <label className="small" style={{ display: "inline-flex", alignItems: "center", gap: 6, minHeight: 32 }}>
-              <input type="checkbox" checked={form.ignoreVoucher} onChange={(event) => update({ ignoreVoucher: event.target.checked })} /> Abaikan co-funded voucher
-            </label>
           </div>
-          {form.excludePpn ? <p className="small mut">Exclude PPN: profit sebenarnya dengan DPP harga jual (÷ 1,11) dan DPP HPP (÷ 1,11). Biaya platform, packing, marketing, dan afiliasi tidak dibagi 1,11.</p> : null}
+          {form.excludePpn ? <p className="small mut">Exclude PPN: profit dengan DPP Gross Revenue Seller (÷ 1,11) dan DPP HPP (÷ 1,11). Biaya platform, packing, marketing, dan afiliasi tidak dibagi 1,11.</p> : null}
           {!form.categoryId ? <div className="warnbox">Tentukan kategori dulu: channel dengan biaya platform belum bisa dihitung.</div> : null}
           {ctx.feesTableMissing && form.categoryId ? <div className="warnbox">Tabel biaya kategori belum ada di database.</div> : null}
           {missingFeeChannels.length ? <div className="note">Biaya platform belum diisi untuk: {missingFeeChannels.join(", ")}. Margin channel lain tetap dihitung. Isi lewat Ubah di menu Kategori.</div> : null}
-          <p className="small mut" title={REVENUE_HINT}>Margin = harga jual − HPP − biaya platform kategori − marketing, afiliasi, packing, dan bagian voucher penjual, dibagi revenue. Channel yang tidak dicentang Dijual tidak ditampilkan.</p>
+          <p className="small mut" title={REVENUE_HINT}>Margin = profit / Gross Revenue Seller. Gross Revenue Seller = nilai pembelian − porsi voucher penjual. Channel yang tidak dicentang Dijual tidak ditampilkan. Qty manual memakai Qty masing-masing channel.</p>
           <ProfitTable results={results} excludePpn={form.excludePpn} targetMarginPct={input.targetMarginPct} />
         </section>
       </fieldset>
 
       <section className="card">
         <h3>Simulasi Lengkap per Channel <small>Exclude PPN {form.excludePpn ? "aktif" : "tidak aktif"}</small></h3>
-        {form.excludePpn ? <p className="small mut">Mengikuti checkbox Exclude PPN di Perkiraan Profit: PPN dikeluarkan dari nilai penjualan dan HPP dihitung tanpa PPN (dibagi 1,11).</p> : null}
+        {form.excludePpn ? <p className="small mut">Mengikuti checkbox Exclude PPN di Perkiraan Profit: PPN dikeluarkan dari Gross Revenue Seller dan HPP dihitung tanpa PPN (dibagi 1,11).</p> : null}
         <p className="small mut" title={REVENUE_HINT}>{REVENUE_HINT} Laba per unit = profit pesanan / jumlah unit.</p>
         {okResults.length ? <div className="grid mt">{okResults.map((result) => result.simulation ? <Breakdown key={result.channel.id} row={result.simulation} /> : null)}</div> : <div className="note">Belum ada channel yang bisa dihitung.</div>}
       </section>

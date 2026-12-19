@@ -21,16 +21,15 @@ function deduction(label: string, amount: number): SimulationLine {
 
 /**
  * Seller side of the full simulation.
- * The waterfall starts at nilai penjualan before the voucher and sums to totalProfit.
- * The Revenue reference row and the Subsidi platform row are not shown, because
- * they are not part of the waterfall and read as extra deductions. The numbers
- * behind them (nilaiPenjualan, platformVoucher) are unchanged on ChannelSimulation.
+ * The waterfall starts at nilai pembelian and sums to totalProfit.
+ * Gross Revenue Seller is nilai pembelian minus the seller voucher share.
+ * The buyer-pay and platform-subsidy figures stay on ChannelSimulation for the buyer side.
  * Exclude PPN adds one PPN line and shows HPP without PPN, so the sum still equals profit.
  */
 export function sellerSimulationLines(row: ChannelSimulation): SimulationLine[] {
-  const margin = row.marginPct == null ? "—" : `${formatNumber(row.marginPct, 2)}% dari revenue`;
+  const margin = row.marginPct == null ? "—" : `${formatNumber(row.marginPct, 2)}% dari Gross Revenue Seller`;
   return [
-    { label: "Nilai penjualan sebelum voucher", value: rp(row.purchaseValue), amount: row.purchaseValue },
+    { label: "Nilai pembelian", value: rp(row.purchaseValue), amount: row.purchaseValue },
     deduction("Bagian voucher ditanggung penjual", row.sellerVoucher),
     ...(row.excludePpn ? [deduction("PPN (÷ 1,11)", row.ppnDeduction)] : []),
     deduction(row.excludePpn ? "HPP (tanpa PPN)" : "HPP", row.hppTotal),

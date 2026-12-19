@@ -40,7 +40,7 @@ describe("AJ-28 calculator nilai penjualan", () => {
     ]);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain("Diskon penjual 10.000% melebihi 100%");
-    expect(warnings[0]).toContain("Nilai penjualan menjadi Rp0");
+    expect(warnings[0]).toContain("Gross Revenue Seller menjadi Rp0");
     expect(warnings[0]).toContain("pindahkan tombol % ke Rp");
     expect(percentOverLimitWarnings([{ label: "Diskon penjual", mode: "nominal", value: "10000", zerosSales: true }])).toEqual([]);
     expect(percentOverLimitWarnings([{ label: "Diskon penjual", mode: "percent", value: "100" }])).toEqual([]);
