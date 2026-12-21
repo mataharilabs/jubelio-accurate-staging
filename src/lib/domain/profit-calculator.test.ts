@@ -78,17 +78,18 @@ describe("simulateCalculator", () => {
     expect(row.platformVoucher).toBe(9_000);
     expect(row.buyerPays).toBe(72_000);
     expect(row.nilaiPenjualan).toBe(72_000);
-    expect(row.netPrice).toBe(72_000);
-    expect(row.adminFee).toBe(3_600);
-    expect(row.paymentFee).toBe(1_440);
-    expect(row.serviceFee).toBe(720);
+    expect(row.grossRevenueSeller).toBe(81_000);
+    expect(row.netPrice).toBe(81_000);
+    expect(row.adminFee).toBe(4_050);
+    expect(row.paymentFee).toBe(1_620);
+    expect(row.serviceFee).toBe(810);
     expect(row.fixedFee).toBe(1_000);
-    expect(row.platformFee).toBe(6_760);
-    expect(row.affiliateFee).toBe(2_160);
-    expect(row.marketing).toBe(2_880);
+    expect(row.platformFee).toBe(7_480);
+    expect(row.affiliateFee).toBe(2_430);
+    expect(row.marketing).toBe(3_240);
     expect(row.packingFee).toBe(0);
-    expect(row.profitPerUnit).toBe(29_200);
-    expect(row.marginPct).toBe(40.56);
+    expect(row.profitPerUnit).toBe(27_850);
+    expect(row.marginPct).toBe(34.38);
     expect(row.purchaseValue - row.hppTotal - row.sellerVoucher - row.platformFee - row.packingFee - row.affiliateFee - row.marketing).toBe(row.totalProfit);
   });
 
@@ -112,7 +113,8 @@ describe("simulateCalculator", () => {
     expect(capped.voucherDiscount).toBe(5_000);
     expect(capped.sellerVoucher).toBe(2_500);
     expect(capped.nilaiPenjualan).toBe(85_000);
-    expect(capped.netPrice).toBe(85_000);
+    expect(capped.grossRevenueSeller).toBe(87_500);
+    expect(capped.netPrice).toBe(87_500);
   });
 
   it("caps a nominal discount at the selling price and treats a nominal marketing budget as per unit", () => {
@@ -140,7 +142,8 @@ describe("simulateCalculator", () => {
     expect(row.sellerVoucher).toBe(3_000);
     expect(row.platformVoucher).toBe(1_000);
     expect(row.buyerPays).toBe(6_000);
-    expect(row.netPrice).toBe(6_000);
+    expect(row.grossRevenueSeller).toBe(7_000);
+    expect(row.netPrice).toBe(7_000);
     expect(row.totalProfit).toBe(7_000);
   });
 
@@ -227,9 +230,9 @@ describe("breakEvenPrice", () => {
     const voucher = { discount: { mode: "percent" as const, value: 100 }, maxDiscount: null, minSpend: 100, platformPct: 100, sellerPct: 0 };
     const fees = { adminPct: 20 };
     const row = one({ quantity: 3, packingPerOrder: 90, hpp: 0, voucher }, fees);
-    expect(row.breakEvenPrice).toBe(33.34);
-    expect(one({ sellingPrice: 33.33, quantity: 3, packingPerOrder: 90, hpp: 0, voucher }, fees).totalProfit).toBeLessThan(0);
-    expect(one({ sellingPrice: 33.34, quantity: 3, packingPerOrder: 90, hpp: 0, voucher }, fees).totalProfit).toBeGreaterThanOrEqual(0);
+    expect(row.breakEvenPrice).toBe(37.5);
+    expect(one({ sellingPrice: 37.49, quantity: 3, packingPerOrder: 90, hpp: 0, voucher }, fees).totalProfit).toBeLessThan(0);
+    expect(one({ sellingPrice: 37.5, quantity: 3, packingPerOrder: 90, hpp: 0, voucher }, fees).totalProfit).toBeGreaterThanOrEqual(0);
   });
 
   it("treats a zero voucher cap as inactive when finding break-even", () => {
@@ -471,11 +474,12 @@ describe("order-level voucher, packing, and deductions", () => {
     expect(open.nilaiPenjualan).toBe(180_000);
     expect(open.totalProfit).toBe(148_000);
     expect(open.profitPerUnit).toBe(74_000);
-    expect(open.revenuePerUnit).toBe(90_000);
-    expect(open.marginPct).toBe(82.22);
+    expect(open.grossRevenueSeller).toBe(188_000);
+    expect(open.revenuePerUnit).toBe(94_000);
+    expect(open.marginPct).toBe(78.72);
   });
 
-  it("caps the voucher once per order and bases percent fees on nilai penjualan", () => {
+  it("caps the voucher once per order and bases percent fees on Gross Revenue Seller", () => {
     const row = one({
       sellingPrice: 100_000,
       quantity: 2,

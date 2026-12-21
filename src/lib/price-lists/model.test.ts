@@ -50,6 +50,7 @@ describe("harga per channel", () => {
       { channelId: "ch0", sold: true, discountPct: 0, moq: 1 },
       { channelId: "ch1", sold: false, discountPct: 5, moq: 3 },
     ]);
+    expect(channelRowsFor([...channels.slice(0, 1)], [], { acos: { mode: "percent", value: 4 }, quantity: 3, ignoreVoucher: true })[0]).toMatchObject({ acos: { mode: "percent", value: 4 }, quantity: 3, useVoucher: false });
   });
 
   it("HPP from components = sum HPP × qty; a component without HPP gives null", () => {
@@ -126,6 +127,11 @@ describe("perkiraan profit per channel", () => {
     const base = simulatePriceList(entry(), channels, fees).find((row) => row.channel.name === "Internal")?.simulation?.profitPerUnit ?? 0;
     const withCosts = simulatePriceList(entry({ acos: { mode: "percent", value: 10 }, packingPerOrder: 2_000 }), channels, fees).find((row) => row.channel.name === "Internal")?.simulation?.profitPerUnit ?? 0;
     expect(withCosts).toBe(base - 10_000 - 2_000);
+    const channelAcos = simulatePriceList(entry({
+      acos: { mode: "percent", value: 10 },
+      channels: channelRowsFor(channels, [{ channelId: byName("Internal").id, sold: true, discountPct: 0, moq: 1, acos: { mode: "percent", value: 0 } }]),
+    }), channels, fees).find((row) => row.channel.name === "Internal")?.simulation?.profitPerUnit ?? 0;
+    expect(channelAcos).toBe(base);
   });
 });
 
