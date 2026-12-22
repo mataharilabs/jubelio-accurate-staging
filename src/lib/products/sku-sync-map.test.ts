@@ -7,6 +7,7 @@ import {
   resolveSkuMap,
   SEEDED_SKU_SYNC_MAPS,
   skuMapIndex,
+  upgradeLegacyBagusSeedUnit,
   usableAccurateCost,
 } from "@/lib/products/sku-sync-map";
 
@@ -40,9 +41,17 @@ describe("SKU sync map", () => {
 
   it("keeps Bagus Group SKUs on the invoice and pulls HPP from the parent Persediaan SKU", () => {
     const group = resolveSkuMap("BGSSRA700BR", maps);
-    expect(group).toMatchObject({ accurateSku: "BGSSRA700BR", accurateItemType: "group", accurateUnitName: "Pcs", accurateQty: 1, costSourceSku: "BGSSRA700", hppUnitMultiplier: 1 });
+    expect(group).toMatchObject({ accurateSku: "BGSSRA700BR", accurateItemType: "group", accurateUnitName: null, accurateQty: 1, costSourceSku: "BGSSRA700", hppUnitMultiplier: 1 });
+    expect(mapInvoiceLine({ sku: "BGSSRA700HT", qty: 1, unitPrice: 12000 }, maps)).toMatchObject({ itemNo: "BGSSRA700HT", itemUnitName: null });
     expect(mappedInvoiceLines([{ sku: "BGSSRA700BR", qty: 4 }], maps)).toEqual([{ sku: "BGSSRA700BR", qty: 4 }]);
-    expect(SEEDED_SKU_SYNC_MAPS.filter((row) => row.accurateItemType === "group")).toHaveLength(11);
+    const groups = SEEDED_SKU_SYNC_MAPS.filter((row) => row.accurateItemType === "group");
+    expect(groups).toHaveLength(11);
+    expect(groups.every((row) => row.accurateUnitName == null)).toBe(true);
+    expect(SEEDED_SKU_SYNC_MAPS.find((row) => row.sku === "MRI001002L")?.accurateUnitName).toBe("Box");
+    const legacy = { ...SEEDED_SKU_SYNC_MAPS.find((row) => row.sku === "BGSSRA700HT")!, accurateUnitName: "Pcs" };
+    expect(upgradeLegacyBagusSeedUnit(legacy).accurateUnitName).toBeNull();
+    expect(upgradeLegacyBagusSeedUnit({ ...legacy, accurateUnitName: "PCS" }).accurateUnitName).toBe("PCS");
+    expect(upgradeLegacyBagusSeedUnit({ ...SEEDED_SKU_SYNC_MAPS[0], accurateUnitName: "Box" }).accurateUnitName).toBe("Box");
   });
 
   it("treats Accurate 0 as missing HPP and rejects a non-positive qty or rasio", () => {

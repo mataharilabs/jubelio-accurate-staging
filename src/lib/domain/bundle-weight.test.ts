@@ -40,6 +40,64 @@ describe("bundle percentage allocation", () => {
     expect(rows.reduce((sum, row) => sum + row.amount, 0)).toBe(100000);
   });
 
+  it("keeps a 0% free-gift component at 0 and puts the rounding remainder on a weighted component", () => {
+    const rows = allocateBundleAmounts(65300, [
+      { sku: "FLH1", qty: 1, weightPct: 33.3333 },
+      { sku: "PB1", qty: 1, weightPct: 33.3333 },
+      { sku: "RS1", qty: 1, weightPct: 33.3333 },
+      { sku: "FREEGIFT-NET", qty: 1, weightPct: 0 },
+    ]);
+    expect(rows.map((row) => row.amount)).toEqual([21766.67, 21766.67, 21766.66, 0]);
+    expect(rows.map((row) => row.unitPrice)).toEqual([21766.67, 21766.67, 21766.66, 0]);
+    expect(rows.every((row) => row.amount >= 0 && row.unitPrice >= 0)).toBe(true);
+    expect(rows.reduce((sum, row) => sum + row.amount, 0)).toBe(65300);
+  });
+
+  it("keeps every 0% component at 0 even when it is not last, and never allocates a negative share", () => {
+    const middle = allocateBundleAmounts(65300, [
+      { sku: "FLH1", qty: 1, weightPct: 33.3333 },
+      { sku: "FREEGIFT-NET", qty: 1, weightPct: 0 },
+      { sku: "PB1", qty: 1, weightPct: 33.3333 },
+      { sku: "RS1", qty: 1, weightPct: 33.3333 },
+    ]);
+    expect(middle.find((row) => row.sku === "FREEGIFT-NET")).toMatchObject({ amount: 0, unitPrice: 0 });
+    expect(middle.every((row) => row.amount >= 0)).toBe(true);
+    expect(middle.reduce((sum, row) => sum + row.amount, 0)).toBe(65300);
+
+    const twoGifts = allocateBundleAmounts(100, [
+      { sku: "A", qty: 1, weightPct: 50 },
+      { sku: "GIFT-1", qty: 1, weightPct: 0 },
+      { sku: "B", qty: 1, weightPct: 50 },
+      { sku: "GIFT-2", qty: 1, weightPct: 0 },
+    ]);
+    expect(twoGifts.map((row) => row.amount)).toEqual([50, 0, 50, 0]);
+    expect(twoGifts.reduce((sum, row) => sum + row.amount, 0)).toBe(100);
+
+    const rounded = allocateBundleAmounts(0.05, [
+      { sku: "A", qty: 1, weightPct: 10 },
+      { sku: "B", qty: 1, weightPct: 10 },
+      { sku: "C", qty: 1, weightPct: 10 },
+      { sku: "D", qty: 1, weightPct: 10 },
+      { sku: "E", qty: 1, weightPct: 10 },
+      { sku: "F", qty: 1, weightPct: 10 },
+      { sku: "G", qty: 1, weightPct: 10 },
+      { sku: "H", qty: 1, weightPct: 10 },
+      { sku: "I", qty: 1, weightPct: 10 },
+      { sku: "J", qty: 1, weightPct: 10 },
+    ]);
+    expect(rounded.every((row) => row.amount >= 0)).toBe(true);
+    expect(rounded.reduce((sum, row) => sum + row.amount, 0)).toBeCloseTo(0.05, 10);
+  });
+
+  it("keeps a negative parent amount on the weighted component so a later check can reject it", () => {
+    const rows = allocateBundleAmounts(-100, [
+      { sku: "A", qty: 1, weightPct: 100 },
+      { sku: "FREEGIFT-NET", qty: 1, weightPct: 0 },
+    ]);
+    expect(rows.map((row) => row.amount)).toEqual([-100, 0]);
+    expect(rows.reduce((sum, row) => sum + row.amount, 0)).toBe(-100);
+  });
+
   it("splits an even total by qty and an even total equally, both ending at 100", () => {
     expect(splitWeights([{ qty: 1 }, { qty: 1 }, { qty: 2 }], "qty")).toEqual([25, 25, 50]);
     const even = splitWeights([{ qty: 1 }, { qty: 1 }, { qty: 1 }], "equal");
