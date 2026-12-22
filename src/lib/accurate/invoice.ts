@@ -397,6 +397,9 @@ export function buildInvoice(version: OrderVersion, settings: AppSettings, accur
     }
     if (!line.sku) reasons.push("Ada baris tanpa SKU.");
     if (!(line.qty > 0)) reasons.push(`Qty SKU ${line.sku || "—"} tidak valid.`);
+    if ((line.unitPrice != null && line.unitPrice < 0) || (mapped.unitPrice != null && mapped.unitPrice < 0)) {
+      reasons.push(`Harga SKU ${line.sku || mapped.itemNo || "—"} tidak boleh negatif.`);
+    }
     const quantityText = formatDecimal(mapped.quantity, 4);
     const unitPriceText = formatDecimal(mapped.unitPrice ?? 0);
     if (line.unitPrice != null && mapped.unitPrice != null) {

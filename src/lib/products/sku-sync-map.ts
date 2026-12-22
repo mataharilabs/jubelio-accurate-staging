@@ -81,7 +81,7 @@ export const SEEDED_SKU_SYNC_MAPS: SkuSyncMap[] = [
     sku: row.sku,
     accurateSku: row.sku,
     accurateItemType: "group",
-    accurateUnitName: "Pcs",
+    accurateUnitName: null,
     accurateQty: 1,
     costSourceSku: row.parent,
     hppUnitMultiplier: 1,

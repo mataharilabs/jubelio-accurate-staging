@@ -165,6 +165,19 @@ describe("buildInvoice", () => {
     expect(draft.blockedReason).toMatch(/Bobot bundle tidak ada/);
   });
 
+  it("allows a Rp0 unit price and blocks a negative unit price before sending to Accurate", () => {
+    const free = version();
+    free.lines = [{ ...free.lines[0], sku: "FREEGIFT-NET", productName: "Free Gift Soapnet", qty: 1, unitPrice: 0, subTotal: 0, unitDiskon: 0, revenuePerUnit: 0 }];
+    const zero = buildInvoice(free, defaultSettings(), null, undefined, { customerNo: "C-ELOPS", customerName: "Elops" });
+    expect(zero.blockedReason).toBeNull();
+    expect(zero.fields["detailItem[0].unitPrice"]).toBe("0");
+
+    const negative = version();
+    negative.lines = [{ ...negative.lines[0], sku: "FREEGIFT-NET", productName: "Free Gift Soapnet", qty: 1, unitPrice: -0.01, subTotal: -0.01, unitDiskon: 0, revenuePerUnit: -0.01 }];
+    const blocked = buildInvoice(negative, defaultSettings(), null, undefined, { customerNo: "C-ELOPS", customerName: "Elops" });
+    expect(blocked.blockedReason).toMatch(/Harga SKU FREEGIFT-NET tidak boleh negatif/);
+  });
+
   it("keeps the create payload unchanged when existing lines are passed without an Accurate id", () => {
     const current = version();
     const resolved = { customerNo: "C-ELOPS", customerName: "Elops" };
@@ -301,7 +314,7 @@ describe("invoiceQuantityMismatch", () => {
     bagus.lines = [miraiLine("BGSSRA700BR", 3)];
     const group = buildInvoice(bagus, defaultSettings(), null, undefined, { customerNo: "UMUM", customerName: "Pelanggan Umum" }, null, SEEDED_SKU_SYNC_MAPS);
     expect(group.fields["detailItem[0].itemNo"]).toBe("BGSSRA700BR");
-    expect(group.fields["detailItem[0].itemUnitName"]).toBe("Pcs");
+    expect(group.fields["detailItem[0].itemUnitName"]).toBeUndefined();
     expect(group.fields["detailItem[0].quantity"]).toBe("3");
     expect(invoiceQuantityMismatch(bagus.lines, [{ detailId: "9", itemNo: "BGSSRA700BR", quantity: 3 }], SEEDED_SKU_SYNC_MAPS)).toBeNull();
   });

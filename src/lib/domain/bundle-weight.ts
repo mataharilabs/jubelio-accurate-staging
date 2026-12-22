@@ -88,8 +88,9 @@ export function weightTotalError(rows: { sku?: string; qty?: number; weightPct: 
 /**
  * Split a bundle line amount by component percentages.
  * Amounts are rounded to `places` decimal digits (default: sen).
- * The last component receives the remainder so the parts sum to the line amount
- * after that same rounding.
+ * A 0% component always receives 0. The last component with weight > 0
+ * receives the remainder so the parts sum to the line amount after that
+ * same rounding, and no share is negative.
  */
 export function allocateBundleAmounts(lineAmount: number, components: WeightPart[], places = 2): AllocatedPart[] {
   if (!components.length) return [];
@@ -99,12 +100,32 @@ export function allocateBundleAmounts(lineAmount: number, components: WeightPart
   if (!(weight > 0) || !Number.isFinite(lineAmount)) {
     return components.map((row) => ({ ...row, amount: 0, unitPrice: 0 }));
   }
+  const units = components.map(() => 0);
+  const positive = components.flatMap((row, index) => (row.weightPct > 0 ? [index] : []));
   let used = 0;
+  for (let k = 0; k < positive.length; k += 1) {
+    const index = positive[k];
+    if (k === positive.length - 1) {
+      units[index] = target - used;
+    } else {
+      const share = Math.round(lineAmount * (components[index].weightPct / weight) * factor);
+      units[index] = share;
+      used += share;
+    }
+  }
+  const lastIndex = positive[positive.length - 1];
+  if (lastIndex != null && units[lastIndex] < 0) {
+    let deficit = -units[lastIndex];
+    units[lastIndex] = 0;
+    for (let k = positive.length - 2; k >= 0 && deficit > 0; k -= 1) {
+      const index = positive[k];
+      const take = Math.min(Math.max(units[index], 0), deficit);
+      units[index] -= take;
+      deficit -= take;
+    }
+  }
   return components.map((row, index) => {
-    const last = index === components.length - 1;
-    const units = last ? target - used : Math.round(lineAmount * (row.weightPct / weight) * factor);
-    used += units;
-    const amount = units / factor;
+    const amount = units[index] / factor;
     return {
       sku: row.sku,
       qty: row.qty,
