@@ -66,6 +66,15 @@ function seedRow(partial: Omit<SkuSyncMap, "deletedAt" | "createdAt" | "updatedA
 }
 
 /** Built-in mapping used when the table is missing or demo mode has no saved rows yet. */
+const BAGUS_GROUP_SKUS = new Set(BAGUS_GROUP.map((row) => row.sku));
+
+/** Old demo/file seed stored Bagus units as Pcs. Accurate's default unit is PCS, so omit the name. */
+export function upgradeLegacyBagusSeedUnit(row: SkuSyncMap): SkuSyncMap {
+  if (!BAGUS_GROUP_SKUS.has(row.sku) || row.accurateItemType !== "group") return row;
+  if (row.accurateUnitName !== "Pcs") return row;
+  return { ...row, accurateUnitName: null };
+}
+
 export const SEEDED_SKU_SYNC_MAPS: SkuSyncMap[] = [
   seedRow({
     sku: "MRI001002L",

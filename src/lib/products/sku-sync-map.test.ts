@@ -7,6 +7,7 @@ import {
   resolveSkuMap,
   SEEDED_SKU_SYNC_MAPS,
   skuMapIndex,
+  upgradeLegacyBagusSeedUnit,
   usableAccurateCost,
 } from "@/lib/products/sku-sync-map";
 
@@ -47,6 +48,10 @@ describe("SKU sync map", () => {
     expect(groups).toHaveLength(11);
     expect(groups.every((row) => row.accurateUnitName == null)).toBe(true);
     expect(SEEDED_SKU_SYNC_MAPS.find((row) => row.sku === "MRI001002L")?.accurateUnitName).toBe("Box");
+    const legacy = { ...SEEDED_SKU_SYNC_MAPS.find((row) => row.sku === "BGSSRA700HT")!, accurateUnitName: "Pcs" };
+    expect(upgradeLegacyBagusSeedUnit(legacy).accurateUnitName).toBeNull();
+    expect(upgradeLegacyBagusSeedUnit({ ...legacy, accurateUnitName: "PCS" }).accurateUnitName).toBe("PCS");
+    expect(upgradeLegacyBagusSeedUnit({ ...SEEDED_SKU_SYNC_MAPS[0], accurateUnitName: "Box" }).accurateUnitName).toBe("Box");
   });
 
   it("treats Accurate 0 as missing HPP and rejects a non-positive qty or rasio", () => {

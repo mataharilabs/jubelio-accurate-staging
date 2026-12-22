@@ -89,6 +89,15 @@ describe("bundle percentage allocation", () => {
     expect(rounded.reduce((sum, row) => sum + row.amount, 0)).toBeCloseTo(0.05, 10);
   });
 
+  it("keeps a negative parent amount on the weighted component so a later check can reject it", () => {
+    const rows = allocateBundleAmounts(-100, [
+      { sku: "A", qty: 1, weightPct: 100 },
+      { sku: "FREEGIFT-NET", qty: 1, weightPct: 0 },
+    ]);
+    expect(rows.map((row) => row.amount)).toEqual([-100, 0]);
+    expect(rows.reduce((sum, row) => sum + row.amount, 0)).toBe(-100);
+  });
+
   it("splits an even total by qty and an even total equally, both ending at 100", () => {
     expect(splitWeights([{ qty: 1 }, { qty: 1 }, { qty: 2 }], "qty")).toEqual([25, 25, 50]);
     const even = splitWeights([{ qty: 1 }, { qty: 1 }, { qty: 1 }], "equal");

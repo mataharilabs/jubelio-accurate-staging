@@ -8,6 +8,7 @@ import {
   parseSkuSyncMapInput,
   SEEDED_SKU_SYNC_MAPS,
   skuMapIndex,
+  upgradeLegacyBagusSeedUnit,
   type SkuSyncMap,
   type SkuSyncMapInput,
 } from "@/lib/products/sku-sync-map";
@@ -41,7 +42,8 @@ function writeFile(db: FileDb) {
 }
 
 function seedIfEmpty(maps: SkuSyncMap[]): SkuSyncMap[] {
-  return maps.length ? maps : SEEDED_SKU_SYNC_MAPS.map((row) => ({ ...row }));
+  const source = maps.length ? maps : SEEDED_SKU_SYNC_MAPS.map((row) => ({ ...row }));
+  return source.map(upgradeLegacyBagusSeedUnit);
 }
 
 function mapRow(row: Record<string, unknown>): SkuSyncMap {
@@ -76,7 +78,7 @@ export async function listSkuSyncMaps(options: { includeDeleted?: boolean } = {}
       if (result.error) throw result.error;
       return (result.data ?? []) as Record<string, unknown>[];
     });
-    return data.map(mapRow);
+    return data.map((row) => upgradeLegacyBagusSeedUnit(mapRow(row)));
   } catch (error) {
     const failure = error as { message?: string; code?: string };
     if (tableMissing(failure)) return SEEDED_SKU_SYNC_MAPS.map((row) => ({ ...row }));

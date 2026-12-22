@@ -114,7 +114,8 @@ export function allocateBundleAmounts(lineAmount: number, components: WeightPart
     }
   }
   const lastIndex = positive[positive.length - 1];
-  if (lastIndex != null && units[lastIndex] < 0) {
+  // Negative parent amounts stay negative so invoice validation can reject them.
+  if (target >= 0 && lastIndex != null && units[lastIndex] < 0) {
     let deficit = -units[lastIndex];
     units[lastIndex] = 0;
     for (let k = positive.length - 2; k >= 0 && deficit > 0; k -= 1) {
