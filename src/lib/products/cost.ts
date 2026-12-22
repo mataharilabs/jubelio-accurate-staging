@@ -10,6 +10,13 @@ export type CostPoint = {
 
 export type CostChoice = { cost: CostPoint | null; carried: boolean };
 
+/** Accurate 0 is missing HPP. Manual 0 is an intentional override and stays usable. */
+export function usableCostPoint(row: CostPoint): boolean {
+  if (!Number.isFinite(row.unitCost)) return false;
+  if (row.source === "manual") return true;
+  return row.unitCost > 0;
+}
+
 /** First sync also snapshots these months. Sales history starts in October 2026. */
 export const HPP_BACKFILL_MONTHS = ["2026-10-01", "2026-11-01"];
 
@@ -27,7 +34,7 @@ export function accurateTransDate(periodMonth: string): string {
 
 /** Newest recorded HPP. Manual wins over Accurate in the same month. Later months win over earlier ones. */
 export function latestRecordedCost(rows: CostPoint[]): CostPoint | null {
-  const usable = rows.filter((row) => Number.isFinite(row.unitCost));
+  const usable = rows.filter(usableCostPoint);
   if (!usable.length) return null;
   return [...usable].sort((a, b) => {
     if (a.periodMonth !== b.periodMonth) return a.periodMonth < b.periodMonth ? 1 : -1;
@@ -39,7 +46,7 @@ export function latestRecordedCost(rows: CostPoint[]): CostPoint | null {
 /** Manual wins over Accurate for the same month. An earlier month is used only when this month has no row. */
 export function costForMonth(rows: CostPoint[], periodMonth: string): CostChoice {
   const month = monthStart(periodMonth);
-  const usable = rows.filter((row) => row.periodMonth <= month && Number.isFinite(row.unitCost));
+  const usable = rows.filter((row) => row.periodMonth <= month && usableCostPoint(row));
   if (!usable.length) return { cost: null, carried: false };
   const chosen = [...usable].sort((a, b) => {
     if (a.periodMonth !== b.periodMonth) return a.periodMonth < b.periodMonth ? 1 : -1;

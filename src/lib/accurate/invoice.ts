@@ -2,6 +2,7 @@ import { buyerName } from "@/lib/accurate/customer";
 import type { AppSettings, OrderVersion } from "@/lib/db/types";
 import { AppError } from "@/lib/errors";
 import { accurateDate, formatDecimal } from "@/lib/format";
+import { mapInvoiceLine, mappedInvoiceLines, type SkuSyncMap } from "@/lib/products/sku-sync-map";
 
 export const SALES_INVOICE_PATH = "/accurate/api/sales-invoice/save.do";
 export const SALES_INVOICE_DELETE_PATH = "/accurate/api/sales-invoice/delete.do";
@@ -94,6 +95,7 @@ export type ExistingInvoiceLine = {
   unitPrice?: number;
   itemCashDiscount?: number;
   warehouseName?: string;
+  itemUnitName?: string;
 };
 
 /** Invoice header and lines from sales-invoice/detail.do, for a Sales Return. */
@@ -203,6 +205,9 @@ function parseDetailLine(value: unknown, index: number): ExistingInvoiceLine {
   const warehouse = asRecord(row.warehouse);
   const warehouseName = text(row.warehouseName) || (warehouse ? text(warehouse.name) : "");
   if (warehouseName) line.warehouseName = warehouseName;
+  const unit = asRecord(row.itemUnit);
+  const itemUnitName = text(row.itemUnitName) || (unit ? text(unit.name || unit.unitName) : "");
+  if (itemUnitName) line.itemUnitName = itemUnitName;
   return line;
 }
 
@@ -302,8 +307,9 @@ function sumQtyByItem(lines: { itemNo: string; quantity: number }[]): Map<string
 }
 
 /** Null when summed quantity per itemNo matches. Otherwise an Indonesian message naming the SKU and both quantities. */
-export function invoiceQuantityMismatch(lines: { sku: string; qty: number }[], accurate: ExistingInvoiceLine[]): string | null {
-  const wanted = sumQtyByItem(lines.map((line) => ({ itemNo: line.sku, quantity: Number(formatDecimal(line.qty, 4)) })));
+export function invoiceQuantityMismatch(lines: { sku: string; qty: number }[], accurate: ExistingInvoiceLine[], skuMaps?: ReadonlyMap<string, SkuSyncMap> | readonly SkuSyncMap[] | null): string | null {
+  const mapped = mappedInvoiceLines(lines, skuMaps);
+  const wanted = sumQtyByItem(mapped.map((line) => ({ itemNo: line.sku, quantity: Number(formatDecimal(line.qty, 4)) })));
   const got = sumQtyByItem(accurate);
   const skus = [...new Set([...wanted.keys(), ...got.keys()])].sort((a, b) => a.localeCompare(b, "id"));
   const parts = skus.flatMap((sku) => {
@@ -344,7 +350,7 @@ export function invoiceTotals(version: OrderVersion): { gross: number; discount:
  * A web line with no Accurate line is sent without id (new). Omit `existingLines` and the update
  * fields stay as they were. The create path (no accurateId) ignores `existingLines`.
  */
-export function buildInvoice(version: OrderVersion, settings: AppSettings, accurateId?: string | null, endpoint = `{host}${SALES_INVOICE_PATH}`, resolved?: ResolvedCustomer | null, existingLines?: ExistingInvoiceLine[] | null): InvoiceDraft {
+export function buildInvoice(version: OrderVersion, settings: AppSettings, accurateId?: string | null, endpoint = `{host}${SALES_INVOICE_PATH}`, resolved?: ResolvedCustomer | null, existingLines?: ExistingInvoiceLine[] | null, skuMaps?: ReadonlyMap<string, SkuSyncMap> | readonly SkuSyncMap[] | null): InvoiceDraft {
   const warnings: string[] = [];
   const reasons: string[] = [];
   const name = buyerName(version.customerName);
@@ -381,9 +387,11 @@ export function buildInvoice(version: OrderVersion, settings: AppSettings, accur
   if (branchName) fields.branchName = branchName;
 
   const replacing = Boolean(accurateId) && Array.isArray(existingLines);
-  const matched = replacing ? matchExistingLines(version.lines, existingLines ?? []) : null;
+  const mappedLines = version.lines.map((line) => mapInvoiceLine(line, skuMaps));
+  const matched = replacing ? matchExistingLines(mappedLines.map((line) => ({ sku: line.itemNo })), existingLines ?? []) : null;
 
   version.lines.forEach((line, index) => {
+    const mapped = mappedLines[index];
     if (line.missingWeight || line.unitPrice == null || line.unitDiskon == null) {
       reasons.push(`Bobot bundle tidak ada untuk ${line.bundleKey || line.sku}.`);
     }
@@ -391,13 +399,14 @@ export function buildInvoice(version: OrderVersion, settings: AppSettings, accur
     if (!(line.qty > 0)) reasons.push(`Qty SKU ${line.sku || "—"} tidak valid.`);
     const detailId = matched?.ids[index];
     if (detailId) fields[`detailItem[${index}].id`] = detailId;
-    fields[`detailItem[${index}].itemNo`] = line.sku;
-    fields[`detailItem[${index}].quantity`] = formatDecimal(line.qty, 4);
-    fields[`detailItem[${index}].unitPrice`] = formatDecimal(line.unitPrice ?? 0);
+    fields[`detailItem[${index}].itemNo`] = mapped.itemNo;
+    fields[`detailItem[${index}].quantity`] = formatDecimal(mapped.quantity, 4);
+    fields[`detailItem[${index}].unitPrice`] = formatDecimal(mapped.unitPrice ?? 0);
     fields[`detailItem[${index}].itemCashDiscount`] = formatDecimal((line.unitDiskon ?? 0) * line.qty);
     fields[`detailItem[${index}].useTax1`] = "true";
     fields[`detailItem[${index}].useTax2`] = "false";
     fields[`detailItem[${index}].useTax3`] = "false";
+    if (mapped.itemUnitName) fields[`detailItem[${index}].itemUnitName`] = mapped.itemUnitName;
     if (warehouseName) fields[`detailItem[${index}].warehouseName`] = warehouseName;
   });
 

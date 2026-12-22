@@ -2,6 +2,8 @@ import { publishNotice, recordAudit } from "@/lib/access/store";
 import { accurateApiConfigured, accurateApiEnv, fetchNearestCost, openAccurateHost } from "@/lib/accurate/api-token";
 import { AppError } from "@/lib/errors";
 import { accurateTransDate, decodePending, encodePending, syncWork } from "@/lib/products/cost";
+import { applyHppMultiplier, resolveSkuMap, usableAccurateCost } from "@/lib/products/sku-sync-map";
+import { loadSkuSyncMapIndex } from "@/lib/products/sku-sync-map-store";
 import {
   autoRefreshMonths,
   buildRefreshPlan,
@@ -222,6 +224,7 @@ export async function advanceHppSync(budgetMs = 250_000, fetchImpl: typeof fetch
   try {
     const env = accurateApiEnv();
     const host = await openAccurateHost(fetchImpl, env.token, env.signatureKey);
+    const skuMaps = await loadSkuSyncMapIndex();
     while (run.pendingSkus.length && Date.now() < deadline) {
       const slice = run.pendingSkus.slice(0, CHUNK);
       run.pendingSkus = run.pendingSkus.slice(slice.length);
@@ -229,13 +232,16 @@ export async function advanceHppSync(budgetMs = 250_000, fetchImpl: typeof fetch
         const item = decodePending(encoded);
         if (!item) continue;
         try {
-          const cost = await fetchNearestCost(fetchImpl, host, env.token, env.signatureKey, item.sku, accurateTransDate(item.periodMonth));
-          const found = cost.found && cost.unitCost != null;
+          const mapped = resolveSkuMap(item.sku, skuMaps);
+          const cost = await fetchNearestCost(fetchImpl, host, env.token, env.signatureKey, mapped.costSourceSku, accurateTransDate(item.periodMonth));
+          const rawCost = usableAccurateCost(cost.unitCost) ? cost.unitCost : null;
+          const unitCost = rawCost == null ? null : applyHppMultiplier(rawCost, mapped.hppUnitMultiplier);
+          const found = cost.found && usableAccurateCost(unitCost);
           if (run.mode === "preview") {
             // Preview only remembers the answer. product_costs and products stay as they are.
-            run.readings.push({ sku: item.sku, itemId: cost.itemId, found, unitCost: found ? cost.unitCost : null });
+            run.readings.push({ sku: item.sku, itemId: cost.itemId, found, unitCost: found ? unitCost : null });
           } else {
-            await recordAccurateCost(item.sku, found ? cost.unitCost! : 0, run.id, found, cost.itemId, item.periodMonth, { keepManual: run.mode === "cron" });
+            await recordAccurateCost(item.sku, found ? unitCost! : 0, run.id, found, cost.itemId, item.periodMonth, { keepManual: run.mode === "cron" });
           }
           if (found) run.okCount += 1;
           else run.notFoundCount += 1;

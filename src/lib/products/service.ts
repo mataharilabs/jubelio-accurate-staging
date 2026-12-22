@@ -18,7 +18,7 @@ import {
   type ProductFilters,
   type ProductPage,
 } from "@/lib/products/master-list";
-import { costForMonth, latestRecordedCost, monthStart, type CostPoint, type CostSource } from "@/lib/products/cost";
+import { costForMonth, latestRecordedCost, monthStart, usableCostPoint, type CostPoint, type CostSource } from "@/lib/products/cost";
 import type { HppMode, HppReading, HppSummary, HppWrite } from "@/lib/products/hpp-refresh";
 import { matchesProductQuery, type ProductFilter } from "@/lib/products/query";
 import { bundleProtectedSkus, supersededSkus } from "@/lib/products/superseded";
@@ -690,11 +690,20 @@ export async function getHppRun(id: string): Promise<HppRun | null> {
 
 export async function listCostCoverage(): Promise<{ sku: string; periodMonth: string }[]> {
   if (!supabaseConfigured()) {
-    return readFile().costs.map((row) => ({ sku: row.sku, periodMonth: monthStart(row.periodMonth) }));
+    return readFile().costs.filter(usableCostPoint).map((row) => ({ sku: row.sku, periodMonth: monthStart(row.periodMonth) }));
   }
-  const { data, error } = await client().from("product_costs").select("sku, period_month");
+  const { data, error } = await client().from("product_costs").select("sku, period_month, unit_cost, source");
   if (error) fail(error, "membaca snapshot HPP");
-  return (data ?? []).map((row) => ({ sku: String(row.sku), periodMonth: monthStart(String(row.period_month)) }));
+  return (data ?? []).flatMap((row) => {
+    const point: CostPoint = {
+      sku: String(row.sku),
+      periodMonth: monthStart(String(row.period_month)),
+      unitCost: Number(row.unit_cost),
+      source: row.source === "manual" ? "manual" : "accurate",
+      fetchedAt: "",
+    };
+    return usableCostPoint(point) ? [{ sku: point.sku, periodMonth: point.periodMonth }] : [];
+  });
 }
 
 export async function saveHppRun(run: HppRun): Promise<void> {

@@ -7,6 +7,7 @@ import { displayedQueue, sqlAccurateAction, sqlDisplayedQueue, type QueueSnapsho
 import { deleteSalesInvoice, findSalesInvoiceById, missingVoidScopes, ACCURATE_SCOPE } from "@/lib/accurate/client";
 import { parseInvoiceForReturn, readInvoiceById } from "@/lib/accurate/invoice";
 import { buildSalesReturn, salesReturnNumber, salesReturnNumberError } from "@/lib/accurate/sales-return";
+import { SEEDED_SKU_SYNC_MAPS } from "@/lib/products/sku-sync-map";
 import { isRecheckJob, recheckDays, recheckIds } from "@/lib/jubelio/recheck";
 import { RECHECK_TRIGGER, WEEKLY_START_OFFSET } from "@/lib/jubelio/schedule";
 
@@ -141,6 +142,23 @@ describe("AJ-35 Accurate client (mocked fetch)", () => {
     }
     expect(salesReturnNumber("X")).toBe("RJ-X");
     expect(salesReturnNumberError("A".repeat(48))).toMatch(/terlalu panjang/);
+  });
+
+  it("returns a mapped Mirai Box line with the invoice unit and RJ number", () => {
+    const draft = buildSalesReturn({
+      order: version({ status: "RETURNED", returnCase: 1, lines: [line({ sku: "MRI001002L", qty: 2, unitPrice: 20000 })] }),
+      invoice: { id: "88", number: "SO-1", customerNo: "C.001", lines: [{ detailId: "d1", itemNo: "MRI001002L", quantity: 2, itemUnitName: "Box" }] },
+      returnCase: 1,
+      settings: { defaultWarehouse: "" },
+      transDay: "2026-12-12",
+      skuMaps: SEEDED_SKU_SYNC_MAPS,
+    });
+    expect(draft.blockedReason).toBeNull();
+    expect(draft.fields.number).toBe("RJ-SO-1");
+    expect(draft.fields["detailItem[0].itemNo"]).toBe("MRI001002L");
+    expect(draft.fields["detailItem[0].quantity"]).toBe("2");
+    expect(draft.fields["detailItem[0].itemUnitName"]).toBe("Box");
+    expect(draft.fields["detailItem[0].unitPrice"]).toBe("20000");
   });
 });
 
