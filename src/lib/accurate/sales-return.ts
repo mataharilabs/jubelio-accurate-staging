@@ -2,6 +2,7 @@ import { invoiceListQuery, ACCURATE_INVOICE_NUMBER_MAX, encodeBody, type Invoice
 import type { AppSettings, OrderVersion } from "@/lib/db/types";
 import type { ReturnCase } from "@/lib/domain/phase3";
 import { accurateDate, formatDecimal } from "@/lib/format";
+import { resolveSkuMap, type SkuSyncMap } from "@/lib/products/sku-sync-map";
 
 export const SALES_RETURN_PATH = "/accurate/api/sales-return/save.do";
 export const SALES_RETURN_LIST_PATH = "/accurate/api/sales-return/list.do";
@@ -59,6 +60,7 @@ export function buildSalesReturn(input: {
   returnCase: ReturnCase;
   settings: Pick<AppSettings, "defaultWarehouse">;
   transDay: string;
+  skuMaps?: ReadonlyMap<string, SkuSyncMap> | readonly SkuSyncMap[] | null;
 }): SalesReturnDraft {
   const { order, invoice, returnCase } = input;
   const reasons: string[] = [];
@@ -82,14 +84,16 @@ export function buildSalesReturn(input: {
   };
   invoice.lines.forEach((line, index) => {
     if (!(line.quantity > 0)) reasons.push(`Qty SKU ${line.itemNo} pada faktur Accurate tidak valid.`);
-    const web = order.lines.find((item) => item.sku.trim() === line.itemNo.trim());
-    const unitPrice = line.unitPrice ?? web?.unitPrice ?? null;
+    const web = order.lines.find((item) => resolveSkuMap(item.sku, input.skuMaps).accurateSku === line.itemNo.trim());
+    const mapped = web ? resolveSkuMap(web.sku, input.skuMaps) : null;
+    const unitPrice = line.unitPrice ?? (web?.unitPrice != null && mapped ? web.unitPrice / mapped.accurateQty : web?.unitPrice) ?? null;
     fields[`detailItem[${index}].itemNo`] = line.itemNo;
     fields[`detailItem[${index}].quantity`] = formatDecimal(line.quantity, 4);
     if (unitPrice != null) fields[`detailItem[${index}].unitPrice`] = formatDecimal(unitPrice);
     if (line.itemCashDiscount != null) fields[`detailItem[${index}].itemCashDiscount`] = formatDecimal(line.itemCashDiscount);
     fields[`detailItem[${index}].${SALES_RETURN_INVOICE_LINE_FIELD}`] = line.detailId;
     fields[`detailItem[${index}].useTax1`] = "true";
+    if (line.itemUnitName) fields[`detailItem[${index}].itemUnitName`] = line.itemUnitName;
     fields[`detailItem[${index}].warehouseName`] = warehouseName;
   });
   const unique = [...new Set(reasons)];

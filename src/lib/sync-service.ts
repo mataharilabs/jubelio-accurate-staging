@@ -18,6 +18,8 @@ import { buyerName, missingCustomerScopes, normalizeCustomerKey, resolveBuyerCus
 import { buildInvoice, invoiceNumberError, invoiceQuantityMismatch, invoiceUrl, type ExistingInvoice, type ExistingInvoiceLine } from "@/lib/accurate/invoice";
 import { buildSalesReturn, salesReturnNumber } from "@/lib/accurate/sales-return";
 import { getStore } from "@/lib/db";
+import { loadSkuSyncMapIndex } from "@/lib/products/sku-sync-map-store";
+import type { SkuSyncMap } from "@/lib/products/sku-sync-map";
 import type { DataStore, PreparedSync, SyncWrite } from "@/lib/db/store";
 import type { AppSettings, SyncBatch } from "@/lib/db/types";
 import { accurateConfigured, accurateEnv, missingAccurateEnv, salesPushEnabled } from "@/lib/env";
@@ -130,6 +132,7 @@ export async function executeSync(nos: string[], by: string, options: ExecuteSyn
   const databaseId = settings.accurateDatabaseId || accurateEnv().databaseId;
   if (!databaseId) throw new AppError("ID database Accurate belum diisi. Isi di Koneksi Accurate.");
   const opened = await openDatabase(tokens.accessToken, databaseId);
+  const skuMaps = await loadSkuSyncMapIndex();
   const live = tokens;
   const pushOne = async (row: (typeof actionable)[number]): Promise<SyncWrite> => {
     const item = row.item;
@@ -137,7 +140,7 @@ export async function executeSync(nos: string[], by: string, options: ExecuteSyn
     const category = item.row.category;
     const version = item.row.current;
     if (isVoidAction(intent.label)) {
-      return runVoid({ accessToken: live.accessToken, host: opened.host, session: opened.session, settings, by }, item, intent.label);
+      return runVoid({ accessToken: live.accessToken, host: opened.host, session: opened.session, settings, by, skuMaps }, item, intent.label);
     }
     if (!intent.send) {
       const error = `${intent.label}. Pesanan ini tidak dikirim ke Accurate.`;
@@ -198,7 +201,7 @@ export async function executeSync(nos: string[], by: string, options: ExecuteSyn
         });
       }
       const customer = { customerNo: resolved.customerNo, customerName: resolved.customerName };
-      const preview = buildInvoice(version, settings, accurateId, invoiceUrl(opened.host), customer);
+      const preview = buildInvoice(version, settings, accurateId, invoiceUrl(opened.host), customer, null, skuMaps);
       if (preview.blockedReason) throw new AppError(preview.blockedReason);
       let existingLines: ExistingInvoiceLine[] | undefined;
       if (accurateId) {
@@ -212,7 +215,7 @@ export async function executeSync(nos: string[], by: string, options: ExecuteSyn
         }
       }
       const draft = existingLines
-        ? buildInvoice(version, settings, accurateId, invoiceUrl(opened.host), customer, existingLines)
+        ? buildInvoice(version, settings, accurateId, invoiceUrl(opened.host), customer, existingLines, skuMaps)
         : preview;
       if (draft.blockedReason) throw new AppError(draft.blockedReason);
       const saved = await saveSalesInvoice(live.accessToken, opened.host, opened.session, draft);
@@ -236,7 +239,7 @@ export async function executeSync(nos: string[], by: string, options: ExecuteSyn
               : "Faktur tersimpan, tetapi baris Accurate tidak bisa dibaca ulang.",
           };
         }
-        const mismatch = invoiceQuantityMismatch(version.lines, after);
+        const mismatch = invoiceQuantityMismatch(version.lines, after, skuMaps);
         if (mismatch) {
           return {
             noPesanan: version.noPesanan,
@@ -345,7 +348,7 @@ async function saveOutcome(store: DataStore, batch: SyncBatch, by: string, write
   };
 }
 
-type VoidContext = { accessToken: string; host: string; session: string; settings: AppSettings; by: string };
+type VoidContext = { accessToken: string; host: string; session: string; settings: AppSettings; by: string; skuMaps: Map<string, SkuSyncMap> };
 
 /**
  * Cancel/retur for one order, per SOP. Never throws: an Accurate refusal becomes a gagal row and the
@@ -417,6 +420,7 @@ async function runVoid(ctx: VoidContext, item: PreparedSync, label: AccurateInte
       returnCase: version.returnCase as 1 | 2 | 3,
       settings: ctx.settings,
       transDay: wibDate(),
+      skuMaps: ctx.skuMaps,
     });
     if (draft.blockedReason) throw new AppError(draft.blockedReason);
     const saved = await saveSalesReturn(ctx.accessToken, ctx.host, ctx.session, draft);

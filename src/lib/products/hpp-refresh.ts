@@ -155,6 +155,7 @@ export function buildRefreshPlan(
   const bySku = new Map<string, { manual?: CostPoint; accurate?: CostPoint }>();
   for (const row of existing) {
     if (monthStart(row.periodMonth) !== target || !Number.isFinite(row.unitCost)) continue;
+    if (row.source !== "manual" && !(row.unitCost > 0)) continue;
     const entry = bySku.get(row.sku) ?? {};
     if (row.source === "manual") entry.manual = row;
     else entry.accurate = row;
@@ -172,7 +173,7 @@ export function buildRefreshPlan(
   let totalBefore = 0;
   let totalAfter = 0;
   for (const reading of readings) {
-    if (!reading.found || reading.unitCost == null || !Number.isFinite(reading.unitCost)) {
+    if (!reading.found || reading.unitCost == null || !Number.isFinite(reading.unitCost) || !(reading.unitCost > 0)) {
       notFound += 1;
       continue;
     }

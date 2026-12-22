@@ -8,6 +8,7 @@ import {
   DETAIL_WRAPPED_LIST,
 } from "@/lib/accurate/invoice-detail.fixtures";
 import { buildInvoice, invoiceListQuery, invoiceQuantityMismatch, parseSalesInvoiceDetail, readExistingInvoice, type ExistingInvoiceLine } from "@/lib/accurate/invoice";
+import { SEEDED_SKU_SYNC_MAPS } from "@/lib/products/sku-sync-map";
 import { defaultSettings } from "@/lib/db/defaults";
 import type { OrderLine, OrderVersion } from "@/lib/db/types";
 
@@ -279,6 +280,40 @@ describe("invoiceQuantityMismatch", () => {
       { sku: "MIRAI", qty: 1.23456 },
     ];
     expect(invoiceQuantityMismatch(fractional, [{ detailId: "501", itemNo: "MIRAI", quantity: 3.7038 }])).toBeNull();
+  });
+
+  it("sends Mirai as Box and Bagus as the Group SKU, then verifies the mapped quantities", () => {
+    const miraiOrder = mirai(2);
+    miraiOrder.lines = [miraiLine("MRI001002L", 2)];
+    const created = buildInvoice(miraiOrder, defaultSettings(), null, undefined, { customerNo: "UMUM", customerName: "Pelanggan Umum" }, null, SEEDED_SKU_SYNC_MAPS);
+    expect(created.fields["detailItem[0].itemNo"]).toBe("MRI001002L");
+    expect(created.fields["detailItem[0].itemUnitName"]).toBe("Box");
+    expect(created.fields["detailItem[0].quantity"]).toBe("2");
+    expect(created.fields["detailItem[0].unitPrice"]).toBe("1000");
+
+    const updated = buildInvoice(miraiOrder, defaultSettings(), "99", undefined, { customerNo: "UMUM", customerName: "Pelanggan Umum" }, [
+      { detailId: "501", itemNo: "MRI001002L", quantity: 2, itemUnitName: "Box" },
+    ], SEEDED_SKU_SYNC_MAPS);
+    expect(updated.fields["detailItem[0].id"]).toBe("501");
+    expect(invoiceQuantityMismatch(miraiOrder.lines, [{ detailId: "501", itemNo: "MRI001002L", quantity: 2 }], SEEDED_SKU_SYNC_MAPS)).toBeNull();
+
+    const bagus = mirai(3);
+    bagus.lines = [miraiLine("BGSSRA700BR", 3)];
+    const group = buildInvoice(bagus, defaultSettings(), null, undefined, { customerNo: "UMUM", customerName: "Pelanggan Umum" }, null, SEEDED_SKU_SYNC_MAPS);
+    expect(group.fields["detailItem[0].itemNo"]).toBe("BGSSRA700BR");
+    expect(group.fields["detailItem[0].itemUnitName"]).toBe("Pcs");
+    expect(group.fields["detailItem[0].quantity"]).toBe("3");
+    expect(invoiceQuantityMismatch(bagus.lines, [{ detailId: "9", itemNo: "BGSSRA700BR", quantity: 3 }], SEEDED_SKU_SYNC_MAPS)).toBeNull();
+  });
+
+  it("blocks a unit conversion whose rounded qty and price would change the line amount", () => {
+    const current = mirai(1);
+    current.lines = [{ ...miraiLine("PECAH", 1), unitPrice: 120000, subTotal: 120000 }];
+    const draft = buildInvoice(current, defaultSettings(), null, undefined, { customerNo: "UMUM", customerName: "Pelanggan Umum" }, null, [{
+      sku: "PECAH", accurateSku: "PECAH", accurateItemType: "single", accurateUnitName: "Box", accurateQty: 0.08333333333333333,
+      costSourceSku: null, hppUnitMultiplier: 1, notes: "", deletedAt: null, createdAt: null, updatedAt: null, updatedBy: null,
+    }]);
+    expect(draft.blockedReason).toMatch(/mengubah nilai baris/);
   });
 });
 

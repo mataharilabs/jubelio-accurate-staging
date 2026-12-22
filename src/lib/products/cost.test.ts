@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accurateTransDate, costForMonth, encodePending, grossProfit, hppCoverage, monthStart, syncWork, type CostPoint } from "@/lib/products/cost";
+import { accurateTransDate, costForMonth, encodePending, grossProfit, hppCoverage, latestRecordedCost, monthStart, syncWork, type CostPoint } from "@/lib/products/cost";
 
 const rows: CostPoint[] = [
   { sku: "A", periodMonth: "2026-10-01", unitCost: 1000, source: "accurate", fetchedAt: "2026-10-01T00:00:00Z" },
@@ -38,6 +38,21 @@ describe("monthly HPP", () => {
     expect(chosen.cost?.source).toBe("manual");
     expect(chosen.cost?.unitCost).toBe(900);
     expect(chosen.carried).toBe(false);
+  });
+
+  it("treats Accurate 0 as missing HPP and keeps an intentional manual 0", () => {
+    const accurateZero = costForMonth([
+      { sku: "A", periodMonth: "2026-10-01", unitCost: 3500, source: "accurate", fetchedAt: "2026-10-01T00:00:00Z" },
+      { sku: "A", periodMonth: "2026-11-01", unitCost: 0, source: "accurate", fetchedAt: "2026-11-01T00:00:00Z" },
+    ], "2026-11-04");
+    expect(accurateZero.cost?.unitCost).toBe(3500);
+    expect(accurateZero.carried).toBe(true);
+    const manualZero = costForMonth([
+      { sku: "A", periodMonth: "2026-11-01", unitCost: 0, source: "manual", fetchedAt: "2026-11-01T00:00:00Z" },
+      { sku: "A", periodMonth: "2026-11-01", unitCost: 3500, source: "accurate", fetchedAt: "2026-11-01T00:00:00Z" },
+    ], "2026-11-04");
+    expect(manualZero.cost).toMatchObject({ unitCost: 0, source: "manual" });
+    expect(latestRecordedCost([{ sku: "A", periodMonth: "2026-11-01", unitCost: 0, source: "accurate", fetchedAt: "2026-11-01T00:00:00Z" }])).toBeNull();
   });
 
   it("counts SKUs that still have no HPP", () => {

@@ -144,6 +144,13 @@ describe("refresh plan", () => {
     expect(writes.find((row) => row.sku === "MAN")).toMatchObject({ before: 50, beforeSource: "manual", unitCost: 70 });
   });
 
+  it("treats an Accurate 0 reading as HPP belum ada", () => {
+    const { summary, writes } = buildRefreshPlan(month, 1, 0, [{ sku: "ZERO", itemId: "9", found: true, unitCost: 0 }], existing);
+    expect(summary.notFound).toBe(1);
+    expect(summary.read).toBe(0);
+    expect(writes).toEqual([]);
+  });
+
   it("writes nothing when every SKU already matches Accurate", () => {
     const { summary, writes } = buildRefreshPlan(month, 1, 0, [readings[0]], existing);
     expect(writes).toEqual([]);

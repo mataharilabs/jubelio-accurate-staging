@@ -185,8 +185,8 @@ export function HppMaster() {
           <tr key={row.sku}>
             <td>{row.sku}</td>
             <td>{row.name}</td>
-            <td className="n">{row.hpp == null ? "Rp0" : rp(row.hpp)}</td>
-            <td className="n">{row.hpp == null ? "Rp0" : rp(Math.round(row.hpp * 1.11))}</td>
+            <td className="n">{row.hpp == null ? "HPP belum ada" : rp(row.hpp)}</td>
+            <td className="n">{row.hpp == null ? "HPP belum ada" : rp(Math.round(row.hpp * 1.11))}</td>
             <td>{row.hpp == null ? "Belum ada" : row.hppSource === "manual" ? "Manual" : "Accurate"}{row.hppCarried ? " · bulan sebelumnya" : ""}</td>
             <td>{row.hpp == null || !row.hppUpdatedAt ? <span className="pill p-warn">Kosong</span> : new Date(row.hppUpdatedAt).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" })}</td>
             <td>{row.hpp == null ? <span className="pill p-warn">Belum</span> : <span className="pill p-ok">Sudah</span>}</td>
