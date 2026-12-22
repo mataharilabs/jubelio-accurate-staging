@@ -2,6 +2,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { AppError } from "@/lib/errors";
+import { eachPage } from "@/lib/db/supabase-paging";
 import { supabaseConfigured, supabaseServiceKey, supabaseUrl } from "@/lib/env";
 import {
   parseSkuSyncMapInput,
@@ -67,13 +68,20 @@ export async function listSkuSyncMaps(options: { includeDeleted?: boolean } = {}
     const maps = seedIfEmpty(readFile().maps);
     return options.includeDeleted ? maps : maps.filter((row) => !row.deletedAt);
   }
-  const { data, error } = await client().from("sku_sync_map").select("*").order("sku");
-  if (error) {
-    if (tableMissing(error)) return SEEDED_SKU_SYNC_MAPS.map((row) => ({ ...row }));
-    throw new AppError(error.message || "Gagal membaca mapping SKU.");
+  try {
+    const data = await eachPage<Record<string, unknown>>(async (from, to) => {
+      let request = client().from("sku_sync_map").select("*").order("sku").range(from, to);
+      if (!options.includeDeleted) request = request.is("deleted_at", null);
+      const result = await request;
+      if (result.error) throw result.error;
+      return (result.data ?? []) as Record<string, unknown>[];
+    });
+    return data.map(mapRow);
+  } catch (error) {
+    const failure = error as { message?: string; code?: string };
+    if (tableMissing(failure)) return SEEDED_SKU_SYNC_MAPS.map((row) => ({ ...row }));
+    throw new AppError(failure.message || "Gagal membaca mapping SKU.");
   }
-  const rows = (data ?? []).map((row) => mapRow(row as Record<string, unknown>));
-  return options.includeDeleted ? rows : rows.filter((row) => !row.deletedAt);
 }
 
 export async function loadSkuSyncMapIndex(): Promise<Map<string, SkuSyncMap>> {

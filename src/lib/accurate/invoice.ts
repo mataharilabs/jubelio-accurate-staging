@@ -397,11 +397,20 @@ export function buildInvoice(version: OrderVersion, settings: AppSettings, accur
     }
     if (!line.sku) reasons.push("Ada baris tanpa SKU.");
     if (!(line.qty > 0)) reasons.push(`Qty SKU ${line.sku || "—"} tidak valid.`);
+    const quantityText = formatDecimal(mapped.quantity, 4);
+    const unitPriceText = formatDecimal(mapped.unitPrice ?? 0);
+    if (line.unitPrice != null && mapped.unitPrice != null) {
+      const sentAmount = Number(quantityText) * Number(unitPriceText);
+      const webAmount = line.unitPrice * line.qty;
+      if (Math.abs(sentAmount - webAmount) > 1) {
+        reasons.push(`Konversi unit SKU ${line.sku} mengubah nilai baris setelah pembulatan qty.`);
+      }
+    }
     const detailId = matched?.ids[index];
     if (detailId) fields[`detailItem[${index}].id`] = detailId;
     fields[`detailItem[${index}].itemNo`] = mapped.itemNo;
-    fields[`detailItem[${index}].quantity`] = formatDecimal(mapped.quantity, 4);
-    fields[`detailItem[${index}].unitPrice`] = formatDecimal(mapped.unitPrice ?? 0);
+    fields[`detailItem[${index}].quantity`] = quantityText;
+    fields[`detailItem[${index}].unitPrice`] = unitPriceText;
     fields[`detailItem[${index}].itemCashDiscount`] = formatDecimal((line.unitDiskon ?? 0) * line.qty);
     fields[`detailItem[${index}].useTax1`] = "true";
     fields[`detailItem[${index}].useTax2`] = "false";

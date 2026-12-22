@@ -928,12 +928,13 @@ export async function fetchProductFeeRates(sku: string, from: string, to: string
 }
 
 /** keepManual: the daily job stores the Accurate value but never removes a manual row. */
-export async function recordAccurateCost(sku: string, unitCost: number, runId: string, found: boolean, itemId: string | null, periodMonth: string, options: { keepManual?: boolean } = {}): Promise<void> {
+export async function recordAccurateCost(sku: string, unitCost: number, runId: string, found: boolean, itemId: string | null, periodMonth: string, options: { keepManual?: boolean; itemFound?: boolean } = {}): Promise<void> {
   const month = monthStart(periodMonth);
+  const itemFound = options.itemFound ?? found;
   if (!supabaseConfigured()) {
     const db = readFile();
     const product = db.products.find((row) => row.sku === sku);
-    if (product) product.accurateFound = found ? "true" : "false";
+    if (product) product.accurateFound = itemFound ? "true" : "false";
     if (found) {
       db.costs = db.costs.filter((row) => !(row.sku === sku && row.periodMonth === month && !(options.keepManual && row.source === "manual")));
       db.costs.push({ sku, periodMonth: month, unitCost, source: "accurate", fetchedAt: new Date().toISOString() });
@@ -943,7 +944,7 @@ export async function recordAccurateCost(sku: string, unitCost: number, runId: s
   }
   const sb = client();
   const { error } = await sb.from("products").update({
-    accurate_found: found ? "true" : "false",
+    accurate_found: itemFound ? "true" : "false",
     accurate_item_id: itemId,
     updated_at: new Date().toISOString(),
   }).eq("sku", sku);

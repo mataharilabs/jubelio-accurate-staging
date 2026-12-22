@@ -46,11 +46,14 @@ comment on column public.sku_sync_map.hpp_unit_multiplier is 'Converts Accurate 
 comment on column public.sku_sync_map.deleted_at is 'Soft-delete timestamp. Active mapping has deleted_at null.';
 
 alter table public.sku_sync_map enable row level security;
-revoke all on public.sku_sync_map from public, anon;
-grant select, insert, update, delete on public.sku_sync_map to authenticated;
+revoke all on public.sku_sync_map from public, anon, authenticated;
+-- Reads may use the authenticated role. Writes go through the app service role,
+-- which checks mappings.manage. Direct DELETE is withheld so rows stay soft-deleted.
+grant select on public.sku_sync_map to authenticated;
 
 drop policy if exists "admin sku sync map" on public.sku_sync_map;
-create policy "admin sku sync map" on public.sku_sync_map for all to authenticated using (true) with check (true);
+drop policy if exists "sku sync map read" on public.sku_sync_map;
+create policy "sku sync map read" on public.sku_sync_map for select to authenticated using (true);
 
 -- Confirmed initial rows. ON CONFLICT DO NOTHING keeps later admin edits.
 insert into public.sku_sync_map (

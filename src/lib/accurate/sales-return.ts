@@ -93,8 +93,7 @@ export function buildSalesReturn(input: {
     if (line.itemCashDiscount != null) fields[`detailItem[${index}].itemCashDiscount`] = formatDecimal(line.itemCashDiscount);
     fields[`detailItem[${index}].${SALES_RETURN_INVOICE_LINE_FIELD}`] = line.detailId;
     fields[`detailItem[${index}].useTax1`] = "true";
-    const unitName = line.itemUnitName || mapped?.accurateUnitName;
-    if (unitName) fields[`detailItem[${index}].itemUnitName`] = unitName;
+    if (line.itemUnitName) fields[`detailItem[${index}].itemUnitName`] = line.itemUnitName;
     fields[`detailItem[${index}].warehouseName`] = warehouseName;
   });
   const unique = [...new Set(reasons)];

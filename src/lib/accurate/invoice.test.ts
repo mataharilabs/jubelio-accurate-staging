@@ -305,6 +305,16 @@ describe("invoiceQuantityMismatch", () => {
     expect(group.fields["detailItem[0].quantity"]).toBe("3");
     expect(invoiceQuantityMismatch(bagus.lines, [{ detailId: "9", itemNo: "BGSSRA700BR", quantity: 3 }], SEEDED_SKU_SYNC_MAPS)).toBeNull();
   });
+
+  it("blocks a unit conversion whose rounded qty and price would change the line amount", () => {
+    const current = mirai(1);
+    current.lines = [{ ...miraiLine("PECAH", 1), unitPrice: 120000, subTotal: 120000 }];
+    const draft = buildInvoice(current, defaultSettings(), null, undefined, { customerNo: "UMUM", customerName: "Pelanggan Umum" }, null, [{
+      sku: "PECAH", accurateSku: "PECAH", accurateItemType: "single", accurateUnitName: "Box", accurateQty: 0.08333333333333333,
+      costSourceSku: null, hppUnitMultiplier: 1, notes: "", deletedAt: null, createdAt: null, updatedAt: null, updatedBy: null,
+    }]);
+    expect(draft.blockedReason).toMatch(/mengubah nilai baris/);
+  });
 });
 
 function miraiLine(sku: string, qty: number): OrderLine {

@@ -160,6 +160,36 @@ describe("AJ-35 Accurate client (mocked fetch)", () => {
     expect(draft.fields["detailItem[0].itemUnitName"]).toBe("Box");
     expect(draft.fields["detailItem[0].unitPrice"]).toBe("20000");
   });
+
+  it("uses the mapped Accurate SKU and qty for a return price fallback, and keeps the invoice unit when present", () => {
+    const maps = [{
+      sku: "WEB-A", accurateSku: "ACC-X", accurateItemType: "single" as const, accurateUnitName: "Box", accurateQty: 2,
+      costSourceSku: null, hppUnitMultiplier: 1, notes: "", deletedAt: null, createdAt: null, updatedAt: null, updatedBy: null,
+    }];
+    const fallback = buildSalesReturn({
+      order: version({ status: "RETURNED", returnCase: 1, lines: [line({ sku: "WEB-A", qty: 2, unitPrice: 20000 })] }),
+      invoice: { id: "88", number: "SO-1", customerNo: "C.001", lines: [{ detailId: "d1", itemNo: "ACC-X", quantity: 4 }] },
+      returnCase: 1,
+      settings: { defaultWarehouse: "" },
+      transDay: "2026-12-12",
+      skuMaps: maps,
+    });
+    expect(fallback.fields["detailItem[0].itemNo"]).toBe("ACC-X");
+    expect(fallback.fields["detailItem[0].quantity"]).toBe("4");
+    expect(fallback.fields["detailItem[0].unitPrice"]).toBe("10000");
+    expect(fallback.fields["detailItem[0].itemUnitName"]).toBeUndefined();
+
+    const withUnit = buildSalesReturn({
+      order: version({ status: "RETURNED", returnCase: 1, lines: [line({ sku: "WEB-A", qty: 2, unitPrice: 20000 })] }),
+      invoice: { id: "88", number: "SO-1", customerNo: "C.001", lines: [{ detailId: "d1", itemNo: "ACC-X", quantity: 4, unitPrice: 9000, itemUnitName: "Pcs" }] },
+      returnCase: 1,
+      settings: { defaultWarehouse: "" },
+      transDay: "2026-12-12",
+      skuMaps: maps,
+    });
+    expect(withUnit.fields["detailItem[0].unitPrice"]).toBe("9000");
+    expect(withUnit.fields["detailItem[0].itemUnitName"]).toBe("Pcs");
+  });
 });
 
 describe("AJ-35 Jubelio status re-check (60 days)", () => {

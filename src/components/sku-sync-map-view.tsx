@@ -73,22 +73,23 @@ export function SkuSyncMapView() {
 
   async function save() {
     if (!draft) return;
+    const submitted = draft;
     try {
       await api("/api/sku-sync-maps", {
         method: "POST",
         body: JSON.stringify({
-          sku: draft.sku,
-          accurateSku: draft.accurateSku,
-          accurateItemType: draft.accurateItemType,
-          accurateUnitName: draft.accurateUnitName,
-          accurateQty: draft.accurateQty,
-          costSourceSku: draft.costSourceSku,
-          hppUnitMultiplier: draft.hppUnitMultiplier,
-          notes: draft.notes,
+          sku: submitted.sku,
+          accurateSku: submitted.accurateSku,
+          accurateItemType: submitted.accurateItemType,
+          accurateUnitName: submitted.accurateUnitName,
+          accurateQty: submitted.accurateQty,
+          costSourceSku: submitted.costSourceSku,
+          hppUnitMultiplier: submitted.hppUnitMultiplier,
+          notes: submitted.notes,
         }),
       });
       setMessage(reportedOk("Mapping SKU disimpan."));
-      setDraft(null);
+      setDraft((current) => current === submitted ? null : current);
       await load();
     } catch (error) {
       setMessage(reported(error, "Gagal menyimpan mapping SKU."));
@@ -99,7 +100,7 @@ export function SkuSyncMapView() {
     try {
       await api(`/api/sku-sync-maps?sku=${encodeURIComponent(sku)}`, { method: "DELETE" });
       setMessage(reportedOk("Mapping SKU dihapus. SKU itu kembali ke bawaan 1:1."));
-      if (draft?.sku === sku) setDraft(null);
+      setDraft((current) => current?.sku === sku ? null : current);
       await load();
     } catch (error) {
       setMessage(reported(error, "Gagal menghapus mapping SKU."));

@@ -241,7 +241,7 @@ export async function advanceHppSync(budgetMs = 250_000, fetchImpl: typeof fetch
             // Preview only remembers the answer. product_costs and products stay as they are.
             run.readings.push({ sku: item.sku, itemId: cost.itemId, found, unitCost: found ? unitCost : null });
           } else {
-            await recordAccurateCost(item.sku, found ? unitCost! : 0, run.id, found, cost.itemId, item.periodMonth, { keepManual: run.mode === "cron" });
+            await recordAccurateCost(item.sku, found ? unitCost! : 0, run.id, found, cost.itemId, item.periodMonth, { keepManual: run.mode === "cron", itemFound: cost.found });
           }
           if (found) run.okCount += 1;
           else run.notFoundCount += 1;

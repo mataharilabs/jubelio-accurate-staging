@@ -114,6 +114,7 @@ describe("HPP sync with SKU mapping", () => {
     expect(step.run.notFoundCount).toBeGreaterThan(0);
     expect(step.run.okCount).toBe(0);
     expect(stored().costs.find((row) => row.sku === "ZERO")).toBeUndefined();
+    expect(JSON.parse(memory.get(process.cwd() + "/data/products.json")!).products.find((row: { sku: string; accurateFound: string }) => row.sku === "ZERO")?.accurateFound).toBe("true");
   });
 
   it("applies mapping on a month preview and still does not overwrite a manual HPP on daily refresh", async () => {
