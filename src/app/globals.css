@@ -271,6 +271,16 @@ nav a { font-size: 13px; padding: 7px 18px; }
 .ptcnt { background: var(--warn); color: #fff; border-radius: 999px; padding: 1px 9px; font-size: 12px; font-weight: 700; margin-left: 8px; vertical-align: middle; }
 .rules { margin: 8px 0 0; padding-left: 18px; }
 .rules li { margin: 4px 0; }
+.sync-queue th, .sync-queue td { padding-left: 6px; padding-right: 6px; }
+.sync-queue th:last-child, .sync-queue td:last-child { min-width: 96px; }
+.row-actions { display: inline-flex; align-items: center; gap: 10px; }
+.action-menu { display: inline-flex; }
+.actions .action-menu { margin-left: 8px; }
+.action-menu-pop { position: fixed; z-index: 80; min-width: 196px; max-width: min(260px, calc(100vw - 16px)); background: #fff; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 32px rgba(20, 26, 46, .16); padding: 6px; }
+.action-menu-pop button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 8px 10px; border-radius: 8px; cursor: pointer; color: var(--txt); }
+.action-menu-pop button:hover, .action-menu-pop button:focus { background: var(--pri2); outline: none; }
+.action-menu-pop button.danger { color: var(--bad); }
+.action-menu-pop button:disabled { opacity: .5; cursor: default; }
 .btn.danger { color: var(--bad); border-color: #f3c4c4; }
 .btn.bad { background: var(--bad); border-color: var(--bad); color: #fff; }
 button.card { width: 100%; text-align: left; cursor: pointer; font: inherit; color: inherit; }

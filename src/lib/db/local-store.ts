@@ -11,6 +11,7 @@ import { pageOrderLines, type ListLine, type OrderMoneyFact } from "@/lib/domain
 import { applyLineEdit, diffVersions, orderRevenue } from "@/lib/domain/orders";
 import { buildReturnVersions, canSoftDeleteOrder, needsAccurateSync, syncFailureForVersion } from "@/lib/domain/phase3";
 import { pageSyncReview } from "@/lib/domain/sync-queue";
+import { lastSyncFrom, pageSyncLog, type SyncLogRow } from "@/lib/domain/sync-log";
 import { reportOf } from "@/lib/domain/aggregate";
 import { extendedHpp } from "@/lib/fees/money";
 import { attachMarketing } from "@/lib/marketing/dashboard";
@@ -959,6 +960,11 @@ export class LocalStore implements DataStore {
 
   async listSyncLog() {
     return this.db.syncLogs ?? [];
+  }
+
+  async listSyncLogPage(query: { page: number; pageSize: number; q?: string; action?: string }) {
+    const rows = (this.db.syncLogs ?? []) as SyncLogRow[];
+    return { ...pageSyncLog(rows, query), lastSync: lastSyncFrom(rows) };
   }
 
   async setDataStatus(noPesanan: string, dataStatus: "active" | "deleted"): Promise<void> {

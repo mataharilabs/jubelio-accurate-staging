@@ -12,6 +12,7 @@ import { planCancels, planImport } from "@/lib/domain/plan";
 import { reviewRow } from "@/lib/domain/review-rows";
 import { SYNC_EXPORT_PAGE, SYNC_EXPORT_PARALLEL, syncExportPageSize, syncExportRestPages } from "@/lib/domain/sync-queue";
 import { SYNC_BATCH_RUNNING, type DataStore, type PreparedSync, type SyncReviewPage, type SyncReviewQuery, type SyncWrite } from "@/lib/db/store";
+import { escapeIlike, isCustomerLog, lastSyncFrom, type SyncLogRow } from "@/lib/domain/sync-log";
 import type {
   AccurateCustomerCache,
   AccurateTokens,
@@ -92,6 +93,16 @@ function str(value: unknown): string {
 function strOrNull(value: unknown): string | null {
   if (value == null || value === "") return null;
   return String(value);
+}
+
+function syncLogFrom(row: Row): SyncLogRow {
+  return {
+    at: str(row.created_at),
+    actor: strOrNull(row.actor),
+    action: str(row.action),
+    noPesanan: str(row.no_pesanan),
+    note: str(row.note),
+  };
 }
 
 function client(): SupabaseClient {
@@ -1205,13 +1216,28 @@ export class SupabaseStore implements DataStore {
   async listSyncLog(): Promise<{ at: string; actor: string | null; action: string; noPesanan: string; note: string }[]> {
     const { data, error } = await this.sb.from("sync_log").select("*").order("created_at", { ascending: false }).limit(200);
     if (error) return [];
-    return ((data ?? []) as Row[]).map((row) => ({
-      at: str(row.created_at),
-      actor: strOrNull(row.actor),
-      action: str(row.action),
-      noPesanan: str(row.no_pesanan),
-      note: str(row.note),
-    }));
+    return ((data ?? []) as Row[]).map(syncLogFrom);
+  }
+
+  async listSyncLogPage(query: { page: number; pageSize: number; q?: string; action?: string }) {
+    const page = Math.max(0, query.page);
+    const pageSize = Math.max(1, query.pageSize);
+    const from = page * pageSize;
+    let request = this.sb.from("sync_log").select("*", { count: "exact" }).order("created_at", { ascending: false });
+    const q = (query.q ?? "").trim();
+    if (q) request = request.ilike("no_pesanan", `%${escapeIlike(q)}%`);
+    if (query.action) request = request.eq("action", query.action);
+    const { data, error, count } = await request.range(from, from + pageSize - 1);
+    if (error) return { log: [], total: 0, page, pageSize, lastSync: null };
+    const recentSync = await this.sb.from("sync_log").select("*").eq("action", "sync").order("created_at", { ascending: false }).limit(20);
+    const lastSync = lastSyncFrom(((recentSync.data ?? []) as Row[]).map(syncLogFrom).filter((row) => !isCustomerLog(row.note)));
+    return {
+      log: ((data ?? []) as Row[]).map(syncLogFrom),
+      total: count ?? 0,
+      page,
+      pageSize,
+      lastSync,
+    };
   }
 
   async setDataStatus(noPesanan: string, dataStatus: "active" | "deleted"): Promise<void> {

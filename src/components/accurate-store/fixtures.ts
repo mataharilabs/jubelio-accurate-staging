@@ -1,5 +1,7 @@
 import type { DashboardReport, FilterOptions, OrderLine, OrderPage, OrderPageRow, OrderVersion, SyncReviewRow } from "@/lib/db/types";
 import type { SyncReviewPage } from "@/lib/db/store";
+import type { SyncJob, SyncJobItem } from "@/lib/sync-jobs/store";
+import type { SyncLogRow } from "@/lib/domain/sync-log";
 import type { ProductPage } from "@/lib/products/master-list";
 import type { CatalogItem, HppRun } from "@/lib/products/service";
 
@@ -271,6 +273,48 @@ const SYNC_PAGE: SyncReviewPage = {
   facets: { stores: ["Toko Contoh", "Toko Contoh Surabaya"], channels: ["Shopee", "TikTok Shop", "Lazada"] },
 };
 
+function job(input: Partial<SyncJob> & Pick<SyncJob, "id" | "createdAt" | "status" | "total" | "doneCount" | "successCount" | "failCount">): SyncJob {
+  return {
+    createdBy: "admin@toko-contoh.test",
+    confirmVoid: false,
+    skippedCount: 0,
+    batchId: null,
+    leaseUntil: input.status === "running" ? "2026-12-23T08:10:00.000Z" : null,
+    invocations: 1,
+    startedAt: input.createdAt,
+    finishedAt: input.status === "done" || input.status === "failed" ? input.createdAt : null,
+    updatedAt: input.createdAt,
+    error: null,
+    ...input,
+  };
+}
+
+const SYNC_JOBS: SyncJob[] = [
+  job({ id: "job-3", createdAt: "2026-12-23T07:40:00.000Z", status: "running", total: 3, doneCount: 1, successCount: 1, failCount: 0 }),
+  job({ id: "job-2", createdAt: "2026-12-22T11:00:00.000Z", status: "running", total: 2, doneCount: 0, successCount: 0, failCount: 0 }),
+  job({ id: "job-1", createdAt: "2026-12-21T04:15:00.000Z", status: "done", total: 2, doneCount: 2, successCount: 1, failCount: 1, error: null }),
+];
+
+const SYNC_JOB_ITEMS: SyncJobItem[] = [
+  { jobId: "job-3", noPesanan: "SO-CONTOH-2001", position: 1, plannedAction: "Buat penjualan", status: "berhasil", attempts: 1, action: "create", accurateId: "acc-1", accurateNumber: "SO-CONTOH-2001", error: null, note: null, finishedAt: "2026-12-23T07:41:00.000Z" },
+  { jobId: "job-3", noPesanan: "SO-CONTOH-2002", position: 2, plannedAction: "Ubah penjualan", status: "running", attempts: 1, action: null, accurateId: null, accurateNumber: null, error: null, note: null, finishedAt: null },
+  { jobId: "job-3", noPesanan: "SO-CONTOH-2003", position: 3, plannedAction: "Buat penjualan", status: "queued", attempts: 0, action: null, accurateId: null, accurateNumber: null, error: null, note: null, finishedAt: null },
+  { jobId: "job-2", noPesanan: "SO-CONTOH-1998", position: 1, plannedAction: "Buat penjualan", status: "queued", attempts: 0, action: null, accurateId: null, accurateNumber: null, error: null, note: null, finishedAt: null },
+  { jobId: "job-2", noPesanan: "SO-CONTOH-1999", position: 2, plannedAction: "Ubah penjualan", status: "queued", attempts: 0, action: null, accurateId: null, accurateNumber: null, error: null, note: null, finishedAt: null },
+  { jobId: "job-1", noPesanan: "SO-CONTOH-1888", position: 1, plannedAction: "Buat penjualan", status: "berhasil", attempts: 1, action: "create", accurateId: "acc-8", accurateNumber: "SO-CONTOH-1888", error: null, note: null, finishedAt: "2026-12-21T04:16:00.000Z" },
+  { jobId: "job-1", noPesanan: "SO-CONTOH-1889", position: 2, plannedAction: "Ubah penjualan", status: "gagal", attempts: 1, action: "update", accurateId: null, accurateNumber: null, error: "Accurate menolak: pelanggan belum dipetakan dan nomor faktur sudah dipakai di database lain. Periksa mapping pelanggan lalu sync ulang.", note: null, finishedAt: "2026-12-21T04:17:00.000Z" },
+];
+
+const SYNC_LOGS: SyncLogRow[] = [
+  { at: "2026-12-23T07:41:00.000Z", actor: "admin@toko-contoh.test", action: "sync", noPesanan: "SO-CONTOH-2001", note: "Faktur dibuat di Accurate." },
+  { at: "2026-12-22T10:00:00.000Z", actor: "admin@toko-contoh.test", action: "ignore", noPesanan: "SO-CONTOH-1777", note: "Abaikan sync" },
+  { at: "2026-12-21T04:17:00.000Z", actor: "admin@toko-contoh.test", action: "sync", noPesanan: "SO-CONTOH-1889", note: "Gagal: Accurate menolak karena pelanggan belum dipetakan. Nomor faktur sudah dipakai di database lain, mapping channel kosong, dan percobaan ulang dihentikan setelah tiga kali. Periksa mapping pelanggan, mapping channel, lalu sync ulang pesanan ini." },
+  { at: "2026-12-20T03:00:00.000Z", actor: "sistem", action: "blocked", noPesanan: "SO-CONTOH-1666", note: "Ditahan: ACCURATE_SALES_PUSH belum enabled." },
+  { at: "2026-12-19T02:00:00.000Z", actor: "admin@toko-contoh.test", action: "sync", noPesanan: "SO-CONTOH-1555", note: "Faktur diperbarui." },
+  { at: "2026-12-18T02:00:00.000Z", actor: "admin@toko-contoh.test", action: "ignore", noPesanan: "SO-CONTOH-1444", note: "Abaikan sync" },
+  { at: "2026-12-17T02:00:00.000Z", actor: "admin@toko-contoh.test", action: "sync", noPesanan: "SO-CONTOH-1333", note: "Pelanggan dibuat: Pembeli Contoh." },
+];
+
 const PRODUCTS: ProductPage = {
   total: 3,
   page: 0,
@@ -314,12 +358,16 @@ function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
-function pathOf(input: RequestInfo | URL): string {
+function urlOf(input: RequestInfo | URL): URL {
   const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  return new URL(raw, "http://shot.local");
+}
+
+function pathOf(input: RequestInfo | URL): string {
   try {
-    return new URL(raw, "http://shot.local").pathname;
+    return urlOf(input).pathname;
   } catch {
-    return raw;
+    return typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   }
 }
 
@@ -368,9 +416,45 @@ export function installShotFetch() {
       });
     }
     if (path === "/api/sync/review") return json(SYNC_PAGE);
+    if (path === "/api/sync/jobs") {
+      const params = urlOf(input).searchParams;
+      const pageSize = Number(params.get("pageSize") ?? 0);
+      const page = Math.max(0, Number(params.get("page") ?? 0) || 0);
+      const limit = Number(params.get("limit") ?? 0);
+      const jobs = pageSize
+        ? SYNC_JOBS.slice(page * pageSize, page * pageSize + pageSize)
+        : SYNC_JOBS.slice(0, limit || SYNC_JOBS.length);
+      const ids = new Set(jobs.map((item) => item.id));
+      return json({
+        jobs,
+        items: SYNC_JOB_ITEMS.filter((item) => ids.has(item.jobId)),
+        total: SYNC_JOBS.length,
+        page,
+        pageSize: pageSize || jobs.length,
+        openNos: ["SO-CONTOH-2002", "SO-CONTOH-2003", "SO-CONTOH-1998", "SO-CONTOH-1999"],
+        openCount: 2,
+        serverTime: "2026-12-23T07:45:00.000Z",
+      });
+    }
+    if (path === "/api/sync/log") {
+      const params = urlOf(input).searchParams;
+      const q = (params.get("q") ?? "").toLowerCase();
+      const action = params.get("action") ?? "";
+      const filtered = SYNC_LOGS.filter((row) => (!q || row.noPesanan.toLowerCase().includes(q)) && (!action || row.action === action));
+      const limit = Number(params.get("limit") ?? 0);
+      const pageSize = limit || Number(params.get("pageSize") ?? 25) || 25;
+      const page = limit ? 0 : Math.max(0, Number(params.get("page") ?? 0) || 0);
+      return json({
+        log: filtered.slice(page * pageSize, page * pageSize + pageSize),
+        total: filtered.length,
+        page,
+        pageSize,
+        lastSync: { at: "2026-12-23T07:41:00.000Z", actor: "admin@toko-contoh.test" },
+      });
+    }
     if (path === "/api/sync/history") {
       return json({
-        log: [{ at: "2026-12-04T06:00:00.000Z", actor: "admin@toko-contoh.test", action: "sync", noPesanan: "SO-CONTOH-2002", note: "Faktur ditinjau lalu dikirim." }],
+        log: SYNC_LOGS,
       });
     }
     if (path === "/api/accurate/databases") return json({ databases: [{ id: "123456789", alias: "Database Contoh" }] });

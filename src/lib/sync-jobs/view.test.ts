@@ -17,6 +17,7 @@ describe("AJ-43 job texts", () => {
   it("polls fast only while a job is open and notices finished jobs", () => {
     expect(pollDelayMs([{ status: "running" }])).toBe(4_000);
     expect(pollDelayMs([{ status: "done" }])).toBe(30_000);
+    expect(pollDelayMs([{ status: "done" }], 2)).toBe(4_000);
     expect(newlyFinished([{ id: "a", status: "running" }, { id: "b", status: "done" }], [{ id: "a", status: "done" }, { id: "b", status: "done" }])).toEqual(["a"]);
   });
 

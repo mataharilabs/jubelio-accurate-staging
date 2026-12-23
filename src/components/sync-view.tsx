@@ -1,20 +1,24 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActionButton, reported, reportedOk, TableShell } from "@/components/ui/feedback";
-import { Pager, useClientPage, usePageSize } from "@/components/ui/pager";
+import { ActionMenu } from "@/components/ui/action-menu";
+import { Pager, usePageSize } from "@/components/ui/pager";
 import { api } from "@/lib/api-client";
 import type { AppMeta, SyncReviewRow } from "@/lib/db/types";
 import type { SyncReviewPage } from "@/lib/db/store";
 import { invoiceTotals } from "@/lib/accurate/invoice";
 import { accurateIntent, RETURN_CASE_LABELS, RETURN_CASE_REQUIRED, returnCaseMissing, SYNC_FAILED_REASON, syncReason, type ReturnCase } from "@/lib/domain/phase3";
 import { SYNC_COLUMNS, parseSyncSort, toggleSyncSort, type SyncSortField } from "@/lib/domain/sync-sort";
-import { syncLogEmptyText, syncQueueEmptyText } from "@/lib/domain/sync-queue";
+import { syncQueueEmptyText } from "@/lib/domain/sync-queue";
+import { ignoreConfirmBody, ignoreConfirmNumbers, ignoreConfirmTitle, SYNC_LOG_PREVIEW, type SyncLogPage, type SyncLogRow } from "@/lib/domain/sync-log";
+import { otherActiveJobCount, openJobsDropped } from "@/lib/sync-jobs/query";
 import { enqueueMessage, newlyFinished, pollDelayMs, type SyncJobsResponse } from "@/lib/sync-jobs/view";
 import { SyncJobsCard } from "@/components/sync-jobs-card";
+import { SyncLogTable } from "@/components/sync-log-table";
 import { rp } from "@/lib/format";
 
-type LogRow = { at: string; actor: string | null; action: string; noPesanan: string; note: string };
 type SyncMeta = AppMeta & { salesPush?: boolean; accurateDatabaseId?: string };
 type QueueItem = { row: SyncReviewRow; intent: ReturnType<typeof accurateIntent>; why: string };
 
@@ -145,7 +149,8 @@ export function SyncView() {
   const [total, setTotal] = useState(0);
   const [stores, setStores] = useState<string[]>([]);
   const [channels, setChannels] = useState<string[]>([]);
-  const [log, setLog] = useState<LogRow[]>([]);
+  const [log, setLog] = useState<SyncLogRow[]>([]);
+  const [lastSync, setLastSync] = useState<SyncLogPage["lastSync"]>(null);
   const [q, setQ] = useState("");
   const [debouncedQ, setDebouncedQ] = useState("");
   const [from, setFrom] = useState("");
@@ -171,6 +176,7 @@ export function SyncView() {
   const [logFailed, setLogFailed] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [confirm, setConfirm] = useState<string[] | null>(null);
+  const [ignoreAsk, setIgnoreAsk] = useState<string[] | null>(null);
   const requestRef = useRef(0);
   const metaRef = useRef<SyncMeta | null>(null);
   const loadRef = useRef<(opts?: { keepError?: boolean }) => Promise<void>>(async () => undefined);
@@ -196,15 +202,17 @@ export function SyncView() {
       const [metaResult, reviewResult, historyResult] = await Promise.allSettled([
         api<SyncMeta>("/api/meta"),
         api<SyncReviewPage>(`/api/sync/review?${params}`),
-        api<{ log?: LogRow[] }>("/api/sync/history"),
+        api<SyncLogPage>(`/api/sync/log?limit=${SYNC_LOG_PREVIEW}`),
       ]);
       if (id !== requestRef.current) return;
       if (metaResult.status === "fulfilled") setMeta(metaResult.value);
       if (historyResult.status === "fulfilled") {
         setLog(historyResult.value.log ?? []);
+        setLastSync(historyResult.value.lastSync ?? null);
         setLogFailed(false);
       } else {
         setLog([]);
+        setLastSync(null);
         setLogFailed(true);
       }
       const ppn = (metaResult.status === "fulfilled" ? metaResult.value.ppnReportDate : metaRef.current?.ppnReportDate) || null;
@@ -251,16 +259,19 @@ export function SyncView() {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let previous: SyncJobsResponse["jobs"] = [];
+    let previousOpen = 0;
     const poll = async () => {
       try {
-        const next = await api<SyncJobsResponse>("/api/sync/jobs");
+        const next = await api<SyncJobsResponse>("/api/sync/jobs?limit=1");
         if (cancelled) return;
         setJobs(next);
         setJobsFailed(null);
         setClock(next.serverTime ? Date.parse(next.serverTime) : Date.now());
-        if (newlyFinished(previous, next.jobs).length) loadRef.current({ keepError: true }).catch(() => undefined);
+        const openCount = next.openCount ?? next.jobs.filter((job) => job.status === "queued" || job.status === "running").length;
+        if (newlyFinished(previous, next.jobs).length || openJobsDropped(previousOpen, openCount)) loadRef.current({ keepError: true }).catch(() => undefined);
         previous = next.jobs;
-        timer = setTimeout(poll, pollDelayMs(next.jobs));
+        previousOpen = openCount;
+        timer = setTimeout(poll, pollDelayMs(next.jobs, next.openCount));
       } catch (err) {
         if (cancelled) return;
         setJobsFailed(problem(err));
@@ -288,7 +299,6 @@ export function SyncView() {
     setPage(0);
   }
 
-  const logPage = useClientPage(log, "sync-log", 50);
   const chosen = [...selected.values()];
   const queuedNos = useMemo(() => new Set(jobs.openNos), [jobs.openNos]);
   const syncable = chosen.filter((item) => canSync(item) && !queuedNos.has(item.row.noPesanan));
@@ -302,8 +312,8 @@ export function SyncView() {
       .then((result) => setAlias(result.databases.find((item) => item.id === databaseId)?.alias ?? ""))
       .catch(() => setAlias(""));
   }, [salesPush, databaseId]);
-  const last = log.find((entry) => entry.action === "sync" && !entry.note.startsWith("Pelanggan") && !entry.note.startsWith("Nama pembeli"));
-  const lastLabel = last ? `${stamp(last.at)} oleh ${last.actor || "sistem"}` : "belum pernah";
+  const lastLabel = lastSync ? `${stamp(lastSync.at)} oleh ${lastSync.actor || "sistem"}` : "belum pernah";
+  const otherActive = otherActiveJobCount(jobs.openCount ?? 0, jobs.jobs);
   const pageNos = described.map((item) => item.row.noPesanan);
   const allOnPage = pageNos.length > 0 && pageNos.every((no) => selected.has(no));
   const storeOptions = store && !stores.includes(store) ? [store, ...stores] : stores;
@@ -333,6 +343,7 @@ export function SyncView() {
       setMessage(reportedOk(`${nos.length} pesanan diabaikan. Tgl Synced diisi dan pesanan keluar dari antrean.`));
       setSelected(new Map());
       setConfirm(null);
+      setIgnoreAsk(null);
       await loadRef.current();
     } catch (err) {
       setError(reported(err, "Gagal mengabaikan."));
@@ -406,12 +417,16 @@ export function SyncView() {
         <div className="actions">
           <span className="small mut">Terakhir sync: <b>{lastLabel}</b></span>
           <button className="btn pri" disabled={!syncable.length || busy} title={waitingCase ? `${waitingCase} retur belum punya Case dan tidak ikut.` : undefined} onClick={() => setConfirm(syncable.map((item) => item.row.noPesanan))}>Sync ke Accurate ({syncable.length})</button>
-          <ActionButton className="btn" disabled={!chosen.length || busy} onClick={() => ignore(chosen.map((item) => item.row.noPesanan))}>Abaikan Sync ({chosen.length})</ActionButton>
+          <ActionMenu
+            label="Aksi lain untuk pesanan terpilih"
+            disabled={busy || !chosen.length}
+            items={[{ label: `Abaikan Sync (${chosen.length})`, danger: true, disabled: !chosen.length, onSelect: () => setIgnoreAsk(chosen.map((item) => item.row.noPesanan)) }]}
+          />
           <button className="btn" onClick={() => setRulesOpen(true)}>Aturan Accurate</button>
         </div>
       </div>
       {error ? <div className="warnbox" style={{ marginBottom: 12 }}>{error}</div> : null}
-      <SyncJobsCard jobs={jobs.jobs} items={jobs.items} nowMs={clock} failed={jobsFailed} />
+      <SyncJobsCard jobs={jobs.jobs} items={jobs.items} nowMs={clock} failed={jobsFailed} otherActive={otherActive} />
       {message ? <div className="note" style={{ marginBottom: 12 }}>{message}</div> : null}
       {meta && salesPush && databaseId ? <div className="note" style={{ marginBottom: 12 }}>Pengiriman penjualan aktif. Sync mengirim data ke Accurate, database <b>{databaseLabel}</b>.</div> : null}
       {meta && salesPush && !databaseId ? <div className="warnbox" style={{ marginBottom: 12 }}>Pengiriman penjualan aktif, tetapi ID database Accurate kosong. Isi database di Koneksi Accurate sebelum sync.</div> : null}
@@ -427,7 +442,7 @@ export function SyncView() {
       </div>
       <TableShell loading={loading}>
         <div className="tscroll">
-          <table className="cards small">
+          <table className="cards small sync-queue">
             <thead>
               <tr>
                 <th><input type="checkbox" aria-label="Pilih semua di halaman ini" checked={allOnPage} disabled={!pageNos.length} onChange={(event) => togglePage(event.target.checked)} /></th>
@@ -475,9 +490,16 @@ export function SyncView() {
                     <td data-label="Tindakan"><span className={`pill ${intent.block ? "p-gray" : intent.label.startsWith("Hapus") ? "p-bad" : intent.label.startsWith("Buat Retur") || intent.label.startsWith("Ubah") ? "p-warn" : "p-info"}`}>{intent.label}</span></td>
                     <td data-label="Updated">{stamp(row.current.contentUpdatedAt)}</td>
                     <td data-label="Synced">{stamp(row.syncedAt)}</td>
-                    <td className="nowrap">
-                      <button className="btn sm pri" disabled={busy || queuedNos.has(row.noPesanan) || !canSync({ row, intent, why })} title={intent.block ? "Sudah tutup buku — hanya Abaikan" : needsCase({ row, intent, why }) ? RETURN_CASE_REQUIRED : intent.label.startsWith("Tidak dikirim") ? "Tidak dikirim. Gunakan Abaikan." : "Sync"} onClick={() => setConfirm([row.noPesanan])}>Sync</button>
-                      <ActionButton className="btn sm" disabled={busy} onClick={() => ignore([row.noPesanan])}>Abaikan</ActionButton>
+                    <td className="nowrap" data-label="Aksi">
+                      <span className="row-actions">
+                        <button className="btn sm pri" disabled={busy || queuedNos.has(row.noPesanan) || !canSync({ row, intent, why })} title={intent.block ? "Sudah tutup buku — hanya Abaikan" : needsCase({ row, intent, why }) ? RETURN_CASE_REQUIRED : intent.label.startsWith("Tidak dikirim") ? "Tidak dikirim. Gunakan Abaikan." : "Sync"} onClick={() => setConfirm([row.noPesanan])}>Sync</button>
+                        <ActionMenu
+                          compact
+                          label={`Aksi lain untuk ${row.noPesanan}`}
+                          disabled={busy}
+                          items={[{ label: "Abaikan", danger: true, onSelect: () => setIgnoreAsk([row.noPesanan]) }]}
+                        />
+                      </span>
                     </td>
                   </tr>
                 );
@@ -496,28 +518,26 @@ export function SyncView() {
         <Pager page={page} pageSize={pageSize} total={total} shown={described.length} onPage={setPage} onPageSize={(size) => { setPageSize(size); setPage(0); }} />
       </TableShell>
       <div className="tablecard mt">
-        <div className="th3"><b>Log sinkron</b> <span className="small mut">setiap Sync dan Abaikan dicatat siapa dan kapan</span></div>
-        <div className="tscroll"><table className="small cards"><thead><tr><th>Waktu</th><th>Oleh</th><th>Aksi</th><th>No pesanan</th><th>Keterangan</th></tr></thead><tbody>
-          {logPage.shown.map((entry, index) => (
-            <tr key={`${entry.at}-${entry.noPesanan}-${index}`}>
-              <td data-label="Waktu">{stamp(entry.at)}</td>
-              <td data-label="Oleh">{entry.actor || "—"}</td>
-              <td data-label="Aksi"><span className={`pill ${entry.action === "ignore" ? "p-gray" : entry.action === "blocked" ? "p-warn" : "p-info"}`}>{entry.note.startsWith("Pelanggan") || entry.note.startsWith("Nama pembeli") ? "Pelanggan" : entry.action === "ignore" ? "Abaikan Sync" : entry.action === "sync" ? "Sync ke Accurate" : "Ditahan"}</span></td>
-              <td data-label="No">{entry.noPesanan}</td>
-              <td data-label="Keterangan" className="small">{entry.note}</td>
-            </tr>
-          ))}
-          {!loading && !log.length ? (
-            <tr>
-              <td colSpan={5} className={logFailed ? "empty" : "mut"}>
-                {syncLogEmptyText(logFailed)}
-                {logFailed ? <button type="button" className="btn sm" style={{ marginLeft: 8 }} onClick={() => { loadRef.current().catch((err: Error) => setError(err.message)); }}>Coba lagi</button> : null}
-              </td>
-            </tr>
-          ) : null}
-        </tbody></table></div>
-        <Pager page={logPage.page} pageSize={logPage.pageSize} total={logPage.total} shown={logPage.shown.length} onPage={logPage.setPage} onPageSize={logPage.setPageSize} />
+        <div className="th3">
+          <b>Log sinkron</b>
+          <span className="small mut">lima terakhir · setiap Sync dan Abaikan dicatat siapa dan kapan</span>
+          <Link className="more-link" href="/sync/log">Lihat semua log</Link>
+        </div>
+        <SyncLogTable rows={log} loading={loading} failed={logFailed} onRetry={() => { loadRef.current().catch((err: Error) => setError(err.message)); }} />
       </div>
+      {ignoreAsk ? (
+        <div className="modal-bg on" onClick={(event) => { if (event.target === event.currentTarget) setIgnoreAsk(null); }}>
+          <div className="modal">
+            <h2>{ignoreConfirmTitle(ignoreAsk)}</h2>
+            <div className="warnbox mt">{ignoreConfirmBody()}</div>
+            <div className="small mt"><b>Nomor pesanan:</b> {ignoreConfirmNumbers(ignoreAsk)}</div>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
+              <button className="btn" onClick={() => setIgnoreAsk(null)}>Batal</button>
+              <ActionButton className="btn danger" disabled={busy} onClick={() => ignore(ignoreAsk)}>Ya, abaikan</ActionButton>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {confirm ? (
         <div className="modal-bg on" onClick={(event) => { if (event.target === event.currentTarget) setConfirm(null); }}>
           <div className="modal">

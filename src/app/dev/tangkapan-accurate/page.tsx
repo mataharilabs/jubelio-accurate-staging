@@ -3,7 +3,7 @@ import type { ShotScreen } from "@/components/accurate-store/shot-frame";
 
 export const dynamic = "force-dynamic";
 
-const SCREENS = ["dashboard", "pesanan", "sync", "produk"] as const;
+const SCREENS = ["dashboard", "pesanan", "sync", "sync-job", "sync-log", "produk"] as const;
 
 export default async function Page({
   searchParams,

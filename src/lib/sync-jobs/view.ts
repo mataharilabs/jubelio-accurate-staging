@@ -2,7 +2,7 @@ import type { SyncJob, SyncJobItem, SyncJobItemStatus } from "@/lib/sync-jobs/st
 
 /** AJ-43: pure texts for the background sync jobs card on the Sinkron page. */
 
-export type SyncJobsResponse = { jobs: SyncJob[]; items: SyncJobItem[]; openNos: string[]; serverTime?: string };
+export type SyncJobsResponse = { jobs: SyncJob[]; items: SyncJobItem[]; openNos: string[]; openCount?: number; total?: number; page?: number; pageSize?: number; serverTime?: string };
 
 export function isOpenJob(job: Pick<SyncJob, "status">): boolean {
   return job.status === "queued" || job.status === "running";
@@ -32,8 +32,9 @@ export const ITEM_STATUS_LABEL: Record<SyncJobItemStatus, string> = {
   dilewati: "Dilewati",
 };
 
-/** Poll fast while something is open, slowly otherwise. */
-export function pollDelayMs(jobs: Pick<SyncJob, "status">[]): number {
+/** Poll fast while something is open, slowly otherwise. openCount covers jobs that are not on this page. */
+export function pollDelayMs(jobs: Pick<SyncJob, "status">[], openCount?: number): number {
+  if (typeof openCount === "number") return openCount > 0 ? 4_000 : 30_000;
   return jobs.some(isOpenJob) ? 4_000 : 30_000;
 }
 
