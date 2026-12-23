@@ -67,6 +67,10 @@ export interface SyncJobStore {
   release(jobId: string, token: string, status: SyncJobStatus, error?: string | null): Promise<boolean>;
   get(jobId: string): Promise<SyncJob | null>;
   recent(limit: number): Promise<{ jobs: SyncJob[]; items: SyncJobItem[] }>;
+  /** Newest first. page is 0-based. Items belong only to the jobs on this page. */
+  listPage(page: number, pageSize: number): Promise<{ jobs: SyncJob[]; items: SyncJobItem[]; total: number }>;
+  /** Jobs with status queued or running. */
+  openCount(): Promise<number>;
   /** Orders waiting or running in any job. The Sinkron page greys them out. */
   openNos(): Promise<string[]>;
   /** An open job nobody holds (never started, or its worker died). */
@@ -223,6 +227,25 @@ class SupabaseSyncJobs implements SyncJobStore {
     return { jobs, items: ((items.data ?? []) as Row[]).map(itemFrom) };
   }
 
+  async listPage(page: number, pageSize: number) {
+    const safePage = Math.max(0, page);
+    const safeSize = Math.max(1, pageSize);
+    const from = safePage * safeSize;
+    const { data, error, count } = await this.sb.from("sync_jobs").select("*", { count: "exact" }).order("created_at", { ascending: false }).range(from, from + safeSize - 1);
+    if (error) explain(error, "membaca job sync");
+    const jobs = ((data ?? []) as Row[]).map(jobFrom);
+    if (!jobs.length) return { jobs, items: [], total: count ?? 0 };
+    const items = await this.sb.from("sync_job_items").select("*").in("job_id", jobs.map((job) => job.id)).order("position").limit(5000);
+    if (items.error) explain(items.error, "membaca pesanan job sync");
+    return { jobs, items: ((items.data ?? []) as Row[]).map(itemFrom), total: count ?? jobs.length };
+  }
+
+  async openCount() {
+    const { count, error } = await this.sb.from("sync_jobs").select("id", { count: "exact", head: true }).in("status", ["queued", "running"]);
+    if (error) explain(error, "menghitung job sync aktif");
+    return count ?? 0;
+  }
+
   async openNos() {
     const { data, error } = await this.sb.from("sync_job_items").select("no_pesanan").in("status", ["queued", "running"]).limit(10000);
     if (error) explain(error, "membaca antrean job sync");
@@ -375,6 +398,19 @@ export class MemorySyncJobs implements SyncJobStore {
     const jobs = [...this.jobs].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit).map((job) => structuredClone(job));
     const ids = new Set(jobs.map((job) => job.id));
     return { jobs, items: this.items.filter((item) => ids.has(item.jobId)).map((item) => ({ ...item })) };
+  }
+
+  async listPage(page: number, pageSize: number) {
+    const safePage = Math.max(0, page);
+    const safeSize = Math.max(1, pageSize);
+    const sorted = [...this.jobs].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+    const jobs = sorted.slice(safePage * safeSize, safePage * safeSize + safeSize).map((job) => structuredClone(job));
+    const ids = new Set(jobs.map((job) => job.id));
+    return { jobs, items: this.items.filter((item) => ids.has(item.jobId)).map((item) => ({ ...item })), total: sorted.length };
+  }
+
+  async openCount() {
+    return this.jobs.filter((job) => job.status === "queued" || job.status === "running").length;
   }
 
   async openNos() {

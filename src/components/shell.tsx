@@ -47,6 +47,8 @@ const TITLES: Record<string, { crumb: string; title: string }> = {
   "/pembayaran": { crumb: "Master Data", title: "Settlement" },
   "/marketing": { crumb: "Master Data", title: "Marketing Spending" },
   "/sync": { crumb: "Sinkron ke Accurate", title: "Pesanan" },
+  "/sync/job": { crumb: "Sinkron ke Accurate", title: "Job sync" },
+  "/sync/log": { crumb: "Sinkron ke Accurate", title: "Log sinkron" },
   "/sync/pembayaran": { crumb: "Sinkron ke Accurate", title: "Pembayaran" },
   "/pengaturan/channel": { crumb: "Pengaturan", title: "Mapping Channel & Toko" },
   "/pengaturan/wilayah": { crumb: "Pengaturan", title: "Mapping Provinsi & Kota" },
@@ -117,7 +119,7 @@ export function Shell({ children, previewPath }: { children: React.ReactNode; pr
   }
 
   const initials = (email || "ML").slice(0, 2).toUpperCase();
-  const current = TITLES[pathname] ?? (pathname.startsWith("/price-list/") ? TITLES["/price-list"] : pathname.startsWith("/calculator/") ? TITLES["/calculator"] : undefined) ?? { crumb: "E-Commerce Dashboard", title: "AsiaCommerce" };
+  const current = TITLES[pathname] ?? (pathname.startsWith("/price-list/") ? TITLES["/price-list"] : pathname.startsWith("/calculator/") ? TITLES["/calculator"] : pathname.startsWith("/sync/job") ? TITLES["/sync/job"] : pathname.startsWith("/sync/log") ? TITLES["/sync/log"] : undefined) ?? { crumb: "E-Commerce Dashboard", title: "AsiaCommerce" };
   const pendingTitle = PENDING_LABEL[pathname];
   const pendingCount = pendingTitle ? pending[pendingTitle.key] : 0;
   const activeHref = LINKS.filter((link) => link.href === "/" ? pathname === "/" : pathname === link.href || (link.href !== "/produk" && pathname.startsWith(link.href))).sort((a, b) => b.href.length - a.href.length)[0]?.href;
