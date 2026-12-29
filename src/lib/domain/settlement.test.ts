@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { paymentStatusOf, SELISIH_TOLERANCE_RP } from "@/lib/domain/order-list";
 import {
+  applySettlementDateDefault,
+  defaultSettlementFilters,
   expandSettlementRows,
   filterSettlementRows,
   isSelisihSettlementOrder,
@@ -9,6 +11,7 @@ import {
   parseSettlementListSearch,
   parseSettlementSummarySearch,
   selisihSettlementHref,
+  settlementDefaultRange,
   settlementGapScope,
   settlementListQuery,
   settlementSummaryQuery,
@@ -17,6 +20,7 @@ import {
   type SettlementOrderFact,
   type SettlementScope,
 } from "@/lib/domain/settlement";
+import { lastNDays } from "@/lib/domain/phase3";
 
 function order(patch: Partial<SettlementOrderFact> & Pick<SettlementOrderFact, "noPesanan">): SettlementOrderFact {
   return {
@@ -87,8 +91,8 @@ describe("settlement gaps match Master Pesanan", () => {
   });
 
   it("does not let the table source or status change the card scope", () => {
-    const base = settlementGapScope({ from: "2026-10-01", to: "2026-10-31", q: "SO-1", channel: "Shopee", store: "Toko A", source: "", status: "", excludePpn: false });
-    const narrowed = settlementGapScope({ from: "2026-10-01", to: "2026-10-31", q: "SO-1", channel: "Shopee", store: "Toko A", source: "manual", status: "paid_selisih", excludePpn: false });
+    const base = settlementGapScope({ from: "2026-10-01", to: "2026-10-31", q: "SO-1", channel: "Shopee", store: "Toko A", source: "", status: "", excludePpn: false, allPeriod: false });
+    const narrowed = settlementGapScope({ from: "2026-10-01", to: "2026-10-31", q: "SO-1", channel: "Shopee", store: "Toko A", source: "manual", status: "paid_selisih", excludePpn: false, allPeriod: false });
     expect(settlementSummaryQuery(base).toString()).toBe(settlementSummaryQuery(narrowed).toString());
   });
 
@@ -149,7 +153,7 @@ describe("one settlement row per source", () => {
   });
 
   it("round-trips the list filters", () => {
-    const filters = { from: "2026-10-01", to: "2026-10-31", q: "SO-1", channel: "Shopee", store: "Toko A", source: "marketplace" as const, status: "paid" as const, excludePpn: false, page: 2, limit: 50 };
+    const filters = { from: "2026-10-01", to: "2026-10-31", q: "SO-1", channel: "Shopee", store: "Toko A", source: "marketplace" as const, status: "paid" as const, excludePpn: false, allPeriod: false, page: 2, limit: 50 };
     expect(parseSettlementListSearch(settlementListQuery(filters))).toEqual(filters);
   });
 });
@@ -170,8 +174,28 @@ describe("exclude PPN", () => {
   });
 });
 
+describe("settlement date default", () => {
+  it("uses the last 30 WIB days and keeps an explicit all-period marker", () => {
+    expect(settlementDefaultRange("2026-12-29")).toEqual(lastNDays(30, "2026-12-29"));
+    expect(defaultSettlementFilters("2026-12-29")).toMatchObject({ from: "2026-11-30", to: "2026-12-29", allPeriod: false });
+    expect(applySettlementDateDefault({ from: "", to: "", today: "2026-12-29" })).toEqual({ from: "2026-11-30", to: "2026-12-29", allPeriod: false });
+    expect(applySettlementDateDefault({ from: "", to: "", period: "all" })).toEqual({ from: "", to: "", allPeriod: true });
+    expect(applySettlementDateDefault({ from: "", to: "", q: "SO-9" })).toEqual({ from: "", to: "", allPeriod: true });
+    expect(applySettlementDateDefault({ from: "2026-10-01", to: "2026-10-31" })).toEqual({ from: "2026-10-01", to: "2026-10-31", allPeriod: false });
+  });
+
+  it("does not shrink Dashboard Toko when the summary query already has dates", () => {
+    const query = settlementSummaryQuery(scope);
+    expect(query.get("from")).toBe("2026-10-01");
+    expect(query.get("period")).toBeNull();
+    expect(parseSettlementSummarySearch(query).from).toBe("2026-10-01");
+  });
+});
+
 describe("settlement migration", () => {
   const sql = readFileSync("supabase/migrations/0031_settlement_unified.sql", "utf8");
+  const perf = readFileSync("supabase/migrations/0048_settlement_performance.sql", "utf8");
+  const indexes = readFileSync("supabase/migrations/0047_settlement_indexes.sql", "utf8");
 
   it("uses the existing paid_selisih rule and does not rewrite order data", () => {
     expect(sql).toContain("when p.pay_amount is not null and abs(p.pay_amount - o.net) > 1 then 'paid_selisih'");
@@ -183,5 +207,23 @@ describe("settlement migration", () => {
     const body = sql.replace(/--.*$/gm, "");
     expect(body).not.toMatch(/insert into|update |delete from|alter table/i);
     expect(body).not.toMatch(/\bbatches\b|\bsales_lines\b/);
+  });
+
+  it("keeps settlement RPC names and the paid_selisih rule in the performance rewrite", () => {
+    expect(indexes).toContain("CONCURRENTLY statements must run one by one outside a transaction");
+    expect(indexes).toContain("create index concurrently if not exists order_versions_current_day_no_idx");
+    expect(perf).toContain("create or replace function public.settlement_summary(p jsonb)");
+    expect(perf).toContain("create or replace function public.settlements_page(p jsonb)");
+    expect(perf).toContain("create or replace function public.fee_report(p jsonb)");
+    expect(perf).toContain("create or replace function public.settlement_options()");
+    expect(perf).toContain("when pay.pay_amount is not null and abs(pay.pay_amount - o.net) > 1 then 'paid_selisih'");
+    expect(perf).toContain("when f.no_pesanan is not null or pay.pay_amount is not null then 'paid'");
+    expect(perf).toContain("when not o.cancelled and o.net <> 0 then 'unpaid'");
+    expect(perf).toContain("security invoker");
+    expect(perf).not.toContain("PROPOSAL ONLY");
+    expect(perf).not.toContain("function public.orders_page");
+    expect(perf).not.toContain("statement_timeout");
+    const body = perf.replace(/--.*$/gm, "");
+    expect(body).not.toMatch(/insert into|update |delete from|alter table/i);
   });
 });

@@ -19,21 +19,23 @@ export function useSettlementSummary(scope: SettlementScope | null, revision = 0
       setLoading(false);
       return;
     }
-    let cancel = false;
+    const controller = new AbortController();
     setLoading(true);
-    api<SettlementSummary>(`/api/fees/settlement-summary?${key}`)
+    api<SettlementSummary>(`/api/fees/settlement-summary?${key}`, { signal: controller.signal })
       .then((result) => {
-        if (cancel) return;
+        if (controller.signal.aborted) return;
         setSummary(result);
         setError(null);
       })
       .catch((err: Error) => {
-        if (!cancel) setError(reported(err, "Gagal memuat ringkasan settlement."));
+        if (controller.signal.aborted || err.name === "AbortError") return;
+        setSummary(null);
+        setError(reported(err, "Gagal memuat data"));
       })
       .finally(() => {
-        if (!cancel) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
-    return () => { cancel = true; };
+    return () => { controller.abort(); };
     // `key` is the serialized scope, so a new object with the same filters does not refetch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, revision]);
@@ -46,11 +48,13 @@ export function UnpaidSettlementCard({
   summary,
   loading,
   error,
+  onRetry,
 }: {
   scope: SettlementScope;
   summary: SettlementSummary | null;
   loading: boolean;
   error: string | null;
+  onRetry?: () => void;
 }) {
   const totalHref = unpaidSettlementHref(scope);
   const unpaid = summary?.unpaid;
@@ -64,9 +68,14 @@ export function UnpaidSettlementCard({
         {" "}Revenue bukan nol, tanpa baris di order_fees maupun order_payments. Angka ini sama dengan jumlah pesanan di Master Pesanan untuk filter yang sama.
         {scope.excludePpn ? " Revenue tanpa PPN (÷ 1,11)." : ""}
       </p>
-      {error ? <div className="warnbox">{error}</div> : null}
-      {loading && !unpaid ? <div className="table-loading" role="status"><Spinner /> Menghitung pesanan…</div> : null}
-      {unpaid ? (
+      {error ? (
+        <div className="warnbox">
+          Gagal memuat data. {error}
+          {onRetry ? <div className="mt"><button type="button" className="btn sm" onClick={onRetry}>Coba lagi</button></div> : null}
+        </div>
+      ) : null}
+      {loading && !unpaid && !error ? <div className="table-loading" role="status"><Spinner /> Menghitung pesanan…</div> : null}
+      {unpaid && !error ? (
         <>
           <a href={totalHref} className="mt" style={{ display: "inline-block" }}>
             <b>{numId(unpaid.orders)} pesanan</b>
@@ -95,6 +104,7 @@ export function UnpaidSettlementCard({
 }
 
 export function UnpaidSettlementPanel({ scope }: { scope: SettlementScope }) {
-  const state = useSettlementSummary(scope);
-  return <UnpaidSettlementCard scope={scope} {...state} />;
+  const [revision, setRevision] = useState(0);
+  const state = useSettlementSummary(scope, revision);
+  return <UnpaidSettlementCard scope={scope} {...state} onRetry={() => setRevision((value) => value + 1)} />;
 }

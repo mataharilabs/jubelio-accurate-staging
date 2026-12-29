@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { applySettlementDateDefault } from "@/lib/domain/settlement";
 import { contentDisposition } from "@/lib/export/files";
 import { requireFees } from "@/lib/fees/access";
 import { feeSheet, pdfFees } from "@/lib/fees/export-file";
@@ -22,10 +23,15 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const kind = kindOf(url.searchParams.get("kind"));
     const format = url.searchParams.get("format") === "pdf" ? "pdf" : "xlsx";
+    const dates = applySettlementDateDefault({
+      from: url.searchParams.get("from") ?? "",
+      to: url.searchParams.get("to") ?? "",
+      period: url.searchParams.get("period"),
+    });
     const query = {
       kind,
-      from: url.searchParams.get("from") || null,
-      to: url.searchParams.get("to") || null,
+      from: dates.from || null,
+      to: dates.to || null,
       channels: (url.searchParams.get("channels") ?? "").split(",").map((item) => item.trim()).filter(Boolean),
       stores: (url.searchParams.get("stores") ?? "").split(",").map((item) => item.trim()).filter(Boolean),
     };

@@ -11,9 +11,13 @@ import { api, track } from "@/lib/api-client";
 import { canMaintainMaster } from "@/lib/auth/permissions";
 import { paymentStatusLabel, SELISIH_TOLERANCE_RP } from "@/lib/domain/order-list";
 import {
+  defaultSettlementFilters,
+  parseSettlementListSearch,
   selisihSettlementHref,
+  settlementDefaultRange,
   settlementGapScope,
   settlementListQuery,
+  settlementPeriodLabel,
   SETTLEMENT_SOURCE_LABEL,
   type SettlementListFilters,
 } from "@/lib/domain/settlement";
@@ -22,19 +26,41 @@ import { numId, rp } from "@/lib/format";
 
 type Page = { total: number; page: number; pages: number; rows: SettlementListRow[] };
 
-const EMPTY: SettlementListFilters = {
-  from: "",
-  to: "",
-  q: "",
-  channel: "",
-  store: "",
-  source: "",
-  status: "",
-  excludePpn: false,
-};
+let optionsCache: { at: number; value: Promise<{ channels: string[]; stores: string[] }> } | null = null;
+
+function loadSettlementOptions() {
+  if (optionsCache && Date.now() - optionsCache.at < 60_000) return optionsCache.value;
+  const value = api<{ channels?: string[]; stores?: string[] }>("/api/fees/settlement-options").then((result) => ({
+    channels: result.channels ?? [],
+    stores: result.stores ?? [],
+  }));
+  optionsCache = { at: Date.now(), value };
+  value.catch(() => {
+    if (optionsCache?.value === value) optionsCache = null;
+  });
+  return value;
+}
+
+function filtersFromUrl(): SettlementListFilters {
+  if (typeof window === "undefined") return defaultSettlementFilters();
+  const params = new URLSearchParams(window.location.search);
+  if (![...params.keys()].length) return defaultSettlementFilters();
+  const parsed = parseSettlementListSearch(params);
+  return {
+    from: parsed.from,
+    to: parsed.to,
+    q: parsed.q,
+    channel: parsed.channel,
+    store: parsed.store,
+    source: parsed.source,
+    status: parsed.status,
+    excludePpn: parsed.excludePpn,
+    allPeriod: parsed.allPeriod,
+  };
+}
 
 export function SettlementView() {
-  const [filters, setFilters] = useState<SettlementListFilters>(EMPTY);
+  const [filters, setFilters] = useState<SettlementListFilters>(defaultSettlementFilters);
   const [draftQ, setDraftQ] = useState("");
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize, ready] = usePageSize("settlements", 25);
@@ -48,16 +74,22 @@ export function SettlementView() {
   const [addMode, setAddMode] = useState<"import" | "manual">("import");
   const [removing, setRemoving] = useState<SettlementListRow | null>(null);
   const [revision, setRevision] = useState(0);
+  const [urlReady, setUrlReady] = useState(false);
   const scope = useMemo(() => settlementGapScope(filters), [filters]);
-  const summaryState = useSettlementSummary(scope, revision);
+  const summaryState = useSettlementSummary(urlReady ? scope : null, revision);
+  const reportsReady = urlReady && ready && !loading && !summaryState.loading && (summaryState.summary != null || summaryState.error != null);
 
   useEffect(() => {
-    api<{ options?: { channels?: string[]; stores?: string[] } }>("/api/dashboard", {
-      method: "POST",
-      body: JSON.stringify({ optionsOnly: true }),
-    }).then((result) => {
-      setChannels(result.options?.channels ?? []);
-      setStores(result.options?.stores ?? []);
+    const next = filtersFromUrl();
+    setFilters(next);
+    setDraftQ(next.q);
+    setUrlReady(true);
+  }, []);
+
+  useEffect(() => {
+    loadSettlementOptions().then((result) => {
+      setChannels(result.channels);
+      setStores(result.stores);
     }).catch(() => undefined);
     api<{ role?: string; permissions?: string[] }>("/api/auth/me").then((me) => {
       setCanWrite(canMaintainMaster(me.role ?? "", me.permissions ?? [], "fees.manage"));
@@ -65,32 +97,61 @@ export function SettlementView() {
   }, []);
 
   useEffect(() => {
-    if (!ready) return;
-    let cancel = false;
+    if (!ready || !urlReady) return;
+    const controller = new AbortController();
     setLoading(true);
-    api<Page>(`/api/fees/settlements?${settlementListQuery({ ...filters, q: filters.q, page, limit: pageSize })}`)
+    api<Page>(`/api/fees/settlements?${settlementListQuery({ ...filters, page, limit: pageSize })}`, { signal: controller.signal })
       .then((result) => {
-        if (cancel) return;
+        if (controller.signal.aborted) return;
         setRows(result);
         setError(null);
       })
       .catch((err: Error) => {
-        if (!cancel) setError(reported(err, "Gagal memuat settlement."));
+        if (controller.signal.aborted || err.name === "AbortError") return;
+        setRows(null);
+        setError(reported(err, "Gagal memuat data"));
       })
       .finally(() => {
-        if (!cancel) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
-    return () => { cancel = true; };
-  }, [ready, filters, page, pageSize, revision]);
+    return () => { controller.abort(); };
+  }, [ready, urlReady, filters, page, pageSize, revision]);
 
   function apply(patch: Partial<SettlementListFilters>) {
-    setFilters((current) => ({ ...current, ...patch }));
+    setFilters((current) => {
+      const next = { ...current, ...patch };
+      if (patch.allPeriod) {
+        next.allPeriod = true;
+        next.from = "";
+        next.to = "";
+      } else if (patch.from !== undefined || patch.to !== undefined) {
+        next.allPeriod = false;
+      }
+      const range = settlementDefaultRange();
+      const usingDefault = !current.allPeriod && current.from === range.from && current.to === range.to;
+      if (patch.q !== undefined && patch.q.trim() && usingDefault && patch.from === undefined && patch.to === undefined && patch.allPeriod !== false) {
+        next.allPeriod = true;
+        next.from = "";
+        next.to = "";
+      }
+      if (patch.q !== undefined && !patch.q.trim() && current.allPeriod && !current.from && !current.to && patch.allPeriod !== true) {
+        next.from = range.from;
+        next.to = range.to;
+        next.allPeriod = false;
+      }
+      return next;
+    });
     setPage(0);
+  }
+
+  function retry() {
+    setRevision((value) => value + 1);
   }
 
   function saved() {
     setRevision((value) => value + 1);
     setAdding(false);
+    reportedOk("Settlement tersimpan. Jika tanggal pesanan di luar periode aktif, pilih Semua periode untuk melihatnya.");
   }
 
   async function remove(row: SettlementListRow) {
@@ -120,6 +181,8 @@ export function SettlementView() {
 
   const shown = rows?.rows ?? [];
   const selisih = summaryState.summary?.selisih;
+  const periodText = settlementPeriodLabel(filters);
+  const defaultRange = settlementDefaultRange();
 
   return (
     <div>
@@ -131,17 +194,30 @@ export function SettlementView() {
           <button className="btn pri" onClick={() => { setAddMode("import"); setAdding(true); }}>Tambah settlement</button>
         </div>
       </div>
-      {error ? <div className="warnbox">{error}</div> : null}
+      {error ? (
+        <div className="warnbox">
+          Gagal memuat data. {error}
+          <div className="mt"><button type="button" className="btn sm" onClick={retry}>Coba lagi</button></div>
+        </div>
+      ) : null}
+      <p className="small mut">Periode aktif: <b>{periodText}</b>. Kartu, tabel, Laporan biaya, dan Excel memakai periode ini. Bawaan: 30 hari terakhir ({defaultRange.from} – {defaultRange.to}, Asia/Jakarta).</p>
       <div className="grid g2">
-        <UnpaidSettlementCard scope={scope} {...summaryState} />
+        <UnpaidSettlementCard scope={scope} {...summaryState} onRetry={retry} />
         <div className="card mt">
           <h3>Total diterima ≠ Revenue</h3>
           <p className="small mut">
             Pesanan yang sudah ada pembayaran tercatat dan selisihnya terhadap revenue lebih dari Rp {SELISIH_TOLERANCE_RP}. Impor marketplace tanpa nominal pembayaran tidak masuk hitungan ini. Angka sama dengan Master Pesanan, status Lunas (ada selisih).
             {scope.excludePpn ? " Revenue tanpa PPN (÷ 1,11)." : ""}
+            {" "}Periode aktif: {periodText}.
           </p>
-          {summaryState.loading && !selisih ? <div className="table-loading" role="status">Menghitung selisih…</div> : null}
-          {selisih ? (
+          {summaryState.error ? (
+            <div className="warnbox">
+              Gagal memuat data. {summaryState.error}
+              <div className="mt"><button type="button" className="btn sm" onClick={retry}>Coba lagi</button></div>
+            </div>
+          ) : null}
+          {summaryState.loading && !selisih && !summaryState.error ? <div className="table-loading" role="status">Menghitung selisih…</div> : null}
+          {selisih && !summaryState.error ? (
             <a href={selisihSettlementHref(scope)} className="mt" style={{ display: "inline-block" }}>
               <b>{numId(selisih.orders)} pesanan</b>
               <span className={selisih.difference < 0 ? "dn" : selisih.difference > 0 ? "up" : "mut"}> · selisih {rp(selisih.difference)}</span>
@@ -152,6 +228,9 @@ export function SettlementView() {
       <div className="filterbar">
         <div className="f"><label>Tgl pesanan dari</label><input type="date" value={filters.from} onChange={(event) => apply({ from: event.target.value })} /></div>
         <div className="f"><label>Sampai</label><input type="date" value={filters.to} onChange={(event) => apply({ to: event.target.value })} /></div>
+        <div className="f"><label>&nbsp;</label>
+          <button type="button" className={`btn ${filters.allPeriod ? "pri" : ""}`} onClick={() => apply({ allPeriod: true })}>Semua periode</button>
+        </div>
         <div className="f"><label>Toko</label>
           <select aria-label="Toko" value={filters.store} onChange={(event) => apply({ store: event.target.value })}>
             <option value="">Semua toko</option>
@@ -185,9 +264,13 @@ export function SettlementView() {
           <input value={draftQ} placeholder="No pesanan, SKU, toko" onChange={(event) => setDraftQ(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") apply({ q: draftQ }); }} />
         </div>
         <div className="f"><label>&nbsp;</label><button className="btn" onClick={() => apply({ q: draftQ })}>Cari</button></div>
+        {filters.q && !filters.allPeriod ? (
+          <div className="f"><label>&nbsp;</label><button type="button" className="btn" onClick={() => apply({ q: filters.q, allPeriod: true })}>Cari di semua periode</button></div>
+        ) : null}
         <div className="f"><label>&nbsp;</label><ActionButton className="btn" onClick={() => download().catch((err: Error) => setError(reported(err)))}>Excel</ActionButton></div>
       </div>
-      <p className="small mut">Kartu di atas mengikuti tanggal, toko, channel, cari, dan Exclude PPN. Retur dan batal tidak masuk kartu belum settlement. Sumber dan status hanya menyaring tabel.</p>
+      {filters.q && filters.allPeriod ? <p className="small mut">Pencarian no pesanan memakai semua periode agar pesanan lama tetap ketemu.</p> : null}
+      <p className="small mut">Kartu di atas mengikuti periode aktif, toko, channel, cari, dan Exclude PPN. Retur dan batal tidak masuk kartu belum settlement. Sumber dan status hanya menyaring tabel.</p>
       <TableShell loading={loading}>
         <div className="tscroll">
           <table className="small cards">
@@ -222,13 +305,17 @@ export function SettlementView() {
                   <td>{canWrite && row.source === "manual" && row.paymentIds.length ? <button className="btn sm danger" onClick={() => setRemoving(row)}>Hapus</button> : null}</td>
                 </tr>
               ))}
-              {!shown.length && !loading ? <tr><td colSpan={11} className="mut">Belum ada settlement pada filter ini.</td></tr> : null}
+              {!shown.length && !loading && !error ? <tr><td colSpan={11} className="mut">Belum ada settlement pada filter ini.</td></tr> : null}
+              {!shown.length && !loading && error ? <tr><td colSpan={11} className="mut">Gagal memuat data. Gunakan Coba lagi.</td></tr> : null}
             </tbody>
           </table>
         </div>
         <Pager page={rows?.page ?? page} pageSize={pageSize} total={rows?.total ?? 0} shown={shown.length} onPage={setPage} onPageSize={(next) => { setPageSize(next); setPage(0); }} />
       </TableShell>
-      <FeeReports scope={{ from: filters.from, to: filters.to, channel: filters.channel, store: filters.store }} />
+      <FeeReports
+        enabled={reportsReady}
+        scope={{ from: filters.allPeriod ? "" : filters.from, to: filters.allPeriod ? "" : filters.to, channel: filters.channel, store: filters.store, allPeriod: filters.allPeriod }}
+      />
       {adding ? (
         <div className="modal-bg on"><div className="modal" style={{ maxWidth: 980, width: "min(980px, 96vw)" }}>
           <h2>Tambah settlement</h2>
