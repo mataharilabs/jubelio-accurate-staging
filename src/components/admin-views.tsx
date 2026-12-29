@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { ActionButton, reported, reportedOk, TableShell, toastBad, toastOk } from "@/components/ui/feedback";
-import { Pager, useClientPage } from "@/components/ui/pager";
+import { Pager, usePageSize } from "@/components/ui/pager";
 import { api } from "@/lib/api-client";
 import { authStatusLabel, canResendInvite, inviteToast, normalizeEmail, type AuthStatus, type InviteResult } from "@/lib/access/invite-status";
 import { PERMISSIONS } from "@/lib/auth/permissions";
@@ -31,16 +31,21 @@ export function UsersView() {
   const [savingId, setSavingId] = useState<string | null>(null);
   const [editingRoleId, setEditingRoleId] = useState<string | null>(null);
   const [manualLink, setManualLink] = useState<{ email: string; link: string } | null>(null);
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize, pageReady] = usePageSize("users", 25);
+  const [total, setTotal] = useState(0);
 
-  function load() {
+  function load(nextPage = page, nextSize = pageSize) {
     setLoading(true);
-    api<{ users: User[]; roles: Role[] }>("/api/users").then((result) => {
+    api<{ users: User[]; roles: Role[]; total: number; page: number }>(`/api/users?page=${nextPage}&pageSize=${nextSize}`).then((result) => {
       setUsers(result.users);
       setRoles(result.roles);
+      setTotal(result.total ?? result.users.length);
+      setPage(result.page ?? nextPage);
       if (!roleId && result.roles[0]) setRoleId(result.roles[0].id);
     }).catch((err: Error) => setError(reported(err, "Gagal memuat pengguna."))).finally(() => setLoading(false));
   }
-  useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (pageReady) load(0, pageSize); }, [pageReady]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     api<{ email: string; permissions?: string[] }>("/api/auth/me")
       .then((result) => setMe({ email: result.email, permissions: result.permissions ?? [] }))
@@ -48,7 +53,6 @@ export function UsersView() {
   }, []);
   const canManageUsers = me?.permissions.includes("users.manage") ?? false;
   const canManageRoles = me?.permissions.includes("roles.manage") ?? false;
-  const userPage = useClientPage(users, "users", 25);
 
   function addUser() {
     const address = normalizeEmail(email);
@@ -180,7 +184,7 @@ export function UsersView() {
         ) : null}
         <TableShell loading={loading}>
         <table className="cards mt"><thead><tr><th>Nama</th><th>Email</th><th>Peran</th><th>Status</th><th>Akun</th><th></th></tr></thead><tbody>
-          {userPage.shown.map((user) => (
+          {users.map((user) => (
             <tr key={user.id}>
               <td data-label="Nama">{user.displayName || "—"}</td>
               <td data-label="Email">{user.email}</td>
@@ -209,7 +213,7 @@ export function UsersView() {
             </tr>
           ))}
         </tbody></table>
-        <Pager page={userPage.page} pageSize={userPage.pageSize} total={userPage.total} shown={userPage.shown.length} onPage={userPage.setPage} onPageSize={userPage.setPageSize} />
+        <Pager page={page} pageSize={pageSize} total={total} shown={users.length} onPage={(next) => { setPage(next); load(next); }} onPageSize={(next) => { setPageSize(next); setPage(0); load(0, next); }} />
         </TableShell>
       </div>
       {canManageRoles ? <div className="card">
@@ -241,18 +245,39 @@ export function AuditView() {
   const [entries, setEntries] = useState<Audit[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  useEffect(() => {
-    api<{ entries: Audit[] }>("/api/audit").then((result) => setEntries(result.entries)).catch((err: Error) => setError(reported(err, "Gagal memuat jejak audit."))).finally(() => setLoading(false));
-  }, []);
-  const page = useClientPage(entries, "audit", 25);
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize, pageReady] = usePageSize("audit", 25);
+  const [total, setTotal] = useState(0);
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [actor, setActor] = useState("");
+  function load(nextPage = page, nextSize = pageSize) {
+    setLoading(true);
+    const params = new URLSearchParams({ page: String(nextPage), pageSize: String(nextSize) });
+    if (from) params.set("from", from);
+    if (to) params.set("to", to);
+    if (actor) params.set("actor", actor);
+    api<{ entries: Audit[]; total: number; page: number }>(`/api/audit?${params}`).then((result) => {
+      setEntries(result.entries);
+      setTotal(result.total ?? result.entries.length);
+      setPage(result.page ?? nextPage);
+    }).catch((err: Error) => setError(reported(err, "Gagal memuat jejak audit."))).finally(() => setLoading(false));
+  }
+  useEffect(() => { if (pageReady) load(0, pageSize); }, [pageReady]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="card">
       <h3>Jejak audit</h3>
       {error ? <div className="warnbox">{error}</div> : null}
+      <div className="filterbar">
+        <div className="f"><label>Dari</label><input type="date" value={from} onChange={(event) => setFrom(event.target.value)} /></div>
+        <div className="f"><label>Sampai</label><input type="date" value={to} onChange={(event) => setTo(event.target.value)} /></div>
+        <div className="f"><label>Pelaku</label><input value={actor} placeholder="Email" onChange={(event) => setActor(event.target.value)} /></div>
+        <div className="f"><label>&nbsp;</label><button type="button" className="btn" onClick={() => { setPage(0); load(0); }}>Cari</button></div>
+      </div>
       <TableShell loading={loading} className="tbl"><table className="cards"><thead><tr><th>Waktu</th><th>Siapa</th><th>Aksi</th><th>Objek</th></tr></thead><tbody>
-        {page.shown.map((entry) => <tr key={entry.id}><td data-label="Waktu">{entry.at.slice(0, 19).replace("T", " ")}</td><td data-label="Siapa">{entry.actorEmail}</td><td data-label="Aksi">{entry.action}</td><td data-label="Objek">{entry.entity} {entry.entityId ?? ""}</td></tr>)}
+        {entries.map((entry) => <tr key={entry.id}><td data-label="Waktu">{entry.at.slice(0, 19).replace("T", " ")}</td><td data-label="Siapa">{entry.actorEmail}</td><td data-label="Aksi">{entry.action}</td><td data-label="Objek">{entry.entity} {entry.entityId ?? ""}</td></tr>)}
       </tbody></table>
-      <Pager page={page.page} pageSize={page.pageSize} total={page.total} shown={page.shown.length} onPage={page.setPage} onPageSize={page.setPageSize} />
+      <Pager page={page} pageSize={pageSize} total={total} shown={entries.length} onPage={(next) => { setPage(next); load(next); }} onPageSize={(next) => { setPageSize(next); setPage(0); load(0, next); }} />
       </TableShell>
     </div>
   );

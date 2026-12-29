@@ -118,7 +118,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
       body: JSON.stringify({ query: { ...currentMonthRange(), granularity: "day" }, includeOptions: true }),
     }).then((result) => setOptions(result.options)).catch((err: Error) => setError(err.message)).finally(() => setOptionsReady(true));
     if (mode === "produk") {
-      api<{ rows: { sku: string; name: string }[] }>("/api/products?dataStatus=active")
+      api<{ rows: { sku: string; name: string }[] }>("/api/products/search?limit=20")
         .then((products) => setCatalog({ skus: products.rows ?? [] }))
         .catch(() => undefined)
         .finally(() => setCatalogReady(true));
@@ -166,7 +166,7 @@ export function CommerceDashboard({ mode }: { mode: Mode }) {
     setLoading(true);
     api<{ reports: { report: DashboardReport }[] }>("/api/dashboard", {
       method: "POST",
-      body: JSON.stringify({ query, periods }),
+      body: JSON.stringify({ query, periods, listPage: 0, listPageSize: 25 }),
     }).then((result) => {
       if (cancel) return;
       setReport(result.reports[0]?.report ?? null);
@@ -598,7 +598,16 @@ function ProductPicker({
 }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
+  const [remote, setRemote] = useState(choices);
   const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      api<{ rows: { sku: string; name: string }[] }>(`/api/products/search?q=${encodeURIComponent(q)}&limit=20`)
+        .then((result) => setRemote(result.rows ?? []))
+        .catch(() => setRemote(choices));
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [q, choices]);
   useEffect(() => {
     if (!open) return;
     function onDoc(event: MouseEvent) {
@@ -615,7 +624,7 @@ function ProductPicker({
     };
   }, [open]);
   const needle = q.trim().toLowerCase();
-  const shown = choices.filter((item) => !needle || item.sku.toLowerCase().includes(needle) || item.name.toLowerCase().includes(needle)).slice(0, 80);
+  const shown = (remote.length ? remote : choices).filter((item) => !needle || item.sku.toLowerCase().includes(needle) || item.name.toLowerCase().includes(needle)).slice(0, 20);
   const picked = new Set(selected);
   const label = loading ? "Memuat produk…" : selected.length === 0 ? "Semua produk" : selected.length === 1 ? (choices.find((item) => item.sku === selected[0])?.name || selected[0]) : `${numId(selected.length)} produk`;
   function toggle(sku: string) {

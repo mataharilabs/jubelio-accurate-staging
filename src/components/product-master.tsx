@@ -215,6 +215,9 @@ export function ProductList() {
   const [error, setError] = useState<string | null>(null);
   const [run, setRun] = useState<HppRun | null>(null);
   const [runs, setRuns] = useState<HppRun[]>([]);
+  const [runPage, setRunPage] = useState(0);
+  const [runPageSize, setRunPageSize] = usePageSize("hpp-runs", 25);
+  const [runTotal, setRunTotal] = useState(0);
   const [configured, setConfigured] = useState(true);
   const [canAdd, setCanAdd] = useState(false);
   const [canSync, setCanSync] = useState(false);
@@ -263,12 +266,13 @@ export function ProductList() {
     return Promise.all([
       api<CatalogItem[]>("/api/catalog/kategori"),
       api<CatalogItem[]>("/api/catalog/merek"),
-      api<{ run: HppRun | null; runs?: HppRun[]; configured: boolean }>("/api/products/sync"),
+      api<{ run: HppRun | null; runs?: HppRun[]; total?: number; configured: boolean }>(`/api/products/sync?page=${runPage}&pageSize=${runPageSize}`),
     ]).then(([categoryRows, brandRows, sync]) => {
       setCategories(categoryRows);
       setBrands(brandRows);
       setRun(sync.run);
       setRuns(sync.runs ?? (sync.run ? [sync.run] : []));
+      setRunTotal(sync.total ?? (sync.runs ?? []).length);
       setConfigured(sync.configured);
     });
   }
@@ -279,7 +283,7 @@ export function ProductList() {
       setCanSync((me.permissions ?? []).includes("hpp.sync"));
     }).catch(() => { setCanAdd(false); setCanSync(false); });
     loadMeta().catch((err: Error) => setError(reported(err, "Gagal memuat master.")));
-  }, []);
+  }, [runPage, runPageSize]);
 
   useEffect(() => {
     if (!pageReady || started.current) return;
@@ -425,7 +429,7 @@ export function ProductList() {
         </div>
       </div>
       {data && !filters.gap && data.missingAccurate > 0 ? <div className="note" style={{ marginBottom: 12 }}>Tidak ada di Accurate: {data.missingAccurate} SKU pada saringan ini.</div> : null}
-      {runs.length ? <div className="note" style={{ marginBottom: 12 }}>{runs.slice(0, 6).map((item) => <div key={item.id ?? item.startedAt}>{item.startedAt ? new Date(item.startedAt).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) : "—"} · {item.status === "done" ? "selesai" : item.status === "failed" ? "gagal" : "berjalan"} · {item.okCount ?? 0} HPP, {item.notFoundCount ?? 0} tidak ada, {item.errorCount ?? 0} gagal{item.months?.length ? ` · ${item.months.join(", ")}` : ""}</div>)}</div> : null}
+      {runs.length ? <div className="note" style={{ marginBottom: 12 }}>{runs.map((item) => <div key={item.id ?? item.startedAt}>{item.startedAt ? new Date(item.startedAt).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) : "—"} · {item.status === "done" ? "selesai" : item.status === "failed" ? "gagal" : "berjalan"} · {item.okCount ?? 0} HPP, {item.notFoundCount ?? 0} tidak ada, {item.errorCount ?? 0} gagal{item.months?.length ? ` · ${item.months.join(", ")}` : ""}</div>)}<Pager page={runPage} pageSize={runPageSize} total={runTotal} shown={runs.length} onPage={(next) => { setRunPage(next); }} onPageSize={(next) => { setRunPageSize(next); setRunPage(0); }} /></div> : null}
       <div className="note" style={{ marginBottom: 12 }}>Kategori menentukan biaya platform dan perkiraan margin di Kategori, Price List, dan Calculator. Atur kategori lewat Ubah per produk, centang beberapa produk (atau centang header untuk satu halaman) lalu Terapkan, atau Impor Excel dengan kolom SKU dan Kategori: nama kategori harus sama dengan menu Kategori, sel kosong tidak mengubah, dan &quot;-&quot; mengosongkan. Unduh Ekspor dengan filter Kategori: Belum ada kategori sebagai template.</div>
       <div className="note" style={{ marginBottom: 12 }}>HPP di tabel adalah DPP efektif pada bulan yang dipilih. Manual mengalahkan Accurate pada bulan yang sama. Jika bulan itu kosong, nilai bulan sebelumnya ditandai.</div>
       {picked.length && canAdd ? (

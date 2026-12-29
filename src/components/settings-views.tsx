@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActionButton, reported, reportedOk, TableShell } from "@/components/ui/feedback";
-import { Pager, useClientPage } from "@/components/ui/pager";
+import { Pager, usePageSize } from "@/components/ui/pager";
+import { defaultLast30Days } from "@/lib/list-page";
 import { validDatabaseId } from "@/lib/accurate/database-id";
 import { api, track } from "@/lib/api-client";
 import { hasPermission } from "@/lib/auth/permissions";
@@ -107,20 +108,32 @@ function GeoMapping() {
   const [toast, setToast] = useState<string | null>(null);
   const [failures, setFailures] = useState<GeoFailure[]>([]);
   const [saving, setSaving] = useState(false);
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize, pageReady] = usePageSize("geo-map", 25);
+  const [total, setTotal] = useState(0);
+  const initialRange = defaultLast30Days();
+  const [from, setFrom] = useState(initialRange.from);
+  const [to, setTo] = useState(initialRange.to);
+  const [allPeriod, setAllPeriod] = useState(false);
 
-  async function refresh() {
+  async function refresh(nextPage = page, nextSize = pageSize) {
     setLoading(true);
     try {
-      const result = await api<{ rows: GeoRow[]; pending: number; countsReady?: boolean }>("/api/mappings/geo");
+      const params = new URLSearchParams({ page: String(nextPage), pageSize: String(nextSize), q, filter: mapFilter });
+      if (allPeriod) params.set("period", "all");
+      else { params.set("from", from); params.set("to", to); }
+      const result = await api<{ rows: GeoRow[]; pending: number; total: number; page: number; countsReady?: boolean }>("/api/mappings/geo?" + params.toString());
       setRows(result.rows);
       setPending(result.pending);
+      setTotal(result.total ?? result.rows.length);
+      setPage(result.page ?? nextPage);
       setCountsReady(result.countsReady !== false);
       setMapFilter((current) => current === "belum" && result.pending === 0 ? "semua" : current);
     } finally {
       setLoading(false);
     }
   }
-  useEffect(() => { refresh().catch((error: Error) => setMessage(error.message)); }, []);
+  useEffect(() => { if (pageReady) refresh(0, pageSize).catch((error: Error) => setMessage(error.message)); }, [pageReady, mapFilter, allPeriod]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     api<{ permissions?: string[] }>("/api/auth/me")
       .then((me) => setCanViewOrders(hasPermission(me.permissions ?? [], "orders.view")))
@@ -141,16 +154,8 @@ function GeoMapping() {
     return () => window.removeEventListener("beforeunload", onLeave);
   }, [edits]);
 
-  const filtered = rows.filter((row) => {
-    if (mapFilter === "belum" && !row.pending) return false;
-    if (mapFilter === "sudah" && row.pending) return false;
-    const variants = (row.variants ?? []).map((item) => `${item.provinceRaw} ${item.cityRaw}`).join(" ");
-    const hay = `${row.provinceRaw} ${row.cityRaw} ${row.provinceOfficial} ${row.cityOfficial} ${row.provinceSuggestion} ${row.citySuggestion} ${variants}`.toLowerCase();
-    return !q.trim() || hay.includes(q.trim().toLowerCase());
-  });
-  const listing = useClientPage(filtered, "geo-map", 25);
-  const shown = listing.shown;
-  const safePage = listing.page;
+  const shown = rows;
+  const safePage = page;
   const dateText = (value?: string | null) => value ? new Date(value).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) : "—";
   const draftOf = (row: GeoPair): GeoDraft => edits[row.key] ?? {
     provinceOfficial: row.provinceOfficial || row.provinceSuggestion,
@@ -306,15 +311,20 @@ function GeoMapping() {
       {message ? <div className="note" style={{ marginBottom: 12 }}>{message}</div> : null}
       {failures.length ? <div className="warnbox" style={{ marginBottom: 12 }}><b>{failures.length} baris gagal disimpan dan tetap dicentang.</b><ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>{failures.map((row) => <li key={row.key}>{row.label}: {row.error}</li>)}</ul></div> : null}
       <div className="filterbar">
-        <div className="f grow"><label>Cari</label><input value={q} placeholder="Provinsi atau kota…" onChange={(event) => { setQ(event.target.value); listing.setPage(0); }} /></div>
+        <div className="f grow"><label>Cari</label><input value={q} placeholder="Provinsi atau kota…" onChange={(event) => { setQ(event.target.value); }} onKeyDown={(event) => { if (event.key === "Enter") { setPage(0); refresh(0).catch((error: Error) => setMessage(error.message)); } }} /></div>
+        <div className="f"><label>&nbsp;</label><button type="button" className="btn" onClick={() => { setPage(0); refresh(0).catch((error: Error) => setMessage(error.message)); }}>Cari</button></div>
         <div className="f"><label>Status mapping</label>
-          <select value={mapFilter} onChange={(event) => { setMapFilter(event.target.value as "belum" | "sudah" | "semua"); listing.setPage(0); }}>
+          <select value={mapFilter} onChange={(event) => { setMapFilter(event.target.value as "belum" | "sudah" | "semua"); setPage(0); }}>
             <option value="belum">Belum termapping</option>
             <option value="sudah">Sudah termapping</option>
             <option value="semua">Semua</option>
           </select>
         </div>
+        <div className="f"><label>Dari</label><input type="date" value={from} disabled={allPeriod} onChange={(event) => setFrom(event.target.value)} /></div>
+        <div className="f"><label>Sampai</label><input type="date" value={to} disabled={allPeriod} onChange={(event) => setTo(event.target.value)} /></div>
+        <div className="f"><label>&nbsp;</label><button type="button" className={`tog ${allPeriod ? "on" : ""}`} onClick={() => setAllPeriod((value) => !value)}><i /><b>Semua periode</b></button></div>
       </div>
+      <div className="note" style={{ marginBottom: 12 }}>{allPeriod ? "Hitungan pesanan memakai seluruh riwayat." : `Hitungan pesanan ${from} s/d ${to} (WIB).`}</div>
       <TableShell loading={loading}>
         <div className="th3">
           <ActionButton className="btn pri" disabled={checked.size === 0 || saving} onClick={() => saveChecked()}>Simpan ({checked.size})</ActionButton>
@@ -369,7 +379,7 @@ function GeoMapping() {
           })}
         </tbody>
       </table></div>
-      <Pager page={safePage} pageSize={listing.pageSize} total={filtered.length} shown={shown.length} onPage={listing.setPage} onPageSize={listing.setPageSize} />
+      <Pager page={safePage} pageSize={pageSize} total={total} shown={shown.length} onPage={(next) => { setPage(next); refresh(next).catch((error: Error) => setMessage(error.message)); }} onPageSize={(next) => { setPageSize(next); setPage(0); refresh(0, next).catch((error: Error) => setMessage(error.message)); }} />
       </TableShell>
       <datalist id="provinsi-resmi">{OFFICIAL_PROVINCES.map((name) => <option key={name} value={name} />)}</datalist>
       {toast ? <div className="toast" role="status">{toast}</div> : null}
@@ -412,23 +422,32 @@ function ChannelMapping() {
     }
   }
 
-  async function loadRows() {
+  const [channelPageNo, setChannelPageNo] = useState(0);
+  const [channelPageSize, setChannelPageSize, channelReady] = usePageSize("channel-map", 25);
+  const [channelTotal, setChannelTotal] = useState(0);
+  const [reviewPageNo, setReviewPageNo] = useState(0);
+  const [reviewPageSize, setReviewPageSize] = usePageSize("channel-reviews", 25);
+  const [reviewTotal, setReviewTotal] = useState(0);
+  const [pendingChannel, setPendingChannel] = useState(0);
+
+  async function loadRows(nextChannelPage = channelPageNo, nextReviewPage = reviewPageNo) {
     const [channel, province, city, review] = await Promise.all([
-      api<ChannelMapRow[]>("/api/mappings/channel"),
+      api<{ rows: ChannelMapRow[]; total: number; pending: number }>(`/api/mappings/channel?page=${nextChannelPage}&pageSize=${channelPageSize}&filter=${mapFilter}`),
       api<ProvinceMapRow[]>("/api/mappings/province"),
       api<CityMapRow[]>("/api/mappings/city"),
-      api<ReviewItem[]>("/api/reviews"),
+      api<{ rows: ReviewItem[]; total: number }>(`/api/reviews?page=${nextReviewPage}&pageSize=${reviewPageSize}`),
     ]);
-    setChannels(channel);
+    setChannels(channel.rows);
+    setChannelTotal(channel.total);
+    setPendingChannel(channel.pending);
     setProvinces(province);
     setCities(city);
-    const openReviews = review.filter((row) => row.status === "open");
-    setReviews(openReviews);
+    setReviews(review.rows);
+    setReviewTotal(review.total);
     setBulk(null);
-    const pending = channel.filter((row) => isMappingPending(row)).length;
-    setMapFilter((current) => current === "belum" && pending === 0 ? "semua" : current);
+    setMapFilter((current) => current === "belum" && channel.pending === 0 ? "semua" : current);
   }
-  useEffect(() => { load().catch((error: Error) => setMessage(error.message)); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (channelReady) load().catch((error: Error) => setMessage(error.message)); }, [channelReady, mapFilter]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const suggestions = useMemo(() => {
     const map = new Map<string, NameSuggestion>();
@@ -474,10 +493,8 @@ function ChannelMapping() {
     }
   }
 
-  const pendingChannel = channels.filter((row) => isMappingPending(row)).length;
-  const keep = <T extends { mappedAt?: string | null; needsReview?: boolean; official?: string; channel?: string; store?: string }>(rows: T[]) => rows.filter((row) => mapFilter === "semua" || (mapFilter === "belum") === isMappingPending(row));
-  const channelPage = useClientPage(keep(channels), "channel-map", 25);
-  const reviewPage = useClientPage(reviews, "channel-reviews", 25);
+  const channelPage = { shown: channels, page: channelPageNo, pageSize: channelPageSize, total: channelTotal };
+  const reviewPage = { shown: reviews, page: reviewPageNo, pageSize: reviewPageSize, total: reviewTotal };
   const dateText = (value?: string | null) => value ? new Date(value).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) : "—";
 
   return (
@@ -488,7 +505,7 @@ function ChannelMapping() {
       {pendingChannel ? <div className="pendbar"><b>{pendingChannel}</b> belum termapping.</div> : <div className="note" style={{ marginBottom: 12 }}>Tidak ada yang menunggu mapping.</div>}
       <div className="filterbar">
         <div className="f"><label>Status mapping</label>
-          <select value={mapFilter} onChange={(event) => { setMapFilter(event.target.value as "belum" | "sudah" | "semua"); channelPage.setPage(0); }}>
+          <select value={mapFilter} onChange={(event) => { setMapFilter(event.target.value as "belum" | "sudah" | "semua"); setChannelPageNo(0); }}>
             <option value="belum">Belum termapping</option>
             <option value="sudah">Sudah termapping</option>
             <option value="semua">Semua</option>
@@ -515,7 +532,7 @@ function ChannelMapping() {
               );
             })}
           </tbody></table>
-          <Pager page={channelPage.page} pageSize={channelPage.pageSize} total={channelPage.total} shown={channelPage.shown.length} onPage={channelPage.setPage} onPageSize={channelPage.setPageSize} />
+          <Pager page={channelPage.page} pageSize={channelPage.pageSize} total={channelPage.total} shown={channelPage.shown.length} onPage={(next) => { setChannelPageNo(next); loadRows(next, reviewPageNo).catch((error: Error) => setMessage(error.message)); }} onPageSize={(next) => { setChannelPageSize(next); setChannelPageNo(0); }} />
         </TableShell>
       )}
       {reviews.length ? (
@@ -558,7 +575,7 @@ function ChannelMapping() {
               </div>
             );
           })}
-          <Pager page={reviewPage.page} pageSize={reviewPage.pageSize} total={reviewPage.total} shown={reviewPage.shown.length} onPage={reviewPage.setPage} onPageSize={reviewPage.setPageSize} />
+          <Pager page={reviewPage.page} pageSize={reviewPage.pageSize} total={reviewPage.total} shown={reviewPage.shown.length} onPage={(next) => { setReviewPageNo(next); loadRows(channelPageNo, next).catch((error: Error) => setMessage(error.message)); }} onPageSize={(next) => { setReviewPageSize(next); setReviewPageNo(0); }} />
         </div>
       ) : null}
       <datalist id="provinsi-resmi">{OFFICIAL_PROVINCES.map((name) => <option key={name} value={name} />)}</datalist>
@@ -637,8 +654,6 @@ function TemplateNote({ text }: { text: string }) {
 }
 
 export function BobotView() {
-  const [bundles, setBundles] = useState<BundleDefinition[]>([]);
-  const [placeholders, setPlaceholders] = useState<BundlePlaceholder[]>([]);
   const [message, setMessage] = useState<string | null>(null);
   const [failures, setFailures] = useState<ImportFailure[]>([]);
   const [affected, setAffected] = useState<BundleAffectedOrders | null>(null);
@@ -647,21 +662,35 @@ export function BobotView() {
   const [canPull, setCanPull] = useState<boolean | null>(null);
   const [filter, setFilter] = useState<BobotFilter>("belum");
   const [draft, setDraft] = useState<BundleDraft | null>(null);
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize, pageReady] = usePageSize("bundles", 25);
+  const [total, setTotal] = useState(0);
+  const [shownRows, setShownRows] = useState<ShownBundle[]>([]);
+  const [autoCount, setAutoCount] = useState(0);
+  const [pending, setPending] = useState(0);
+  const range = defaultLast30Days();
+  const [allPeriod, setAllPeriod] = useState(false);
 
-  async function load() {
+  async function load(nextPage = page, nextSize = pageSize, nextFilter = filter) {
     setLoading(true);
     try {
-      const result = await api<{ bundles: BundleDefinition[]; placeholders?: BundlePlaceholder[] }>("/api/weights");
+      const params = new URLSearchParams({ page: String(nextPage), pageSize: String(nextSize), filter: nextFilter });
+      if (allPeriod) params.set("period", "all");
+      else { params.set("from", range.from); params.set("to", range.to); }
+      const result = await api<{ bundles: BundleDefinition[]; placeholders?: BundlePlaceholder[]; rows?: ShownBundle[]; total?: number; page?: number; autoCount?: number; pendingCount?: number }>("/api/weights?" + params.toString());
       const nextPlaceholders = result.placeholders ?? [];
-      setBundles(result.bundles);
-      setPlaceholders(nextPlaceholders);
-      const waiting = waitingCount(result.bundles, nextPlaceholders);
+      setShownRows(result.rows ?? bundleRows(result.bundles, nextPlaceholders));
+      setTotal(result.total ?? (result.rows ?? []).length);
+      setPage(result.page ?? nextPage);
+      setAutoCount(result.autoCount ?? result.bundles.filter((row) => row.needsReview).length);
+      setPending(result.pendingCount ?? waitingCount(result.bundles, nextPlaceholders));
+      const waiting = result.pendingCount ?? waitingCount(result.bundles, nextPlaceholders);
       setFilter((current) => current === "belum" && waiting === 0 ? "semua" : current);
     } finally {
       setLoading(false);
     }
   }
-  useEffect(() => { load().catch((error: Error) => setMessage(error.message)); }, []);
+  useEffect(() => { if (pageReady) load(0, pageSize).catch((error: Error) => setMessage(error.message)); }, [pageReady, filter, allPeriod]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     api<{ permissions?: string[] }>("/api/auth/me")
       .then((me) => setCanPull(hasPermission(me.permissions ?? [], "import.pull")))
@@ -779,17 +808,8 @@ export function BobotView() {
     }
   }
 
-  const rows = bundleRows(bundles, placeholders);
-  const pending = rows.filter((row) => isBundlePending(row) && !row.needsReview).length;
-  const autoCount = bundles.filter((row) => row.needsReview).length;
-  const filteredBundles = rows.filter((row) => {
-    if (filter === "semua") return true;
-    if (filter === "cek") return row.needsReview;
-    if (filter === "belum") return isBundlePending(row) && !row.needsReview;
-    return !isBundlePending(row);
-  });
-  const bundlePage = useClientPage(filteredBundles, "bundles", 25);
-  const total = draft ? Math.round(draft.rows.reduce((sum, row) => sum + (Number(row.weight) || 0), 0) * 10000) / 10000 : 0;
+  const bundlePage = { shown: shownRows, page, pageSize, total };
+  const weightTotal = draft ? Math.round(draft.rows.reduce((sum, row) => sum + (Number(row.weight) || 0), 0) * 10000) / 10000 : 0;
   return (
     <div>
       <div className="pagehead">
@@ -809,7 +829,7 @@ export function BobotView() {
       {pending ? <div className="pendbar"><b>{pending}</b> bobot belum terupdate.</div> : null}
       <div className="filterbar">
         <div className="f"><label>Status</label>
-          <select value={filter} onChange={(event) => { setFilter(event.target.value as BobotFilter); bundlePage.setPage(0); }}>
+          <select value={filter} onChange={(event) => { setFilter(event.target.value as BobotFilter); setPage(0); }}>
             <option value="belum">Belum terupdate</option>
             <option value="cek">Perlu dicek</option>
             <option value="sudah">Sudah terupdate</option>
@@ -824,7 +844,9 @@ export function BobotView() {
         }} /></label>
         <a className="btn" href="/api/weights/template">Unduh template</a>
         <a className="btn" href="/api/weights/template?data=1">Unduh bobot saat ini</a>
+        <button type="button" className={`tog ${allPeriod ? "on" : ""}`} onClick={() => setAllPeriod((value) => !value)}><i /><b>Semua periode</b></button>
       </div>
+      <div className="note" style={{ marginBottom: 12 }}>{allPeriod ? "Ringkasan paket kosong memakai seluruh riwayat." : `Ringkasan paket kosong ${range.from} s/d ${range.to} (WIB).`}</div>
       {message ? <div className="note"><TemplateNote text={message} /></div> : null}
       {failures.length ? <div className="warnbox" style={{ marginTop: 12 }}><b>{failures.length} paket gagal disimpan.</b><ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>{failures.map((row) => <li key={`${row.bundleSku}:${row.error}`}>{row.bundleSku}: {row.error}</li>)}</ul></div> : null}
       {affected ? <div className="card mt">
@@ -861,7 +883,7 @@ export function BobotView() {
           );
         })}
       </tbody></table></div>
-      <Pager page={bundlePage.page} pageSize={bundlePage.pageSize} total={bundlePage.total} shown={bundlePage.shown.length} onPage={bundlePage.setPage} onPageSize={bundlePage.setPageSize} />
+      <Pager page={bundlePage.page} pageSize={bundlePage.pageSize} total={bundlePage.total} shown={bundlePage.shown.length} onPage={(next) => { setPage(next); load(next).catch((error: Error) => setMessage(error.message)); }} onPageSize={(next) => { setPageSize(next); setPage(0); load(0, next).catch((error: Error) => setMessage(error.message)); }} />
       </TableShell>
       {draft ? (
         <div className="modal-bg on"><div className="modal">
@@ -886,7 +908,7 @@ export function BobotView() {
             })}>Tambah komponen</button>
             <button className="btn" onClick={() => applySplit("equal")}>Bagi rata</button>
             <button className="btn" onClick={() => applySplit("qty")}>Sesuai qty</button>
-            <span className={total === 100 ? "pill p-ok" : "pill p-warn"}>Total {total}%</span>
+            <span className={weightTotal === 100 ? "pill p-ok" : "pill p-warn"}>Total {weightTotal}%</span>
           </div>
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 12 }}>
             <button className="btn" onClick={() => setDraft(null)}>Batal</button>

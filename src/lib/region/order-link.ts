@@ -1,4 +1,5 @@
 import { emptyPesananFilters, pesananSearchParams } from "@/lib/domain/order-list";
+import { lastNDays } from "@/lib/domain/phase3";
 import { foldRegion, sameRegion } from "@/lib/region/names";
 
 export type GeoCountRow = { province: string; city: string; orders: number };
@@ -38,6 +39,10 @@ export function geoOrdersHref(input: GeoPairNames): string | null {
   filters.dataStatus = "all";
   filters.provinces = provinces.join(",");
   filters.cities = cities.join(",");
+  const range = lastNDays(30);
+  filters.from = range.from;
+  filters.to = range.to;
+  filters.preset = "d30";
   const params = pesananSearchParams(filters, true);
   const query = params.toString();
   return query ? `/pesanan?${query}` : null;

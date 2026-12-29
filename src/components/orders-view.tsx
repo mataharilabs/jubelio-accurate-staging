@@ -9,6 +9,7 @@ import { api, track } from "@/lib/api-client";
 import { canMaintainMaster } from "@/lib/auth/permissions";
 import type { FilterOptions, OrderDetail, OrderPage, OrderPageRow } from "@/lib/db/types";
 import {
+  applyDefaultOrderDates,
   emptyPesananFilters,
   formatPct,
   defaultOrderColumns,
@@ -176,7 +177,9 @@ export function OrdersView() {
   const [draft, setDraft] = useState<ManualDraft>(blankOrder());
   const [skus, setSkus] = useState<{ sku: string; name: string }[]>([]);
   const [viewNo, setViewNo] = useState<string | null>(null);
-  const [detail, setDetail] = useState<OrderDetail | null>(null);
+  const [detail, setDetail] = useState<(OrderDetail & { versionTotal?: number; versionPage?: number; versionPageSize?: number }) | null>(null);
+  const [versionPage, setVersionPage] = useState(0);
+  const [versionPageSize, setVersionPageSize] = usePageSize("order-versions", 25);
   const [detailLoading, setDetailLoading] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -223,7 +226,7 @@ export function OrdersView() {
     if (!pageReady || started.current) return;
     started.current = true;
     const params = new URLSearchParams(window.location.search);
-    const parsed = parsePesananSearch(params, pageSize);
+    const parsed = applyDefaultOrderDates(parsePesananSearch(params, pageSize));
     if (!params.has("limit") && !params.has("pageSize")) parsed.limit = pageSize;
     else setPageSize(parsed.limit);
     filtersRef.current = parsed;
@@ -243,8 +246,8 @@ export function OrdersView() {
   }
 
   function applyPreset(preset: PesananFilters["preset"]) {
-    if (!preset) {
-      apply({ preset: "", from: "", to: "" }).catch((err: Error) => setError(reported(err)));
+    if (!preset || preset === "all") {
+      apply({ preset: "all", from: "", to: "" }).catch((err: Error) => setError(reported(err)));
       return;
     }
     if (preset === "custom") {
@@ -267,12 +270,13 @@ export function OrdersView() {
     setDetailLoading(false);
   }
 
-  function openView(noPesanan: string) {
+  function openView(noPesanan: string, nextVersionPage = versionPage) {
     const requestId = ++detailSeq.current;
     setViewNo(noPesanan);
+    setVersionPage(nextVersionPage);
     setDetail(null);
     setDetailLoading(true);
-    api<OrderDetail>(`/api/orders/detail?no=${encodeURIComponent(noPesanan)}`)
+    api<OrderDetail & { versionTotal?: number }>(`/api/orders/detail?no=${encodeURIComponent(noPesanan)}&versionPage=${nextVersionPage}&versionPageSize=${versionPageSize}`)
       .then((result) => { if (requestId === detailSeq.current) setDetail(result); })
       .catch((err: Error) => { if (requestId === detailSeq.current) setError(reported(err, "Gagal membuka pesanan.")); })
       .finally(() => { if (requestId === detailSeq.current) setDetailLoading(false); });
@@ -339,11 +343,9 @@ export function OrdersView() {
     setDraft(blankOrder());
     setAdding(true);
     setError(null);
-    if (!skus.length) {
-      api<{ rows: { sku: string; name: string }[] }>("/api/products?dataStatus=active")
-        .then((result) => setSkus((result.rows ?? []).map((row) => ({ sku: row.sku, name: row.name }))))
-        .catch(() => undefined);
-    }
+    api<{ rows: { sku: string; name: string }[] }>("/api/products/search?limit=20")
+      .then((result) => setSkus(result.rows ?? []))
+      .catch(() => undefined);
   }
 
   async function saveAdd() {
@@ -433,7 +435,7 @@ export function OrdersView() {
         <div className="f"><label>&nbsp;</label><ActionButton className="btn" onClick={() => apply({ q: filtersRef.current.q }).catch((err: Error) => setError(reported(err, "Gagal memuat pesanan.")))}>Cari</ActionButton></div>
         <div className="f"><label>Periode</label>
           <select aria-label="Periode" value={presetValue} onChange={(event) => applyPreset(event.target.value as PesananFilters["preset"])}>
-            <option value="">Semua tanggal</option>
+            <option value="all">Semua periode</option>
             <option value="month">Bulan berjalan</option>
             <option value="prev">Bulan lalu</option>
             <option value="oct2026">Oktober 2026</option>
@@ -677,6 +679,7 @@ export function OrdersView() {
                   <table className="small"><thead><tr><th>Versi</th><th>Sumber</th><th>Status</th><th>Waktu</th></tr></thead><tbody>
                     {detail.versions.map((version) => <tr key={version.id}><td>{version.versionNo}</td><td>{version.source}</td><td>{version.status || "—"}</td><td>{version.createdAt.slice(0, 16).replace("T", " ")}</td></tr>)}
                   </tbody></table>
+                  <Pager page={detail.versionPage ?? versionPage} pageSize={detail.versionPageSize ?? versionPageSize} total={detail.versionTotal ?? detail.versions.length} shown={detail.versions.length} onPage={(next) => { if (viewNo) openView(viewNo, next); }} onPageSize={(next) => { setVersionPageSize(next); setVersionPage(0); }} />
                 </>
               ) : null}
             </>
@@ -707,7 +710,7 @@ export function OrdersView() {
           <table className="small"><thead><tr><th>SKU</th><th>Qty</th><th>Harga satuan</th><th>Diskon / unit</th><th></th></tr></thead><tbody>
             {draft.lines.map((line, index) => (
               <tr key={index}>
-                <td><input list="sku-master" value={line.sku} onChange={(event) => setDraft({ ...draft, lines: draft.lines.map((item, i) => i === index ? { ...item, sku: event.target.value } : item) })} /></td>
+                <td><input list="sku-master" value={line.sku} onChange={(event) => { const sku = event.target.value; setDraft({ ...draft, lines: draft.lines.map((item, i) => i === index ? { ...item, sku } : item) }); if (sku.trim().length >= 2) api<{ rows: { sku: string; name: string }[] }>(`/api/products/search?q=${encodeURIComponent(sku)}&limit=20`).then((result) => setSkus(result.rows ?? [])).catch(() => undefined); }} /></td>
                 <td><input type="number" value={line.qty} onChange={(event) => setDraft({ ...draft, lines: draft.lines.map((item, i) => i === index ? { ...item, qty: event.target.value } : item) })} /></td>
                 <td><input type="number" value={line.unitPrice} onChange={(event) => setDraft({ ...draft, lines: draft.lines.map((item, i) => i === index ? { ...item, unitPrice: event.target.value } : item) })} /></td>
                 <td><input type="number" value={line.unitDiskon} onChange={(event) => setDraft({ ...draft, lines: draft.lines.map((item, i) => i === index ? { ...item, unitDiskon: event.target.value } : item) })} /></td>

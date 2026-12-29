@@ -7,6 +7,8 @@ export type SyncLogQuery = {
   pageSize: number;
   q?: string;
   action?: string;
+  from?: string;
+  to?: string;
 };
 
 export type SyncLogPage = {
@@ -47,6 +49,8 @@ export function parseSyncLogQuery(params: URLSearchParams): SyncLogQuery & { pre
     pageSize,
     q: (params.get("q") ?? "").trim(),
     action: (SYNC_LOG_ACTIONS as readonly string[]).includes(action) ? action : "",
+    from: (params.get("from") ?? "").trim(),
+    to: (params.get("to") ?? "").trim(),
   };
 }
 

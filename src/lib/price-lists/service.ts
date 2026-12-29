@@ -15,7 +15,9 @@ import type {
   PriceListType,
   SalesChannel,
 } from "@/lib/price-lists/model";
-import { listCatalog, listProducts } from "@/lib/products/service";
+import { listCatalog, listProducts, productsBySkus, searchProducts as searchMasterProducts } from "@/lib/products/service";
+import { escapeIlike, rangeOf } from "@/lib/list-page";
+import type { PriceListFilter } from "@/lib/price-lists/model";
 
 export const PRICE_LIST_MIGRATION = "supabase/migrations/0038_aj34_price_list_channels.sql";
 export const CHANNEL_OVERRIDE_MIGRATION = "supabase/migrations/0044_channel_acos_qty_voucher.sql";
@@ -186,11 +188,26 @@ export async function productInfo(): Promise<Map<string, ProductInfo>> {
   }]));
 }
 
+async function productInfoFor(skus: string[]): Promise<Map<string, ProductInfo>> {
+  const unique = [...new Set(skus.filter(Boolean))];
+  if (!unique.length) return new Map();
+  const rows = await productsBySkus(unique);
+  return new Map(rows.map((row) => [row.sku, {
+    sku: row.sku,
+    name: row.name,
+    hpp: row.hpp == null ? null : hppInclusive(row.hpp),
+    categoryId: row.categoryId,
+    active: row.active,
+  }]));
+}
+
 export async function searchProducts(query: string): Promise<ProductInfo[]> {
-  const q = query.trim().toLowerCase().slice(0, 80);
+  const q = query.trim().slice(0, 80);
   if (!q) return [];
-  const all = [...(await productInfo()).values()].filter((row) => row.active);
-  return all.filter((row) => row.sku.toLowerCase().includes(q) || row.name.toLowerCase().includes(q)).slice(0, 20);
+  const hits = await searchMasterProducts(q, 20);
+  if (!hits.length) return [];
+  const info = await productInfoFor(hits.map((hit) => hit.sku));
+  return hits.map((hit) => info.get(hit.sku) ?? { sku: hit.sku, name: hit.name, hpp: null, categoryId: null, active: true }).filter((row) => row.active);
 }
 
 const HEADER_COLUMNS = "id, type, name, component_type, sku, category_id, hpp, hpp_includes_ppn, srp, target_margin_pct, note, store_discount_mode, store_discount_value, acos_mode, acos_value, affiliate_pct, packing_per_order, voucher_discount_pct, voucher_max_discount, voucher_min_spend, voucher_platform_pct, voucher_seller_pct, ignore_voucher, qty_mode, quantity, exclude_ppn, created_at, created_by, updated_at, updated_by, deleted_at";
@@ -235,6 +252,38 @@ function mapHeader(row: Record<string, unknown>, categories: Map<string, string>
 
 async function categoryNames(): Promise<Map<string, string>> {
   return new Map((await listCatalog("categories")).map((item) => [item.id, item.name]));
+}
+
+export async function pagePriceLists(type: PriceListType, filter: PriceListFilter & { page: number; pageSize: number; idsOnly?: boolean }): Promise<{ rows: PriceListSummary[]; ids: string[]; total: number; page: number; pageSize: number }> {
+  const names = await categoryNames();
+  const { from, to } = rangeOf(filter.page, filter.pageSize);
+  let request = client().from("price_lists").select(HEADER_COLUMNS, { count: "exact" }).eq("type", type).order("updated_at", { ascending: false }).order("id");
+  if (filter.status === "active") request = request.is("deleted_at", null);
+  if (filter.status === "deleted") request = request.not("deleted_at", "is", null);
+  if (filter.categoryId === "none") request = request.is("category_id", null);
+  else if (filter.categoryId) request = request.eq("category_id", filter.categoryId);
+  const needle = filter.q.trim();
+  if (needle) {
+    const safe = escapeIlike(needle).replace(/,/g, "");
+    request = request.or(`name.ilike.%${safe}%,note.ilike.%${safe}%,sku.ilike.%${safe}%`);
+  }
+  if (filter.idsOnly) {
+    const { data, error } = await request;
+    if (error) fail(error, "membaca price list");
+    const ids = ((data ?? []) as Record<string, unknown>[]).map((row) => String(row.id));
+    return { rows: [], ids, total: ids.length, page: 0, pageSize: ids.length || filter.pageSize };
+  }
+  const { data, error, count } = await request.range(from, to);
+  if (error) fail(error, "membaca price list");
+  const rows = ((data ?? []) as Record<string, unknown>[]).map((row) => {
+    const header = mapHeader(row, names);
+    return {
+      id: header.id, type: header.type, name: header.name, note: header.note, sku: header.sku, componentType: header.componentType,
+      categoryId: header.categoryId, categoryName: header.categoryName, active: header.active,
+      updatedAt: header.updatedAt, updatedBy: header.updatedBy, createdBy: header.createdBy,
+    };
+  });
+  return { rows, ids: rows.map((row) => row.id), total: count ?? rows.length, page: filter.page, pageSize: filter.pageSize };
 }
 
 export async function listPriceLists(type: PriceListType): Promise<PriceListSummary[]> {

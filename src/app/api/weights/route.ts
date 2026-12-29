@@ -11,10 +11,13 @@ import { listProducts } from "@/lib/products/service";
 
 const EMPTY_AFFECTED: BundleAffectedOrders = { orders: 0, firstDay: null, lastDay: null };
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     await requirePermission("weights.manage");
+    const url = new URL(request.url);
     const store = await getStore();
+    const allPeriod = url.searchParams.get("period") === "all";
+    const range = allPeriod ? undefined : { from: url.searchParams.get("from"), to: url.searchParams.get("to") };
     const [components, reviews, placeholders] = await Promise.all([
       store.listBundleComponents().catch((error: unknown) => {
         const message = error instanceof Error ? error.message : "";
@@ -22,15 +25,40 @@ export async function GET() {
         throw error;
       }),
       store.listReviews(),
-      store.listBundlePlaceholders().catch(() => []),
+      store.listBundlePlaceholders(range).catch(() => []),
     ]);
     const bundles = groupBundles(components);
     const known = new Set(bundles.map((row) => row.bundleSku));
+    const openPlaceholders = placeholders.filter((row) => !known.has(row.bundleSku));
+    const filter = url.searchParams.get("filter") ?? "";
+    const shown = [
+      ...bundles.map((row) => ({ ...row, placeholder: false, orders: 0, firstDay: null as string | null, lastDay: null as string | null, suggest: [] as string[] })),
+      ...openPlaceholders.map((item) => ({
+        bundleSku: item.bundleSku, confirmedAt: null, updatedAt: null, needsReview: false, weightBasis: null, components: [],
+        placeholder: true, orders: item.orders, firstDay: item.firstDay, lastDay: item.lastDay, suggest: item.componentSkus,
+      })),
+    ].sort((a, b) => a.bundleSku.localeCompare(b.bundleSku, "id")).filter((row) => {
+      if (filter === "semua" || !filter) return true;
+      if (filter === "cek") return row.needsReview;
+      if (filter === "belum") return !row.needsReview && (row.placeholder || row.confirmedAt == null);
+      return !row.placeholder && row.confirmedAt != null && !row.needsReview;
+    });
+    const paged = url.searchParams.has("page") || url.searchParams.has("pageSize") || url.searchParams.has("limit");
+    const page = Math.max(0, Number(url.searchParams.get("page") ?? 0) || 0);
+    const pageSize = Math.max(1, Number(url.searchParams.get("pageSize") ?? url.searchParams.get("limit") ?? 25) || 25);
+    const pageRows = paged ? shown.slice(page * pageSize, page * pageSize + pageSize) : shown;
+    const pageSkus = new Set(pageRows.map((row) => row.bundleSku));
     return NextResponse.json({
-      bundles,
+      bundles: pageRows.filter((row) => !row.placeholder).map((row) => bundles.find((item) => item.bundleSku === row.bundleSku)).filter(Boolean),
+      rows: pageRows,
+      total: shown.length,
+      page,
+      pageSize,
       autoCount: bundles.filter((row) => row.needsReview).length,
+      pendingCount: openPlaceholders.length + bundles.filter((row) => row.confirmedAt == null && !row.needsReview).length,
       reviews: openBobotReviewsWithoutComponents(reviews, known),
-      placeholders: placeholders.filter((row) => !known.has(row.bundleSku)),
+      placeholders: pageRows.filter((row) => row.placeholder).map((row) => openPlaceholders.find((item) => item.bundleSku === row.bundleSku)).filter(Boolean),
+      pageSkus: [...pageSkus],
     });
   } catch (error) {
     return fail(error);

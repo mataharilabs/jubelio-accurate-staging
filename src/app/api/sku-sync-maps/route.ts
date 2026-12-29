@@ -1,12 +1,14 @@
 import { NextResponse } from "next/server";
 import { recordAudit } from "@/lib/access/store";
 import { fail, requirePermission } from "@/lib/http";
-import { listSkuSyncMaps, saveSkuSyncMap, softDeleteSkuSyncMap } from "@/lib/products/sku-sync-map-store";
+import { pageSkuSyncMaps, saveSkuSyncMap, softDeleteSkuSyncMap } from "@/lib/products/sku-sync-map-store";
+import { parseListPage } from "@/lib/list-page";
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     await requirePermission("mappings.manage");
-    return NextResponse.json(await listSkuSyncMaps());
+    const paging = parseListPage(new URL(request.url).searchParams);
+    return NextResponse.json(await pageSkuSyncMaps(paging));
   } catch (error) {
     return fail(error);
   }

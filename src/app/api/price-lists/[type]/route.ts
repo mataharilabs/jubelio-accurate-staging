@@ -4,17 +4,35 @@ import { AppError } from "@/lib/errors";
 import { fail } from "@/lib/http";
 import { canChange, priceListAccess, requireChange, typeFromSegment } from "@/lib/price-lists/access";
 import { parsePriceListInput, PriceListInputError } from "@/lib/price-lists/model";
-import { getPriceList, listPriceLists, savePriceList, setPriceListDeleted } from "@/lib/price-lists/service";
+import { getPriceList, pagePriceLists, savePriceList, setPriceListDeleted } from "@/lib/price-lists/service";
+import { parseListPage } from "@/lib/list-page";
 
 type Params = { params: Promise<{ type: string }> };
 
-/** Search list (all rows of the type, filtered in the page). */
-export async function GET(_request: Request, context: Params) {
+/** Search list. Pagination, filter, and total run in the database. */
+export async function GET(request: Request, context: Params) {
   try {
     const type = typeFromSegment((await context.params).type);
     const access = await priceListAccess(type);
-    const rows = await listPriceLists(type);
-    return NextResponse.json({ rows: rows.map((row) => ({ ...row, canChange: canChange(access, type, row.createdBy) })), canCreate: access.canCreate });
+    const url = new URL(request.url);
+    const paging = parseListPage(url.searchParams);
+    const status = url.searchParams.get("status");
+    const result = await pagePriceLists(type, {
+      q: paging.q,
+      categoryId: url.searchParams.get("categoryId") ?? "",
+      status: status === "deleted" || status === "all" ? status : "active",
+      page: paging.page,
+      pageSize: paging.pageSize,
+      idsOnly: url.searchParams.get("idsOnly") === "1",
+    });
+    return NextResponse.json({
+      rows: result.rows.map((row) => ({ ...row, canChange: canChange(access, type, row.createdBy) })),
+      ids: result.ids,
+      total: result.total,
+      page: result.page,
+      pageSize: result.pageSize,
+      canCreate: access.canCreate,
+    });
   } catch (error) {
     return fail(error);
   }

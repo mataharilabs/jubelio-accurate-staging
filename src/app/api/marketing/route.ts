@@ -3,8 +3,10 @@ import { recordAudit } from "@/lib/access/store";
 import { actorLabel, requireMarketing } from "@/lib/marketing/access";
 import { marketingStoreChoices } from "@/lib/marketing/catalog";
 import { wibMonth } from "@/lib/marketing/dates";
-import { listMarketing, softDeleteMarketing } from "@/lib/marketing/service";
+import { pageMarketing, softDeleteMarketing } from "@/lib/marketing/service";
 import { fail } from "@/lib/http";
+import { parseListPage } from "@/lib/list-page";
+import { metricsOf, sumMetrics } from "@/lib/marketing/metrics";
 
 export async function GET(request: Request) {
   try {
@@ -12,11 +14,59 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const month = url.searchParams.get("month") || wibMonth();
     const status = url.searchParams.get("status") === "deleted" || url.searchParams.get("status") === "all" ? url.searchParams.get("status") as "deleted" | "all" : "active";
-    const [rows, stores] = await Promise.all([
-      listMarketing({ month, status }),
+    const paging = parseListPage(url.searchParams);
+    const [page, stores] = await Promise.all([
+      pageMarketing({
+        month,
+        status,
+        q: paging.q,
+        store: url.searchParams.get("store") ?? "",
+        platform: url.searchParams.get("platform") ?? "",
+        source: url.searchParams.get("source") ?? "",
+        page: paging.page,
+        pageSize: paging.pageSize,
+      }),
       marketingStoreChoices(),
     ]);
-    return NextResponse.json({ rows, stores, month, status });
+    const cards = [...page.monthRows.reduce((map, row) => {
+      const current = map.get(row.storeName) ?? { storeName: row.storeName, spend: 0, count: 0, platforms: new Set<string>() };
+      current.spend += row.spend;
+      current.count += 1;
+      current.platforms.add(row.platform);
+      map.set(row.storeName, current);
+      return map;
+    }, new Map<string, { storeName: string; spend: number; count: number; platforms: Set<string> }>()).values()]
+      .map((card) => ({ ...card, platforms: [...card.platforms] }))
+      .sort((a, b) => b.spend - a.spend);
+    const filtered = page.monthRows.filter((row) => {
+      if (url.searchParams.get("store") && row.storeName !== url.searchParams.get("store")) return false;
+      if (url.searchParams.get("platform") && row.platform !== url.searchParams.get("platform")) return false;
+      if (url.searchParams.get("source") && row.source !== url.searchParams.get("source")) return false;
+      const needle = paging.q.toLowerCase();
+      if (!needle) return true;
+      return `${row.campaign} ${row.storeName} ${row.platform} ${row.sourceFile}`.toLowerCase().includes(needle);
+    });
+    const groups = [...filtered.reduce((map, row) => {
+      const key = `${row.storeName}\u0000${row.platform}`;
+      map.set(key, [...(map.get(key) ?? []), row]);
+      return map;
+    }, new Map<string, typeof filtered>()).entries()].map(([key, items]) => {
+      const [storeName, platformName] = key.split("\u0000");
+      const totals = sumMetrics(items);
+      return { storeName, platform: platformName, count: items.length, totals, metrics: metricsOf(totals) };
+    }).sort((a, b) => b.totals.spend - a.totals.spend);
+    const totals = sumMetrics(filtered);
+    return NextResponse.json({
+      rows: page.rows,
+      total: page.total,
+      page: page.page,
+      pageSize: page.pageSize,
+      stores,
+      month,
+      status,
+      cards,
+      summary: { groups, totals, metrics: metricsOf(totals), spend: totals.spend },
+    });
   } catch (error) {
     return fail(error);
   }

@@ -69,10 +69,12 @@ export interface SyncJobStore {
   recent(limit: number): Promise<{ jobs: SyncJob[]; items: SyncJobItem[] }>;
   /** Newest first. page is 0-based. Items belong only to the jobs on this page. */
   listPage(page: number, pageSize: number): Promise<{ jobs: SyncJob[]; items: SyncJobItem[]; total: number }>;
+  listItems(jobId: string, page: number, pageSize: number): Promise<{ items: SyncJobItem[]; total: number; page: number; pageSize: number }>;
   /** Jobs with status queued or running. */
   openCount(): Promise<number>;
   /** Orders waiting or running in any job. The Sinkron page greys them out. */
   openNos(): Promise<string[]>;
+  openNosAmong(nos: string[]): Promise<string[]>;
   /** An open job nobody holds (never started, or its worker died). */
   hasClaimable(): Promise<boolean>;
 }
@@ -221,23 +223,30 @@ class SupabaseSyncJobs implements SyncJobStore {
     const { data, error } = await this.sb.from("sync_jobs").select("*").order("created_at", { ascending: false }).limit(limit);
     if (error) explain(error, "membaca job sync");
     const jobs = ((data ?? []) as Row[]).map(jobFrom);
-    if (!jobs.length) return { jobs, items: [] };
-    const items = await this.sb.from("sync_job_items").select("*").in("job_id", jobs.map((job) => job.id)).order("position").limit(5000);
-    if (items.error) explain(items.error, "membaca pesanan job sync");
-    return { jobs, items: ((items.data ?? []) as Row[]).map(itemFrom) };
+    const items: SyncJobItem[] = [];
+    for (const job of jobs) items.push(...(await this.listItems(job.id, 0, 25)).items);
+    return { jobs, items };
   }
 
   async listPage(page: number, pageSize: number) {
     const safePage = Math.max(0, page);
     const safeSize = Math.max(1, pageSize);
     const from = safePage * safeSize;
-    const { data, error, count } = await this.sb.from("sync_jobs").select("*", { count: "exact" }).order("created_at", { ascending: false }).range(from, from + safeSize - 1);
+    const { data, error, count } = await this.sb.from("sync_jobs").select("*", { count: "exact" }).order("created_at", { ascending: false }).order("id", { ascending: false }).range(from, from + safeSize - 1);
     if (error) explain(error, "membaca job sync");
     const jobs = ((data ?? []) as Row[]).map(jobFrom);
-    if (!jobs.length) return { jobs, items: [], total: count ?? 0 };
-    const items = await this.sb.from("sync_job_items").select("*").in("job_id", jobs.map((job) => job.id)).order("position").limit(5000);
-    if (items.error) explain(items.error, "membaca pesanan job sync");
-    return { jobs, items: ((items.data ?? []) as Row[]).map(itemFrom), total: count ?? jobs.length };
+    const items: SyncJobItem[] = [];
+    for (const job of jobs) items.push(...(await this.listItems(job.id, 0, 25)).items);
+    return { jobs, items, total: count ?? jobs.length };
+  }
+
+  async listItems(jobId: string, page: number, pageSize: number) {
+    const safePage = Math.max(0, page);
+    const safeSize = Math.max(1, pageSize);
+    const from = safePage * safeSize;
+    const { data, error, count } = await this.sb.from("sync_job_items").select("*", { count: "exact" }).eq("job_id", jobId).order("position").order("no_pesanan").range(from, from + safeSize - 1);
+    if (error) explain(error, "membaca pesanan job sync");
+    return { items: ((data ?? []) as Row[]).map(itemFrom), total: count ?? 0, page: safePage, pageSize: safeSize };
   }
 
   async openCount() {
@@ -247,7 +256,15 @@ class SupabaseSyncJobs implements SyncJobStore {
   }
 
   async openNos() {
-    const { data, error } = await this.sb.from("sync_job_items").select("no_pesanan").in("status", ["queued", "running"]).limit(10000);
+    const { data, error } = await this.sb.from("sync_job_items").select("no_pesanan").in("status", ["queued", "running"]).limit(500);
+    if (error) explain(error, "membaca antrean job sync");
+    return ((data ?? []) as Row[]).map((row) => str(row.no_pesanan));
+  }
+
+  async openNosAmong(nos: string[]) {
+    const unique = [...new Set(nos.filter(Boolean))];
+    if (!unique.length) return [];
+    const { data, error } = await this.sb.from("sync_job_items").select("no_pesanan").in("status", ["queued", "running"]).in("no_pesanan", unique);
     if (error) explain(error, "membaca antrean job sync");
     return ((data ?? []) as Row[]).map((row) => str(row.no_pesanan));
   }
@@ -396,8 +413,9 @@ export class MemorySyncJobs implements SyncJobStore {
 
   async recent(limit: number) {
     const jobs = [...this.jobs].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit).map((job) => structuredClone(job));
-    const ids = new Set(jobs.map((job) => job.id));
-    return { jobs, items: this.items.filter((item) => ids.has(item.jobId)).map((item) => ({ ...item })) };
+    const items: SyncJobItem[] = [];
+    for (const job of jobs) items.push(...(await this.listItems(job.id, 0, 25)).items);
+    return { jobs, items };
   }
 
   async listPage(page: number, pageSize: number) {
@@ -405,8 +423,16 @@ export class MemorySyncJobs implements SyncJobStore {
     const safeSize = Math.max(1, pageSize);
     const sorted = [...this.jobs].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
     const jobs = sorted.slice(safePage * safeSize, safePage * safeSize + safeSize).map((job) => structuredClone(job));
-    const ids = new Set(jobs.map((job) => job.id));
-    return { jobs, items: this.items.filter((item) => ids.has(item.jobId)).map((item) => ({ ...item })), total: sorted.length };
+    const items: SyncJobItem[] = [];
+    for (const job of jobs) items.push(...(await this.listItems(job.id, 0, 25)).items);
+    return { jobs, items, total: sorted.length };
+  }
+
+  async listItems(jobId: string, page: number, pageSize: number) {
+    const safePage = Math.max(0, page);
+    const safeSize = Math.max(1, pageSize);
+    const mine = this.items.filter((item) => item.jobId === jobId).sort((a, b) => a.position - b.position || a.noPesanan.localeCompare(b.noPesanan));
+    return { items: mine.slice(safePage * safeSize, safePage * safeSize + safeSize).map((item) => ({ ...item })), total: mine.length, page: safePage, pageSize: safeSize };
   }
 
   async openCount() {
@@ -415,6 +441,11 @@ export class MemorySyncJobs implements SyncJobStore {
 
   async openNos() {
     return this.items.filter((item) => item.status === "queued" || item.status === "running").map((item) => item.noPesanan);
+  }
+
+  async openNosAmong(nos: string[]) {
+    const wanted = new Set(nos);
+    return this.items.filter((item) => (item.status === "queued" || item.status === "running") && wanted.has(item.noPesanan)).map((item) => item.noPesanan);
   }
 
   async hasClaimable() {

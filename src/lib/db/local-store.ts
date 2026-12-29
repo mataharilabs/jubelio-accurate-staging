@@ -901,10 +901,12 @@ export class LocalStore implements DataStore {
     }
     this.persist();
   }
-  async geoOrderCounts(): Promise<GeoOrderCount[] | null> {
+  async geoOrderCounts(range?: { from?: string | null; to?: string | null }): Promise<GeoOrderCount[] | null> {
     const map = new Map<string, GeoOrderCount>();
     for (const version of this.db.versions) {
       if (!version.isCurrent || (version.dataStatus ?? "active") !== "active") continue;
+      if (range?.from && version.day < range.from) continue;
+      if (range?.to && version.day > range.to) continue;
       const province = version.province ?? "";
       const city = version.city ?? "";
       const key = `${province}\u0000${city}`;
@@ -914,9 +916,14 @@ export class LocalStore implements DataStore {
     }
     return [...map.values()];
   }
-  async listBundlePlaceholders(): Promise<BundlePlaceholder[]> {
+  async listBundlePlaceholders(range?: { from?: string | null; to?: string | null }): Promise<BundlePlaceholder[]> {
     const existing = new Set((this.db.bundleComponents ?? []).map((row) => row.bundleSku));
-    return summarizeMissingBundles(this.currentBundleLines(), existing);
+    const lines = this.currentBundleLines().filter((line) => {
+      if (range?.from && (line.day ?? "") < range.from) return false;
+      if (range?.to && (line.day ?? "") > range.to) return false;
+      return true;
+    });
+    return summarizeMissingBundles(lines, existing);
   }
   async bundleAffectedOrders(bundleSkus: string[]): Promise<BundleAffectedOrders> {
     return affectedBundleOrders(this.currentBundleLines(), bundleSkus);
@@ -962,8 +969,13 @@ export class LocalStore implements DataStore {
     return this.db.syncLogs ?? [];
   }
 
-  async listSyncLogPage(query: { page: number; pageSize: number; q?: string; action?: string }) {
-    const rows = (this.db.syncLogs ?? []) as SyncLogRow[];
+  async listSyncLogPage(query: { page: number; pageSize: number; q?: string; action?: string; from?: string; to?: string }) {
+    const rows = ((this.db.syncLogs ?? []) as SyncLogRow[]).filter((row) => {
+      const day = row.at.slice(0, 10);
+      if (query.from && day < query.from) return false;
+      if (query.to && day > query.to) return false;
+      return true;
+    });
     return { ...pageSyncLog(rows, query), lastSync: lastSyncFrom(rows) };
   }
 

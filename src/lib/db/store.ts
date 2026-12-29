@@ -88,7 +88,7 @@ export interface DataStore {
   applyReturn(noPesanan: string, input: { status: string; returnCase: 1 | 2 | 3 | null; lost: { sku: string; qty: number }[] }, by: string): Promise<void>;
   logSync(entry: { actor: string | null; action: "sync" | "ignore" | "blocked"; noPesanan: string; note?: string }): Promise<void>;
   listSyncLog(): Promise<{ at: string; actor: string | null; action: string; noPesanan: string; note: string }[]>;
-  listSyncLogPage(query: { page: number; pageSize: number; q?: string; action?: string }): Promise<{ log: { at: string; actor: string | null; action: string; noPesanan: string; note: string }[]; total: number; page: number; pageSize: number; lastSync: { at: string; actor: string | null } | null }>;
+  listSyncLogPage(query: { page: number; pageSize: number; q?: string; action?: string; from?: string; to?: string }): Promise<{ log: { at: string; actor: string | null; action: string; noPesanan: string; note: string }[]; total: number; page: number; pageSize: number; lastSync: { at: string; actor: string | null } | null }>;
   importCleanLines(lines: CleanLine[], filename: string, source: "clean" | "sample", by: string | null, duplicate?: "overwrite" | "skip"): Promise<ImportResult>;
   importRawLines(lines: CleanLine[], cancels: { noPesanan: string; status: string; day: string | null; tanggal: string | null }[], filename: string, by: string | null, range: { from: string | null; to: string | null }, source?: "raw" | "api", duplicate?: "overwrite" | "skip"): Promise<ImportResult>;
   syncReview(days: string[]): Promise<SyncReviewRow[]>;
@@ -136,9 +136,9 @@ export interface DataStore {
    * Current active orders grouped by the province and city stored on the version.
    * Null when the lookup is unavailable (the function is not installed yet).
    */
-  geoOrderCounts(): Promise<GeoOrderCount[] | null>;
+  geoOrderCounts(range?: { from?: string | null; to?: string | null }): Promise<GeoOrderCount[] | null>;
   /** Paket on current lines with missing_weight that have no bundle_components row yet. */
-  listBundlePlaceholders(): Promise<BundlePlaceholder[]>;
+  listBundlePlaceholders(range?: { from?: string | null; to?: string | null }): Promise<BundlePlaceholder[]>;
   /** Current orders whose bundle_key starts with one of the paket SKUs. */
   bundleAffectedOrders(bundleSkus: string[]): Promise<BundleAffectedOrders>;
   getSettings(): Promise<AppSettings>;

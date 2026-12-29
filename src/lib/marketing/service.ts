@@ -153,6 +153,42 @@ export async function listMarketing(filter: MarketingFilter): Promise<MarketingR
   return sortRows(rows.filter((row) => row.periodStart <= end && row.periodEnd >= start));
 }
 
+export async function pageMarketing(filter: MarketingFilter & { q?: string; store?: string; platform?: string; source?: string; page: number; pageSize: number }): Promise<{
+  rows: MarketingRecord[];
+  monthRows: MarketingRecord[];
+  total: number;
+  page: number;
+  pageSize: number;
+}> {
+  const start = `${filter.month}-01`;
+  const end = monthEnd(filter.month);
+  let monthRows: MarketingRecord[];
+  if (!supabaseConfigured()) {
+    monthRows = await listMarketing(filter);
+  } else {
+    const data = await eachPage(async (from, to) => {
+      let query = client().from("marketing_spend").select("*").lte("period_start", end).gte("period_end", start).order("period_start", { ascending: true }).order("line_no", { ascending: true }).order("id", { ascending: true });
+      if (filter.status === "active") query = query.is("deleted_at", null);
+      if (filter.status === "deleted") query = query.not("deleted_at", "is", null);
+      const { data: page, error } = await query.range(from, to);
+      if (error) schemaOrFail(error, "membaca marketing spending");
+      return (page ?? []) as Record<string, unknown>[];
+    });
+    monthRows = sortRows(data.map(fromRemote));
+  }
+  const needle = (filter.q ?? "").trim().toLowerCase();
+  const filtered = monthRows.filter((row) => {
+    if (filter.store && row.storeName !== filter.store) return false;
+    if (filter.platform && row.platform !== filter.platform) return false;
+    if (filter.source && row.source !== filter.source) return false;
+    if (!needle) return true;
+    return `${row.campaign} ${row.storeName} ${row.platform} ${row.sourceFile}`.toLowerCase().includes(needle);
+  });
+  const size = Math.max(1, filter.pageSize);
+  const page = Math.max(0, filter.page);
+  return { rows: filtered.slice(page * size, page * size + size), monthRows, total: filtered.length, page, pageSize: size };
+}
+
 export async function listSpendStores(): Promise<string[]> {
   try {
     const rows = await loadRows("all");

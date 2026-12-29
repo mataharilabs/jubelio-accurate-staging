@@ -18,6 +18,7 @@ import { enqueueMessage, newlyFinished, pollDelayMs, type SyncJobsResponse } fro
 import { SyncJobsCard } from "@/components/sync-jobs-card";
 import { SyncLogTable } from "@/components/sync-log-table";
 import { rp } from "@/lib/format";
+import { defaultLast30Days, looksLikeOrderNo } from "@/lib/list-page";
 
 type SyncMeta = AppMeta & { salesPush?: boolean; accurateDatabaseId?: string };
 type QueueItem = { row: SyncReviewRow; intent: ReturnType<typeof accurateIntent>; why: string };
@@ -153,8 +154,10 @@ export function SyncView() {
   const [lastSync, setLastSync] = useState<SyncLogPage["lastSync"]>(null);
   const [q, setQ] = useState("");
   const [debouncedQ, setDebouncedQ] = useState("");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
+  const initialRange = defaultLast30Days();
+  const [from, setFrom] = useState(initialRange.from);
+  const [to, setTo] = useState(initialRange.to);
+  const [allPeriod, setAllPeriod] = useState(false);
   const [store, setStore] = useState("");
   const [channel, setChannel] = useState("");
   const [reason, setReason] = useState("");
@@ -191,8 +194,11 @@ export function SyncView() {
     setLoading(true);
     const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
     if (debouncedQ) params.set("q", debouncedQ);
-    if (from) params.set("from", from);
-    if (to) params.set("to", to);
+    if (allPeriod || looksLikeOrderNo(debouncedQ)) params.set("period", "all");
+    else {
+      if (from) params.set("from", from);
+      if (to) params.set("to", to);
+    }
     if (store) params.set("store", store);
     if (channel) params.set("channel", channel);
     if (reason) params.set("reason", reason);
@@ -244,7 +250,7 @@ export function SyncView() {
     } finally {
       if (id === requestRef.current) setLoading(false);
     }
-  }, [action, channel, debouncedQ, from, page, pageSize, reason, sort, store, to]);
+  }, [action, allPeriod, channel, debouncedQ, from, page, pageSize, reason, sort, store, to]);
 
   metaRef.current = meta;
   loadRef.current = load;
@@ -428,6 +434,7 @@ export function SyncView() {
       {error ? <div className="warnbox" style={{ marginBottom: 12 }}>{error}</div> : null}
       <SyncJobsCard jobs={jobs.jobs} items={jobs.items} nowMs={clock} failed={jobsFailed} otherActive={otherActive} />
       {message ? <div className="note" style={{ marginBottom: 12 }}>{message}</div> : null}
+      {!allPeriod && !looksLikeOrderNo(debouncedQ) ? <div className="note" style={{ marginBottom: 12 }}>Antrean menampilkan {from} s/d {to} (WIB). Pesanan lebih lama tetap ada: pilih Semua periode, atau cari nomor pesanannya.</div> : null}
       {meta && salesPush && databaseId ? <div className="note" style={{ marginBottom: 12 }}>Pengiriman penjualan aktif. Sync mengirim data ke Accurate, database <b>{databaseLabel}</b>.</div> : null}
       {meta && salesPush && !databaseId ? <div className="warnbox" style={{ marginBottom: 12 }}>Pengiriman penjualan aktif, tetapi ID database Accurate kosong. Isi database di Koneksi Accurate sebelum sync.</div> : null}
       {meta && !salesPush ? <div className="warnbox" style={{ marginBottom: 12 }}>Pengiriman jual, cancel, dan retur ke Accurate tetap ditahan sampai <b>ACCURATE_SALES_PUSH=enabled</b>. Tombol Sync tidak mengirim data selama guard itu mati.</div> : null}
@@ -435,6 +442,7 @@ export function SyncView() {
         <div className="f grow"><label>Cari</label><input value={q} placeholder="No pesanan, pelanggan…" onChange={(event) => { setQ(event.target.value); clearFilters(); }} /></div>
         <div className="f"><label>Dari</label><input type="date" value={from} onChange={(event) => { setFrom(event.target.value); clearFilters(); }} /></div>
         <div className="f"><label>Sampai</label><input type="date" value={to} onChange={(event) => { setTo(event.target.value); clearFilters(); }} /></div>
+        <div className="f"><label>&nbsp;</label><button type="button" className={`tog ${allPeriod ? "on" : ""}`} onClick={() => { setAllPeriod((value) => !value); clearFilters(); }}><i /><b>Semua periode</b></button></div>
         <div className="f"><label>Toko</label><select value={store} onChange={(event) => { setStore(event.target.value); clearFilters(); }}><option value="">Semua</option>{storeOptions.map((item) => <option key={item}>{item}</option>)}</select></div>
         <div className="f"><label>Channel</label><select value={channel} onChange={(event) => { setChannel(event.target.value); clearFilters(); }}><option value="">Semua</option>{channelOptions.map((item) => <option key={item}>{item}</option>)}</select></div>
         <div className="f"><label>Alasan</label><select value={reason} onChange={(event) => { setReason(event.target.value); clearFilters(); }}><option value="">Semua</option>{REASONS.map((item) => <option key={item}>{item}</option>)}</select></div>

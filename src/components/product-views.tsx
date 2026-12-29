@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { HppRefreshButton } from "@/components/hpp-refresh";
 import { ActionButton, reported, reportedOk, Spinner, TableShell } from "@/components/ui/feedback";
-import { Pager, useClientPage } from "@/components/ui/pager";
+import { Pager, useClientPage, usePageSize } from "@/components/ui/pager";
 import { api } from "@/lib/api-client";
 import { numId, rp } from "@/lib/format";
 
@@ -124,15 +124,22 @@ export function HppMaster() {
   const [addSku, setAddSku] = useState("");
   const [addCost, setAddCost] = useState("");
   const [skuChoices, setSkuChoices] = useState<Product[]>([]);
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize, pageReady] = usePageSize("hpp", 25);
+  const [total, setTotal] = useState(0);
+  const [pending, setPending] = useState(0);
 
-  async function load(nextConfirmed = confirmed, nextMonth = month, nextQ = q) {
+  async function load(nextConfirmed = confirmed, nextMonth = month, nextQ = q, nextPage = page, nextSize = pageSize) {
     setLoading(true);
     try {
-      const params = new URLSearchParams({ q: nextQ, dataStatus: "active" });
+      const params = new URLSearchParams({ q: nextQ, page: String(nextPage), pageSize: String(nextSize) });
       if (nextMonth) params.set("month", nextMonth);
       if (nextConfirmed) params.set("confirmed", nextConfirmed);
-      const result = await api<{ rows: Product[]; month: string }>(`/api/products?${params}`);
+      const result = await api<{ rows: Product[]; month: string; total: number; pending: number; page: number }>(`/api/products/hpp?${params}`);
       setRows(result.rows);
+      setTotal(result.total);
+      setPending(result.pending);
+      setPage(result.page);
       if (!nextMonth && result.month) setMonth(result.month.slice(0, 7));
     } finally {
       setLoading(false);
@@ -144,40 +151,38 @@ export function HppMaster() {
       setCanEdit(permissions.includes("products.manage"));
       setCanSync(permissions.includes("hpp.sync"));
     }).catch(() => undefined);
-    api<{ rows: Product[] }>("/api/products?dataStatus=active").then((result) => {
-      const pending = result.rows.some((row) => row.hpp == null);
-      const initial = pending ? "no" : "";
+    if (!pageReady) return;
+    api<{ pending: number }>("/api/products/hpp?confirmed=no&page=0&pageSize=25").then((result) => {
+      const initial = result.pending ? "no" : "";
       setConfirmed(initial);
-      return load(initial);
+      return load(initial, month, q, 0, pageSize);
     }).catch((error: Error) => setMessage(error.message));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [pageReady]);
 
-  const hppPage = useClientPage(rows, "hpp", 25);
-  const shown = hppPage.shown;
-  const pending = rows.filter((row) => row.hpp == null).length;
+  const shown = rows;
 
   return (
     <div>
       <div className="pagehead">
         <div className="desc">Nilai di tabel adalah DPP dari Accurate. Dashboard memakai HPP inkl. PPN = DPP × 1,11. SKU tanpa HPP bernilai 0 dan tanggal updated kosong.</div>
         <div className="actions">
-          {canEdit ? <button className="btn pri" onClick={() => { setAddOpen(true); setAddSku(""); setAddCost(""); api<{ rows: Product[] }>("/api/products?dataStatus=active").then((result) => setSkuChoices(result.rows)).catch((error: Error) => setMessage(error.message)); }}>Tambah</button> : null}
+          {canEdit ? <button className="btn pri" onClick={() => { setAddOpen(true); setAddSku(""); setAddCost(""); api<{ rows: Product[] }>("/api/products/search?limit=20").then((result) => setSkuChoices(result.rows)).catch((error: Error) => setMessage(error.message)); }}>Tambah</button> : null}
           {canSync ? <HppRefreshButton onDone={() => load()} /> : <span className="small mut">Sync HPP hanya untuk Super Admin dan Admin.</span>}
         </div>
       </div>
       {pending && confirmed !== "yes" ? <div className="pendbar"><b>{pending}</b> SKU belum dikonfirmasi pada saringan ini.</div> : null}
       {message ? <div className="note" style={{ marginBottom: 12 }}>{message}</div> : null}
       <div className="filterbar">
-        <div className="f grow"><label>Cari</label><input value={q} placeholder="SKU atau nama" onChange={(event) => setQ(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") load().catch((error: Error) => setMessage(error.message)); }} /></div>
+        <div className="f grow"><label>Cari</label><input value={q} placeholder="SKU atau nama" onChange={(event) => setQ(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { setPage(0); load(confirmed, month, q, 0).catch((error: Error) => setMessage(error.message)); } }} /></div>
         <div className="f"><label>Konfirmasi</label>
-          <select value={confirmed} onChange={(event) => { const value = event.target.value as "no" | "yes" | ""; setConfirmed(value); load(value).catch((error: Error) => setMessage(error.message)); }}>
+          <select value={confirmed} onChange={(event) => { const value = event.target.value as "no" | "yes" | ""; setConfirmed(value); setPage(0); load(value, month, q, 0).catch((error: Error) => setMessage(error.message)); }}>
             <option value="no">Belum dikonfirmasi</option>
             <option value="yes">Sudah dikonfirmasi</option>
             <option value="">Semua</option>
           </select>
         </div>
-        <div className="f"><label>Bulan</label><input type="month" value={month} onChange={(event) => { setMonth(event.target.value); load(confirmed, event.target.value).catch((error: Error) => setMessage(error.message)); }} /></div>
+        <div className="f"><label>Bulan</label><input type="month" value={month} onChange={(event) => { setMonth(event.target.value); setPage(0); load(confirmed, event.target.value, q, 0).catch((error: Error) => setMessage(error.message)); }} /></div>
       </div>
       <TableShell loading={loading}><div className="tscroll"><table>
         <thead><tr><th>SKU</th><th>Nama</th><th className="n">DPP</th><th className="n">HPP inkl. PPN</th><th>Sumber</th><th>Tgl Updated</th><th>Status</th><th></th></tr></thead>
@@ -194,13 +199,13 @@ export function HppMaster() {
           </tr>
         ))}</tbody>
       </table></div>
-      <Pager page={hppPage.page} pageSize={hppPage.pageSize} total={hppPage.total} shown={shown.length} onPage={hppPage.setPage} onPageSize={hppPage.setPageSize} />
+      <Pager page={page} pageSize={pageSize} total={total} shown={shown.length} onPage={(next) => { setPage(next); load(confirmed, month, q, next, pageSize).catch((error: Error) => setMessage(error.message)); }} onPageSize={(next) => { setPageSize(next); setPage(0); load(confirmed, month, q, 0, next).catch((error: Error) => setMessage(error.message)); }} />
       </TableShell>
       {addOpen ? <div className="modal-bg on"><div className="modal">
         <h2>Tambah HPP</h2>
         <div className="note">SKU harus sudah ada di Master Produk. Nilai yang diisi adalah DPP. Dashboard memakai DPP × 1,11. Menyimpan mengisi Tgl Updated (sumber Manual). Sync Accurate berikutnya menimpa nilai ini bila SKU ditemukan.</div>
         <div className="f mt"><label>SKU</label>
-          <input list="sku-hpp" value={addSku} onChange={(event) => setAddSku(event.target.value)} placeholder="Pilih SKU" />
+          <input list="sku-hpp" value={addSku} onChange={(event) => { const sku = event.target.value; setAddSku(sku); if (sku.trim().length >= 2) api<{ rows: Product[] }>(`/api/products/search?q=${encodeURIComponent(sku)}&limit=20`).then((result) => setSkuChoices(result.rows)).catch(() => undefined); }} placeholder="Pilih SKU" />
           <datalist id="sku-hpp">{skuChoices.map((row) => <option key={row.sku} value={row.sku}>{row.name}</option>)}</datalist>
         </div>
         <div className="f mt"><label>Bulan</label><input type="month" value={month} onChange={(event) => setMonth(event.target.value)} /></div>

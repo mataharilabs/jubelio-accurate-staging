@@ -269,12 +269,68 @@ export async function recordAudit(entry: Omit<AuditRecord, "id" | "at">) {
 }
 
 export async function listAudit(): Promise<AuditRecord[]> {
-  if (!supabaseConfigured()) return readFile().audit.slice(0, 200);
-  const { data, error } = await sb().from("audit_log").select("*").order("at", { ascending: false }).limit(200);
+  const page = await pageAudit({ page: 0, pageSize: 200 });
+  return page.rows;
+}
+
+export async function pageUsers(query: { page: number; pageSize: number; q?: string }): Promise<{ rows: UserRecord[]; total: number; page: number; pageSize: number }> {
+  const users = await listUsers();
+  const needle = (query.q ?? "").trim().toLowerCase();
+  const filtered = needle ? users.filter((user) => `${user.email} ${user.displayName} ${user.roleName}`.toLowerCase().includes(needle)) : users;
+  const size = Math.max(1, query.pageSize);
+  const page = Math.max(0, query.page);
+  if (!supabaseConfigured()) {
+    return { rows: filtered.slice(page * size, page * size + size), total: filtered.length, page, pageSize: size };
+  }
+  const from = page * size;
+  let request = sb().from("app_users").select("id,email,display_name,role_id,active,roles(name)", { count: "exact" }).order("email").order("id");
+  if (needle) request = request.or(`email.ilike.%${needle.replace(/[%_,]/g, "")}%,display_name.ilike.%${needle.replace(/[%_,]/g, "")}%`);
+  const { data, error, count } = await request.range(from, from + size - 1);
+  if (error) fail(error, "membaca pengguna");
+  const rows = (data ?? []).map((row) => {
+    const roles = row.roles as { name?: string } | { name?: string }[] | null;
+    const roleName = Array.isArray(roles) ? roles[0]?.name ?? "" : roles?.name ?? "";
+    return { id: String(row.id), email: String(row.email), displayName: String(row.display_name ?? ""), roleId: String(row.role_id), roleName, active: Boolean(row.active) };
+  });
+  return { rows, total: count ?? rows.length, page, pageSize: size };
+}
+
+export async function pageRoles(query: { page: number; pageSize: number }): Promise<{ rows: RoleRecord[]; total: number; page: number; pageSize: number }> {
+  const roles = await listRoles();
+  const size = Math.max(1, query.pageSize);
+  const page = Math.max(0, query.page);
+  return { rows: roles.slice(page * size, page * size + size), total: roles.length, page, pageSize: size };
+}
+
+export async function pageAudit(query: { page: number; pageSize: number; from?: string; to?: string; actor?: string }): Promise<{ rows: AuditRecord[]; total: number; page: number; pageSize: number }> {
+  const size = Math.max(1, Math.min(200, query.pageSize));
+  const page = Math.max(0, query.page);
+  if (!supabaseConfigured()) {
+    const actor = (query.actor ?? "").trim().toLowerCase();
+    const filtered = readFile().audit.filter((row) => {
+      const day = row.at.slice(0, 10);
+      if (query.from && day < query.from) return false;
+      if (query.to && day > query.to) return false;
+      if (actor && !row.actorEmail.toLowerCase().includes(actor)) return false;
+      return true;
+    });
+    return { rows: filtered.slice(page * size, page * size + size), total: filtered.length, page, pageSize: size };
+  }
+  const from = page * size;
+  let request = sb().from("audit_log").select("*", { count: "exact" }).order("at", { ascending: false }).order("id", { ascending: false });
+  if (query.from) request = request.gte("at", `${query.from}T00:00:00+07:00`);
+  if (query.to) request = request.lte("at", `${query.to}T23:59:59+07:00`);
+  if (query.actor?.trim()) request = request.ilike("actor_email", `%${query.actor.trim().replace(/[%_,]/g, "")}%`);
+  const { data, error, count } = await request.range(from, from + size - 1);
   if (error) fail(error, "membaca audit");
-  return (data ?? []).map((row) => ({
-    id: String(row.id), at: String(row.at), actorEmail: String(row.actor_email), action: String(row.action), entity: String(row.entity), entityId: row.entity_id ? String(row.entity_id) : null, before: row.before, after: row.after,
-  }));
+  return {
+    rows: (data ?? []).map((row) => ({
+      id: String(row.id), at: String(row.at), actorEmail: String(row.actor_email), action: String(row.action), entity: String(row.entity), entityId: row.entity_id ? String(row.entity_id) : null, before: row.before, after: row.after,
+    })),
+    total: count ?? 0,
+    page,
+    pageSize: size,
+  };
 }
 
 export type OutboundChannel = { deliver(notice: { kind: string; title: string; body: string; data: Record<string, unknown> }): Promise<void> };

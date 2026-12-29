@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { ActionButton, reported, reportedOk, TableShell } from "@/components/ui/feedback";
-import { Pager, useClientPage } from "@/components/ui/pager";
+import { Pager, usePageSize } from "@/components/ui/pager";
 import { api } from "@/lib/api-client";
 import { mapSummary, type SkuSyncMap } from "@/lib/products/sku-sync-map";
 
@@ -52,24 +52,23 @@ export function SkuSyncMapView() {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize, pageReady] = usePageSize("sku-sync-map", 25);
+  const [total, setTotal] = useState(0);
 
-  async function load() {
+  async function load(nextPage = page, nextSize = pageSize, nextQ = query) {
     setLoading(true);
     try {
-      setRows(await api<SkuSyncMap[]>("/api/sku-sync-maps"));
+      const result = await api<{ rows: SkuSyncMap[]; total: number; page: number }>(`/api/sku-sync-maps?page=${nextPage}&pageSize=${nextSize}&q=${encodeURIComponent(nextQ)}`);
+      setRows(result.rows);
+      setTotal(result.total);
+      setPage(result.page);
     } finally {
       setLoading(false);
     }
   }
 
-  useEffect(() => { load().catch((error: Error) => setMessage(error.message)); }, []);
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return rows;
-    return rows.filter((row) => `${row.sku} ${row.accurateSku} ${row.costSourceSku ?? ""} ${row.notes}`.toLowerCase().includes(q));
-  }, [rows, query]);
-  const page = useClientPage(filtered, "sku-sync-map", 25);
+  useEffect(() => { if (pageReady) load(0, pageSize).catch((error: Error) => setMessage(error.message)); }, [pageReady]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function save() {
     if (!draft) return;
@@ -120,7 +119,7 @@ export function SkuSyncMapView() {
       <div className="filterbar">
         <div className="f">
           <label>Cari SKU</label>
-          <input value={query} placeholder="SKU Web, SKU Accurate, atau sumber HPP" onChange={(event) => { setQuery(event.target.value); page.setPage(0); }} />
+          <input value={query} placeholder="SKU Web, SKU Accurate, atau sumber HPP" onChange={(event) => { setQuery(event.target.value); }} onKeyDown={(event) => { if (event.key === "Enter") { setPage(0); load(0, pageSize, query).catch((error: Error) => setMessage(error.message)); } }} />
         </div>
         <button className="btn pri sm" onClick={() => setDraft(blankDraft())}>+ Mapping SKU</button>
       </div>
@@ -164,7 +163,7 @@ export function SkuSyncMapView() {
             </tr>
           </thead>
           <tbody>
-            {page.shown.map((row) => (
+            {rows.map((row) => (
               <tr key={row.sku}>
                 <td data-label="SKU Web">{row.sku}</td>
                 <td data-label="SKU Accurate">{row.accurateSku}</td>
@@ -183,7 +182,7 @@ export function SkuSyncMapView() {
             ))}
           </tbody>
         </table>
-        <Pager page={page.page} pageSize={page.pageSize} total={page.total} shown={page.shown.length} onPage={page.setPage} onPageSize={page.setPageSize} />
+        <Pager page={page} pageSize={pageSize} total={total} shown={rows.length} onPage={(next) => { setPage(next); load(next).catch((error: Error) => setMessage(error.message)); }} onPageSize={(next) => { setPageSize(next); setPage(0); load(0, next).catch((error: Error) => setMessage(error.message)); }} />
       </TableShell>
     </div>
   );

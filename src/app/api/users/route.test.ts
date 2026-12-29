@@ -192,7 +192,7 @@ describe("POST /api/users invite", () => {
     db.roles[0].permissions = ["dashboard.view"];
     const created = await post({ email: "new.user@example.com", roleId: "role-super", active: true });
     const resent = await post({ email: "admin@example.com", invite: true });
-    const listed = await GET();
+    const listed = await GET(new Request("https://internal.example/api/users"));
     expect(created.status).toBe(403);
     expect(resent.status).toBe(403);
     expect(listed.status).toBe(403);
@@ -333,7 +333,7 @@ describe("POST /api/users invite", () => {
 
   it("keeps users and roles when Auth status cannot be loaded", async () => {
     listAuthUsers.mockResolvedValue({ data: { users: [] }, error: { message: "unavailable", status: 500 } });
-    const response = await GET();
+    const response = await GET(new Request("https://internal.example/api/users"));
     expect(response.status).toBe(200);
     const body = await response.json() as { users: { email: string; authStatus?: string }[]; roles: unknown[] };
     expect(body.roles.length).toBeGreaterThan(0);
@@ -366,7 +366,7 @@ describe("POST /api/users invite", () => {
       },
       error: null,
     });
-    const response = await GET();
+    const response = await GET(new Request("https://internal.example/api/users"));
     expect(response.status).toBe(200);
     const body = await response.json() as { users: { email: string; authStatus: "none" | "invited" | "signed_in" | "account"; lastSignInAt: string | null }[] };
     const byEmail = Object.fromEntries(body.users.map((user) => [user.email, user]));

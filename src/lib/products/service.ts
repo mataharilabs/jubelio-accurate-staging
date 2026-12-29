@@ -227,6 +227,19 @@ export async function listProducts(query: ProductQuery = {}): Promise<ProductRow
   return rows.filter((row) => matchesProductQuery(row, query, ordered));
 }
 
+export async function productsBySkus(skus: string[], month = wibMonth()): Promise<ProductRow[]> {
+  const unique = [...new Set(skus.map((sku) => sku.trim()).filter(Boolean))];
+  if (!unique.length) return [];
+  const period = monthStart(month || wibMonth());
+  if (!supabaseConfigured()) {
+    const db = readFile();
+    return db.products.filter((row) => unique.includes(row.sku)).map((row) => withCost({ ...row, hppCarried: false }, db.costs, period));
+  }
+  const { data, error } = await client().from("products").select("*, categories(name), brands(name), product_costs(unit_cost, source, period_month, fetched_at)").in("sku", unique);
+  if (error) fail(error, "membaca produk");
+  return ((data ?? []) as Record<string, unknown>[]).map((row) => mapProduct(row, (row.product_costs ?? []) as { unit_cost?: number; source?: CostSource; period_month?: string; fetched_at?: string }[], period));
+}
+
 export async function saveProduct(input: { sku: string; name: string; categoryId?: string | null; brandId?: string | null; active?: boolean }, by: string | null): Promise<void> {
   const sku = input.sku.trim();
   if (!sku) throw new AppError("SKU wajib diisi.");
@@ -665,6 +678,88 @@ export async function listHppRuns(limit = 8, full = false): Promise<HppRun[]> {
     const run = mapRun(row as Record<string, unknown>);
     return full ? run : slimRun(run);
   });
+}
+
+export async function pageHppRuns(page: number, pageSize: number): Promise<{ rows: HppRun[]; total: number; page: number; pageSize: number }> {
+  const size = Math.max(1, pageSize);
+  const safe = Math.max(0, page);
+  if (!supabaseConfigured()) {
+    const all = readFile().runs.map((run) => slimRun(hydrateRun(run)));
+    return { rows: all.slice(safe * size, safe * size + size), total: all.length, page: safe, pageSize: size };
+  }
+  const from = safe * size;
+  const { data, error, count } = await client().from("hpp_sync_runs").select("*", { count: "exact" }).order("started_at", { ascending: false }).order("id", { ascending: false }).range(from, from + size - 1);
+  if (error) fail(error, "membaca sync HPP");
+  return {
+    rows: (data ?? []).map((row) => slimRun(mapRun(row as Record<string, unknown>))),
+    total: count ?? 0,
+    page: safe,
+    pageSize: size,
+  };
+}
+
+export async function searchProducts(query: string, limit = 20): Promise<{ sku: string; name: string }[]> {
+  const q = query.trim().slice(0, 80);
+  const size = Math.min(50, Math.max(1, limit));
+  if (!supabaseConfigured()) {
+    const needle = q.toLowerCase();
+    return readFile().products
+      .filter((row) => row.active !== false && (!needle || row.sku.toLowerCase().includes(needle) || row.name.toLowerCase().includes(needle)))
+      .slice(0, size)
+      .map((row) => ({ sku: row.sku, name: row.name }));
+  }
+  let request = client().from("products").select("sku, name").eq("active", true).order("sku").limit(size);
+  if (q) request = request.or(`sku.ilike.%${q.replace(/[%_,]/g, "")}%,name.ilike.%${q.replace(/[%_,]/g, "")}%`);
+  const { data, error } = await request;
+  if (error) fail(error, "mencari produk");
+  return (data ?? []).map((row) => ({ sku: String(row.sku), name: String(row.name ?? "") }));
+}
+
+export async function pageHppProducts(input: { q?: string; confirmed?: "yes" | "no" | ""; month?: string; page: number; pageSize: number }): Promise<{
+  rows: ProductRow[];
+  total: number;
+  pending: number;
+  page: number;
+  pageSize: number;
+  month: string;
+}> {
+  const month = monthStart(input.month || wibMonth());
+  const page = Math.max(0, input.page);
+  const pageSize = Math.max(1, input.pageSize);
+  const confirmed = input.confirmed === "yes" || input.confirmed === "no" ? input.confirmed : "";
+  if (supabaseConfigured()) {
+    const { data, error } = await client().rpc("hpp_page", { p: { q: input.q ?? "", confirmed, month, page, pageSize } });
+    if (!error && data && typeof data === "object" && (data as { contract?: string }).contract === "0049") {
+      const raw = data as { rows?: ProductRow[]; total?: number; pending?: number; page?: number; pageSize?: number; month?: string };
+      return {
+        rows: (raw.rows ?? []).map((row) => ({
+          sku: String(row.sku),
+          name: String(row.name ?? ""),
+          categoryId: row.categoryId ?? null,
+          categoryName: row.categoryName ?? null,
+          brandId: row.brandId ?? null,
+          brandName: row.brandName ?? null,
+          active: row.active !== false,
+          accurateFound: row.accurateFound === "true" || row.accurateFound === "false" ? row.accurateFound : "unknown",
+          hpp: row.hpp == null ? null : Number(row.hpp),
+          hppSource: row.hppSource === "manual" ? "manual" : row.hppSource === "accurate" ? "accurate" : null,
+          hppDate: row.hppDate ? String(row.hppDate).slice(0, 10) : null,
+          hppCarried: Boolean(row.hppCarried),
+          hppUpdatedAt: row.hppUpdatedAt ? String(row.hppUpdatedAt) : null,
+          firstSoldAt: null,
+        })),
+        total: Number(raw.total ?? 0),
+        pending: Number(raw.pending ?? 0),
+        page: Number(raw.page ?? page),
+        pageSize: Number(raw.pageSize ?? pageSize),
+        month: String(raw.month ?? month).slice(0, 10),
+      };
+    }
+  }
+  const rows = await listProducts({ q: input.q, confirmed: confirmed || undefined, active: "active", month });
+  const pending = rows.filter((row) => row.hpp == null).length;
+  const start = page * pageSize;
+  return { rows: rows.slice(start, start + pageSize), total: rows.length, pending, page, pageSize, month };
 }
 
 /** Runs saved before AJ-40 in the local file have no mode. */

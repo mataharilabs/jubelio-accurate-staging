@@ -5,7 +5,8 @@ import { readCategoryFees } from "@/lib/calculator/category-fee-service";
 import { listFeeChannels } from "@/lib/price-lists/service";
 import { AppError } from "@/lib/errors";
 import { fail, requireMaster, requirePermission } from "@/lib/http";
-import { catalogOverview, deleteCatalogEntry, restoreCatalogEntry, saveCatalogEntry } from "@/lib/products/catalog-admin";
+import { catalogOverview, catalogPage, deleteCatalogEntry, restoreCatalogEntry, saveCatalogEntry } from "@/lib/products/catalog-admin";
+import { parseListPage } from "@/lib/list-page";
 import type { CatalogKind } from "@/lib/products/catalog-rules";
 import { listCatalog } from "@/lib/products/service";
 
@@ -21,7 +22,20 @@ export async function GET(request: Request, context: { params: Promise<{ kind: s
     await requirePermission("products.view");
     const { kind } = await context.params;
     const savedKind = kindOf(kind);
-    if (new URL(request.url).searchParams.get("overview") === "1") return NextResponse.json(await catalogOverview(savedKind));
+    const url = new URL(request.url);
+    if (url.searchParams.get("overview") === "1") {
+      if (url.searchParams.has("page") || url.searchParams.has("pageSize") || url.searchParams.has("limit") || url.searchParams.has("q") || url.searchParams.has("status")) {
+        const paging = parseListPage(url.searchParams);
+        const status = url.searchParams.get("status");
+        return NextResponse.json(await catalogPage(savedKind, {
+          q: paging.q,
+          status: status === "deleted" || status === "all" ? status : "active",
+          page: paging.page,
+          pageSize: paging.pageSize,
+        }));
+      }
+      return NextResponse.json(await catalogOverview(savedKind));
+    }
     return NextResponse.json(await listCatalog(savedKind));
   } catch (error) {
     return fail(error);

@@ -3,13 +3,27 @@ import { AppError } from "@/lib/errors";
 import { fail, requirePermission } from "@/lib/http";
 import { advanceHppSync, applyHppPreview, beginHppPreview, beginHppSync, hppCloseDate } from "@/lib/products/hpp-sync";
 import { autoRefreshMonths, selectableMonths } from "@/lib/products/hpp-refresh";
-import { listHppRuns, wibDay } from "@/lib/products/service";
+import { listHppRuns, pageHppRuns, wibDay } from "@/lib/products/service";
+import { parseListPage } from "@/lib/list-page";
 
 export const maxDuration = 300;
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     await requirePermission("products.view");
+    const url = new URL(request.url);
+    if (url.searchParams.has("page") || url.searchParams.has("pageSize") || url.searchParams.has("limit")) {
+      const paging = parseListPage(url.searchParams, 25);
+      const page = await pageHppRuns(paging.page, paging.pageSize);
+      return NextResponse.json({
+        run: page.rows[0] ?? null,
+        runs: page.rows,
+        total: page.total,
+        page: page.page,
+        pageSize: page.pageSize,
+        configured: Boolean(process.env.ACCURATE_API_TOKEN?.trim() && process.env.ACCURATE_SIGNATURE_KEY?.trim()),
+      });
+    }
     const runs = await listHppRuns();
     const today = wibDay();
     const closedThrough = await hppCloseDate();
