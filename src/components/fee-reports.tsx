@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { ActionButton, reported, reportedOk, TableShell } from "@/components/ui/feedback";
 import { Pager, usePageSize } from "@/components/ui/pager";
 import { api, track } from "@/lib/api-client";
+import { settlementDefaultRange } from "@/lib/domain/settlement";
 import { rp } from "@/lib/format";
 
 type Kind = "affiliate" | "group" | "sku";
@@ -19,6 +20,7 @@ type Row = {
   orders?: number;
 };
 type Page = { total: number; page: number; pages: number; rows: Row[] };
+type Scope = { from: string; to: string; channel: string; store: string; allPeriod?: boolean };
 
 const TITLE: Record<Kind, string> = {
   affiliate: "Komisi afiliasi per pesanan",
@@ -42,16 +44,26 @@ async function saveBlob(response: Response, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
-export function FeeReports({ scope }: { scope?: { from: string; to: string; channel: string; store: string } } = {}) {
+export function FeeReports({
+  scope,
+  enabled = true,
+}: {
+  scope?: Scope;
+  enabled?: boolean;
+} = {}) {
+  const initial = settlementDefaultRange();
   const [kind, setKind] = useState<Kind>("group");
-  const [ownFrom, setFrom] = useState("");
-  const [ownTo, setTo] = useState("");
+  const [ownFrom, setFrom] = useState(initial.from);
+  const [ownTo, setTo] = useState(initial.to);
+  const [ownAllPeriod, setOwnAllPeriod] = useState(false);
   const [ownChannel, setChannel] = useState("");
   const [ownStore, setStoreName] = useState("");
   const from = scope ? scope.from : ownFrom;
   const to = scope ? scope.to : ownTo;
+  const allPeriod = scope ? Boolean(scope.allPeriod) : ownAllPeriod;
   const channel = scope ? scope.channel : ownChannel;
   const storeName = scope ? scope.store : ownStore;
+  const sharedScope = Boolean(scope);
   const [channels, setChannels] = useState<string[]>([]);
   const [stores, setStores] = useState<string[]>([]);
   const [page, setPage] = useState(0);
@@ -59,45 +71,71 @@ export function FeeReports({ scope }: { scope?: { from: string; to: string; chan
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<Page | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
 
-  function query(nextPage = page, nextKind = kind, nextFrom = from, nextTo = to, nextChannel = channel, nextStore = storeName, nextLimit = pageSize) {
+  function query(nextPage = page, nextKind = kind, nextFrom = from, nextTo = to, nextChannel = channel, nextStore = storeName, nextLimit = pageSize, nextAll = allPeriod) {
     const params = new URLSearchParams({ kind: nextKind, page: String(nextPage), limit: String(nextLimit) });
-    if (nextFrom) params.set("from", nextFrom);
-    if (nextTo) params.set("to", nextTo);
+    if (nextAll) params.set("period", "all");
+    else {
+      if (nextFrom) params.set("from", nextFrom);
+      if (nextTo) params.set("to", nextTo);
+    }
     if (nextChannel) params.set("channels", nextChannel);
     if (nextStore) params.set("stores", nextStore);
     return params.toString();
   }
 
-  async function load(nextPage = page, nextKind = kind, nextFrom = from, nextTo = to, nextChannel = channel, nextStore = storeName, nextLimit = pageSize) {
+  useEffect(() => {
+    if (sharedScope) return;
+    const controller = new AbortController();
+    api<{ options?: { channels?: string[]; stores?: string[] } }>("/api/dashboard", {
+      method: "POST",
+      body: JSON.stringify({ optionsOnly: true }),
+      signal: controller.signal,
+    }).then((result) => {
+      if (controller.signal.aborted) return;
+      setChannels(result.options?.channels ?? []);
+      setStores(result.options?.stores ?? []);
+    }).catch(() => undefined);
+    return () => { controller.abort(); };
+  }, [sharedScope]);
+
+  useEffect(() => {
+    if (!ready || !enabled) return;
+    const controller = new AbortController();
+    setLoading(true);
+    setPage(0);
+    api<Page>(`/api/fees/report?${query(0, kind, from, to, channel, storeName, pageSize, allPeriod)}`, { signal: controller.signal })
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        setData(result);
+        setError(null);
+      })
+      .catch((err: Error) => {
+        if (controller.signal.aborted || err.name === "AbortError") return;
+        setData(null);
+        setError(reported(err, "Gagal memuat data"));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => { controller.abort(); };
+    // Filter state is read when the shared settlement scope, page size, or kind changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, enabled, pageSize, kind, from, to, channel, storeName, allPeriod, reload, scope?.from, scope?.to, scope?.channel, scope?.store, scope?.allPeriod]);
+
+  async function loadPage(nextPage: number, nextLimit = pageSize) {
     setLoading(true);
     try {
-      setData(await api<Page>(`/api/fees/report?${query(nextPage, nextKind, nextFrom, nextTo, nextChannel, nextStore, nextLimit)}`));
+      setData(await api<Page>(`/api/fees/report?${query(nextPage, kind, from, to, channel, storeName, nextLimit, allPeriod)}`));
       setError(null);
     } catch (err) {
-      setError(reported(err, "Gagal memuat laporan biaya."));
+      setData(null);
+      setError(reported(err, "Gagal memuat data"));
     } finally {
       setLoading(false);
     }
   }
-
-  useEffect(() => {
-    api<{ options?: { channels?: string[]; stores?: string[] } }>("/api/dashboard", {
-      method: "POST",
-      body: JSON.stringify({ optionsOnly: true }),
-    }).then((result) => {
-      setChannels(result.options?.channels ?? []);
-      setStores(result.options?.stores ?? []);
-    }).catch(() => undefined);
-  }, []);
-
-  useEffect(() => {
-    if (!ready) return;
-    setPage(0);
-    load(0, kind, from, to, channel, storeName, pageSize).catch(() => undefined);
-    // Filter state is read when the shared settlement scope or page size changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, pageSize, scope?.from, scope?.to, scope?.channel, scope?.store]);
 
   async function download(format: "xlsx" | "pdf") {
     const response = await track(fetch(`/api/fees/export?${query(0)}&format=${format}`));
@@ -110,25 +148,29 @@ export function FeeReports({ scope }: { scope?: { from: string; to: string; chan
   return (
     <div className="card mt">
       <h3>Laporan biaya</h3>
-      {scope ? <p className="small mut">Tanggal, toko, dan channel mengikuti filter settlement di atas.</p> : null}
+      {scope ? <p className="small mut">Tanggal, toko, dan channel mengikuti filter settlement di atas. Periode aktif: {allPeriod ? "Semua periode" : `${from || "…"} – ${to || "…"}`}.</p> : null}
+      {!enabled ? <p className="small mut">Laporan biaya dimuat setelah tabel dan kartu selesai.</p> : null}
       <div className="filterbar">
         <div className="f"><label>Laporan</label>
-          <select aria-label="Jenis laporan biaya" value={kind} onChange={(event) => { const next = event.target.value as Kind; setKind(next); setPage(0); load(0, next).catch(() => undefined); }}>
+          <select aria-label="Jenis laporan biaya" value={kind} onChange={(event) => { setKind(event.target.value as Kind); setPage(0); }}>
             {(Object.keys(TITLE) as Kind[]).map((item) => <option key={item} value={item}>{TITLE[item]}</option>)}
           </select>
         </div>
         {scope ? null : (
           <>
-            <div className="f"><label>Dari</label><input type="date" value={from} onChange={(event) => { setFrom(event.target.value); setPage(0); load(0, kind, event.target.value, to).catch(() => undefined); }} /></div>
-            <div className="f"><label>Sampai</label><input type="date" value={to} onChange={(event) => { setTo(event.target.value); setPage(0); load(0, kind, from, event.target.value).catch(() => undefined); }} /></div>
+            <div className="f"><label>Dari</label><input type="date" value={from} onChange={(event) => { setFrom(event.target.value); setOwnAllPeriod(false); setPage(0); }} /></div>
+            <div className="f"><label>Sampai</label><input type="date" value={to} onChange={(event) => { setTo(event.target.value); setOwnAllPeriod(false); setPage(0); }} /></div>
+            <div className="f"><label>&nbsp;</label>
+              <button type="button" className={`btn ${ownAllPeriod ? "pri" : ""}`} onClick={() => { setOwnAllPeriod(true); setFrom(""); setTo(""); setPage(0); }}>Semua periode</button>
+            </div>
             <div className="f"><label>Channel</label>
-              <select value={channel} onChange={(event) => { setChannel(event.target.value); setPage(0); load(0, kind, from, to, event.target.value, storeName).catch(() => undefined); }}>
+              <select value={channel} onChange={(event) => { setChannel(event.target.value); setPage(0); }}>
                 <option value="">Semua</option>
                 {channels.map((item) => <option key={item}>{item}</option>)}
               </select>
             </div>
             <div className="f"><label>Toko</label>
-              <select value={storeName} onChange={(event) => { setStoreName(event.target.value); setPage(0); load(0, kind, from, to, channel, event.target.value).catch(() => undefined); }}>
+              <select value={storeName} onChange={(event) => { setStoreName(event.target.value); setPage(0); }}>
                 <option value="">Semua</option>
                 {stores.map((item) => <option key={item}>{item}</option>)}
               </select>
@@ -138,8 +180,13 @@ export function FeeReports({ scope }: { scope?: { from: string; to: string; chan
         <div className="f"><label>&nbsp;</label><ActionButton className="btn" onClick={() => download("xlsx")}>Excel</ActionButton></div>
         <div className="f"><label>&nbsp;</label><ActionButton className="btn" onClick={() => download("pdf")}>PDF</ActionButton></div>
       </div>
-      {error ? <div className="warnbox">{error}</div> : null}
-      <TableShell loading={loading}>
+      {error ? (
+        <div className="warnbox">
+          Gagal memuat data. {error}
+          <div className="mt"><button type="button" className="btn sm" onClick={() => setReload((value) => value + 1)}>Coba lagi</button></div>
+        </div>
+      ) : null}
+      <TableShell loading={enabled && loading}>
         <div className="tscroll">
           <table className="small cards">
             <thead>
@@ -169,7 +216,7 @@ export function FeeReports({ scope }: { scope?: { from: string; to: string; chan
                   <td data-label="Nominal" className="n">{rp(Number(row.amount ?? 0))}</td>
                 </tr>
               ))}
-              {!rows.length && !loading ? <tr><td colSpan={7} className="mut">Tidak ada data</td></tr> : null}
+              {!rows.length && enabled && !loading && !error ? <tr><td colSpan={7} className="mut">Tidak ada data</td></tr> : null}
             </tbody>
           </table>
         </div>
@@ -178,8 +225,8 @@ export function FeeReports({ scope }: { scope?: { from: string; to: string; chan
           pageSize={pageSize}
           total={data?.total ?? 0}
           shown={rows.length}
-          onPage={(next) => { setPage(next); load(next).catch(() => undefined); }}
-          onPageSize={(next) => { setPageSize(next); setPage(0); load(0, kind, from, to, channel, storeName, next).catch(() => undefined); }}
+          onPage={(next) => { setPage(next); loadPage(next).catch(() => undefined); }}
+          onPageSize={(next) => { setPageSize(next); setPage(0); loadPage(0, next).catch(() => undefined); }}
         />
       </TableShell>
     </div>

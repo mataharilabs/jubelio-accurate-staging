@@ -1,5 +1,6 @@
 import type { PaymentStatus } from "@/lib/domain/order-list";
 import { dashboardOrderHref, paymentStatusOf, SELISIH_TOLERANCE_RP } from "@/lib/domain/order-list";
+import { lastNDays, wibDate } from "@/lib/domain/phase3";
 
 /**
  * Settlement gaps use the same payment status as Master Pesanan.
@@ -39,7 +40,57 @@ export type SettlementListFilters = {
   source: "" | SettlementSource;
   status: "" | "paid" | "paid_selisih";
   excludePpn: boolean;
+  /** Explicit unbounded window. The 30-day default is not applied. */
+  allPeriod: boolean;
 };
+
+/** Last 30 WIB calendar days, including today. */
+export function settlementDefaultRange(today = wibDate()): { from: string; to: string } {
+  return lastNDays(30, today);
+}
+
+export function defaultSettlementFilters(today = wibDate()): SettlementListFilters {
+  const range = settlementDefaultRange(today);
+  return {
+    from: range.from,
+    to: range.to,
+    q: "",
+    channel: "",
+    store: "",
+    source: "",
+    status: "",
+    excludePpn: false,
+    allPeriod: false,
+  };
+}
+
+/**
+ * Settlement APIs use the last 30 WIB days when the caller sent no dates.
+ * `period=all` keeps the historical unbounded window. A search term without
+ * dates also stays unbounded so an old order number can still be found.
+ * Dashboard Toko sends its own from/to, so this default does not change it.
+ */
+export function applySettlementDateDefault(input: {
+  from: string;
+  to: string;
+  q?: string;
+  period?: string | null;
+  today?: string;
+}): { from: string; to: string; allPeriod: boolean } {
+  if (input.period === "all") return { from: "", to: "", allPeriod: true };
+  if (input.from || input.to) return { from: input.from, to: input.to, allPeriod: false };
+  if ((input.q ?? "").trim()) return { from: "", to: "", allPeriod: true };
+  const range = settlementDefaultRange(input.today);
+  return { from: range.from, to: range.to, allPeriod: false };
+}
+
+export function settlementPeriodLabel(filters: Pick<SettlementListFilters, "from" | "to" | "allPeriod" | "q">): string {
+  if (filters.allPeriod || (!filters.from && !filters.to && filters.q.trim())) return "Semua periode";
+  if (filters.from && filters.to) return `${filters.from} – ${filters.to}`;
+  if (filters.from) return `mulai ${filters.from}`;
+  if (filters.to) return `sampai ${filters.to}`;
+  return "Semua periode";
+}
 
 /** Filters Master Pesanan can reproduce. Source and list status are not part of this. */
 export type SettlementScope = {
@@ -85,14 +136,14 @@ export function emptySettlementScope(): SettlementScope {
 export function settlementGapScope(filters: SettlementListFilters, extra: Partial<SettlementScope> = {}): SettlementScope {
   return {
     ...emptySettlementScope(),
-    from: filters.from,
-    to: filters.to,
     q: filters.q.trim(),
     channels: filters.channel ? [filters.channel] : [],
     stores: filters.store ? [filters.store] : [],
     ...extra,
     includeReturns: extra.includeReturns ?? false,
     excludePpn: extra.excludePpn ?? filters.excludePpn,
+    from: extra.from ?? (filters.allPeriod ? "" : filters.from),
+    to: extra.to ?? (filters.allPeriod ? "" : filters.to),
   };
 }
 
@@ -124,13 +175,20 @@ export function settlementSummaryQuery(scope: SettlementScope): URLSearchParams 
   if (!scope.includeReturns) params.set("excludeReturns", "1");
   params.set("excludeCancelled", "1");
   if (scope.excludePpn) params.set("excludePpn", "1");
+  if (!scope.from && !scope.to) params.set("period", "all");
   return params;
 }
 
 export function parseSettlementSummarySearch(params: URLSearchParams): SettlementScope {
   const scope = emptySettlementScope();
-  scope.from = params.get("from") ?? "";
-  scope.to = params.get("to") ?? "";
+  const dates = applySettlementDateDefault({
+    from: params.get("from") ?? "",
+    to: params.get("to") ?? "",
+    q: params.get("q") ?? "",
+    period: params.get("period"),
+  });
+  scope.from = dates.from;
+  scope.to = dates.to;
   scope.preset = params.get("preset") ?? "";
   scope.q = (params.get("q") ?? "").trim();
   scope.channels = readList(params, "channels");
@@ -149,8 +207,11 @@ export function parseSettlementSummarySearch(params: URLSearchParams): Settlemen
 
 export function settlementListQuery(filters: SettlementListFilters & { page: number; limit: number }): URLSearchParams {
   const params = new URLSearchParams();
-  if (filters.from) params.set("from", filters.from);
-  if (filters.to) params.set("to", filters.to);
+  if (filters.allPeriod) params.set("period", "all");
+  else {
+    if (filters.from) params.set("from", filters.from);
+    if (filters.to) params.set("to", filters.to);
+  }
   if (filters.q.trim()) params.set("q", filters.q.trim());
   if (filters.channel) params.set("channels", filters.channel);
   if (filters.store) params.set("stores", filters.store);
@@ -167,15 +228,23 @@ export function parseSettlementListSearch(params: URLSearchParams): SettlementLi
   const status = params.get("status");
   const page = Number(params.get("page") ?? "0");
   const limit = Number(params.get("limit") ?? "25");
-  return {
+  const q = (params.get("q") ?? "").trim();
+  const dates = applySettlementDateDefault({
     from: params.get("from") ?? "",
     to: params.get("to") ?? "",
-    q: (params.get("q") ?? "").trim(),
+    q,
+    period: params.get("period"),
+  });
+  return {
+    from: dates.from,
+    to: dates.to,
+    q,
     channel: readList(params, "channels")[0] ?? "",
     store: readList(params, "stores")[0] ?? "",
     source: source === "marketplace" || source === "manual" ? source : "",
     status: status === "paid" || status === "paid_selisih" ? status : "",
     excludePpn: params.get("excludePpn") === "1" || params.get("excludePpn") === "true",
+    allPeriod: dates.allPeriod,
     page: Number.isFinite(page) && page > 0 ? Math.floor(page) : 0,
     limit: Number.isFinite(limit) ? limit : 25,
   };

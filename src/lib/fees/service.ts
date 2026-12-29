@@ -15,12 +15,13 @@ function client(): SupabaseClient {
 
 function missingMigration(error: { message?: string; code?: string } | null): boolean {
   const text = error?.message ?? "";
-  return error?.code === "PGRST202" || error?.code === "42883" || error?.code === "42P01" || /fee_imports|order_fees|order_payments|fees_apply|payments_apply|payments_page|payment_order_lookup|match_fee_orders|fee_report|sku_fee_shares|settlement_summary|settlements_page|does not exist|schema cache/i.test(text);
+  return error?.code === "PGRST202" || error?.code === "42883" || error?.code === "42P01" || /fee_imports|order_fees|order_payments|fees_apply|payments_apply|payments_page|payment_order_lookup|match_fee_orders|fee_report|sku_fee_shares|settlement_summary|settlements_page|settlement_options|does not exist|schema cache/i.test(text);
 }
 
 function explain(error: { message?: string; code?: string } | null, action: string): never {
   if (missingMigration(error)) {
     const text = error?.message ?? "";
+    if (/settlement_options/.test(text)) throw new AppError("Jalankan supabase/migrations/0048_settlement_performance.sql di SQL Editor.");
     if (/settlement_summary|settlements_page/.test(text)) throw new AppError("Jalankan supabase/migrations/0031_settlement_unified.sql di SQL Editor.");
     throw new AppError("Jalankan supabase/migrations/0016_order_fees.sql di SQL Editor.");
   }
@@ -319,6 +320,16 @@ function listRow(row: Record<string, unknown>): SettlementListRow {
     method: String(row.method ?? ""),
     note: String(row.note ?? ""),
     paymentIds: ids,
+  };
+}
+
+export async function settlementOptions(): Promise<{ channels: string[]; stores: string[] }> {
+  const { data, error } = await client().rpc("settlement_options");
+  if (error) explain(error, "membaca pilihan filter settlement");
+  const raw = (data ?? {}) as { channels?: unknown; stores?: unknown };
+  return {
+    channels: Array.isArray(raw.channels) ? raw.channels.map(String).filter(Boolean) : [],
+    stores: Array.isArray(raw.stores) ? raw.stores.map(String).filter(Boolean) : [],
   };
 }
 
