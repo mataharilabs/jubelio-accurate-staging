@@ -36,7 +36,7 @@ export async function POST(request: Request) {
       const sku = body.sku?.trim() ?? "";
       if (!sku) throw new AppError("SKU wajib diisi.");
       if (body.unitCost == null || !Number.isFinite(Number(body.unitCost))) throw new AppError("Nilai DPP wajib diisi.");
-      const existing = (await listProducts({ active: "active" })).find((row) => row.sku === sku && row.active !== false);
+      const existing = (await listProducts({ q: sku, active: "active" })).find((row) => row.sku === sku && row.active !== false);
       if (!existing) throw new AppError(`SKU ${sku} tidak ada di Master Produk.`);
       const periodMonth = monthStart(body.periodMonth || wibMonth());
       await saveManualCost(sku, Number(body.unitCost), body.note ?? "HPP manual", session.email, periodMonth);

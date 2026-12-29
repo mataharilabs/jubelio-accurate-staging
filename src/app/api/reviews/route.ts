@@ -6,10 +6,16 @@ import { closeCityReviews, closeProvinceReviews } from "@/lib/region/apply";
 
 type Resolution = { id?: string; official?: string };
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     await requirePermission("mappings.manage");
-    return NextResponse.json(await (await getStore()).listReviews());
+    const url = new URL(request.url);
+    const rows = await (await getStore()).listReviews();
+    if (!url.searchParams.has("page") && !url.searchParams.has("pageSize") && !url.searchParams.has("limit")) return NextResponse.json(rows);
+    const open = rows.filter((row) => row.status === "open");
+    const page = Math.max(0, Number(url.searchParams.get("page") ?? 0) || 0);
+    const pageSize = Math.max(1, Number(url.searchParams.get("pageSize") ?? url.searchParams.get("limit") ?? 25) || 25);
+    return NextResponse.json({ rows: open.slice(page * pageSize, page * pageSize + pageSize), total: open.length, page, pageSize });
   } catch (error) {
     return fail(error);
   }

@@ -1,13 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { ChannelCard } from "@/components/price-list/channel-card";
 import { apiBase, basePath, downloadPost, formatUpdated } from "@/components/price-list/results";
 import { ActionButton, reported, reportedOk, TableShell } from "@/components/ui/feedback";
-import { Pager, useClientPage } from "@/components/ui/pager";
+import { Pager, usePageSize } from "@/components/ui/pager";
 import { api } from "@/lib/api-client";
-import { filterPriceLists, type PriceListSummary, type PriceListType } from "@/lib/price-lists/model";
+import { type PriceListSummary, type PriceListType } from "@/lib/price-lists/model";
 
 type Row = PriceListSummary & { canChange: boolean };
 type Category = { id: string; name: string; active: boolean };
@@ -28,12 +28,18 @@ export function PriceListHome({ type }: { type: PriceListType }) {
   const [status, setStatus] = useState<"active" | "deleted" | "all">("active");
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [removing, setRemoving] = useState<Row | null>(null);
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize, pageReady] = usePageSize("price-lists-" + type, 25);
+  const [total, setTotal] = useState(0);
 
-  async function load() {
+  async function load(nextPage = page, nextSize = pageSize) {
     setLoading(true);
     try {
-      const result = await api<{ rows: Row[]; canCreate: boolean }>(apiBase(type));
+      const params = new URLSearchParams({ page: String(nextPage), pageSize: String(nextSize), q, categoryId, status });
+      const result = await api<{ rows: Row[]; canCreate: boolean; total: number; page: number }>(apiBase(type) + "?" + params.toString());
       setRows(result.rows);
+      setTotal(result.total);
+      setPage(result.page);
       setCanCreate(result.canCreate);
       setError(null);
     } catch (err) {
@@ -44,13 +50,13 @@ export function PriceListHome({ type }: { type: PriceListType }) {
   }
 
   useEffect(() => {
-    void load();
+    if (!pageReady) return;
+    void load(0, pageSize);
     api<{ categories: Category[] }>(apiBase(type) + "/context").then((ctx) => setCategories(ctx.categories)).catch(() => setCategories([]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [type]);
+  }, [type, pageReady, categoryId, status]);
 
-  const shown = useMemo(() => filterPriceLists(rows, { q, categoryId, status }), [rows, q, categoryId, status]);
-  const page = useClientPage(shown, "price-lists-" + type, 25);
+  const shown = rows;
   const pickedShown = shown.filter((row) => picked.has(row.id));
   const allShownPicked = shown.length > 0 && pickedShown.length === shown.length;
 
@@ -68,7 +74,9 @@ export function PriceListHome({ type }: { type: PriceListType }) {
   }
 
   async function download(format: "xlsx" | "pdf") {
-    const ids = (pickedShown.length ? pickedShown : shown).map((row) => row.id);
+    const ids = pickedShown.length
+      ? pickedShown.map((row) => row.id)
+      : (await api<{ ids: string[] }>(apiBase(type) + "?" + new URLSearchParams({ idsOnly: "1", q, categoryId, status }).toString())).ids;
     const name = (isCalculator ? "calculator." : "price-list.") + format;
     try {
       await downloadPost(apiBase(type) + "/" + format, { ids }, name);
@@ -103,16 +111,17 @@ export function PriceListHome({ type }: { type: PriceListType }) {
       <section className="card">
         <h3>{isCalculator ? "Pencarian" : "Pencarian Produk"}</h3>
         <div className="filters">
-          <div className="f grow"><label htmlFor={"pl-q-" + type}>Nama / Keterangan</label><input id={"pl-q-" + type} value={q} placeholder={isCalculator ? "Cari nama atau keterangan" : "Cari nama, keterangan, atau SKU"} onChange={(event) => { setQ(event.target.value); page.setPage(0); }} /></div>
+          <div className="f grow"><label htmlFor={"pl-q-" + type}>Nama / Keterangan</label><input id={"pl-q-" + type} value={q} placeholder={isCalculator ? "Cari nama atau keterangan" : "Cari nama, keterangan, atau SKU"} onChange={(event) => { setQ(event.target.value); }} onKeyDown={(event) => { if (event.key === "Enter") { setPage(0); void load(0); } }} /></div>
+          <div className="f"><label>&nbsp;</label><button type="button" className="btn" onClick={() => { setPage(0); void load(0); }}>Cari</button></div>
           <div className="f"><label htmlFor={"pl-cat-" + type}>Kategori</label>
-            <select id={"pl-cat-" + type} value={categoryId} onChange={(event) => { setCategoryId(event.target.value); page.setPage(0); }}>
+            <select id={"pl-cat-" + type} value={categoryId} onChange={(event) => { setCategoryId(event.target.value); setPage(0); }}>
               <option value="">Semua kategori</option>
               <option value="none">Tanpa kategori</option>
               {categories.filter((item) => item.active).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
             </select>
           </div>
           <div className="f"><label htmlFor={"pl-status-" + type}>Status</label>
-            <select id={"pl-status-" + type} value={status} onChange={(event) => { setStatus(event.target.value as "active" | "deleted" | "all"); page.setPage(0); }}>
+            <select id={"pl-status-" + type} value={status} onChange={(event) => { setStatus(event.target.value as "active" | "deleted" | "all"); setPage(0); }}>
               <option value="active">Aktif</option>
               <option value="deleted">Dihapus</option>
               <option value="all">Semua</option>
@@ -125,7 +134,7 @@ export function PriceListHome({ type }: { type: PriceListType }) {
         <div className="th3">
           <b>Hasil Pencarian</b>
           <span style={{ flex: 1 }} />
-          <span className="small mut">{pickedShown.length ? pickedShown.length + " dicentang" : "Tidak ada yang dicentang: semua " + shown.length + " hasil diunduh (Excel dan PDF)"}</span>
+          <span className="small mut">{pickedShown.length ? pickedShown.length + " dicentang" : "Tidak ada yang dicentang: semua " + total + " hasil diunduh (Excel dan PDF)"}</span>
           <ActionButton className="btn" disabled={!shown.length} onClick={() => download("xlsx")}>Download Excel</ActionButton>
           <ActionButton className="btn" disabled={!shown.length} onClick={() => download("pdf")}>Download PDF</ActionButton>
         </div>
@@ -143,7 +152,7 @@ export function PriceListHome({ type }: { type: PriceListType }) {
                 </tr>
               </thead>
               <tbody>
-                {page.shown.map((row) => (
+                {shown.map((row) => (
                   <tr key={row.id} className={row.active ? "" : "deleted"}>
                     <td data-label="Pilih"><input type="checkbox" aria-label={"Pilih " + row.name} checked={picked.has(row.id)} onChange={() => toggle(row.id)} /></td>
                     <td data-label="Nama / Keterangan">
@@ -164,11 +173,11 @@ export function PriceListHome({ type }: { type: PriceListType }) {
                     </td>
                   </tr>
                 ))}
-                {!loading && !page.shown.length ? <tr><td colSpan={6} className="mut">{rows.length ? "Tidak ada data yang cocok dengan filter." : "Belum ada data. Klik Tambah untuk membuat."}</td></tr> : null}
+                {!loading && !shown.length ? <tr><td colSpan={6} className="mut">{total ? "Tidak ada data yang cocok dengan filter." : "Belum ada data. Klik Tambah untuk membuat."}</td></tr> : null}
               </tbody>
             </table>
           </div>
-          <Pager page={page.page} pageSize={page.pageSize} total={page.total} shown={page.shown.length} onPage={page.setPage} onPageSize={page.setPageSize} />
+          <Pager page={page} pageSize={pageSize} total={total} shown={shown.length} onPage={(next) => { setPage(next); void load(next); }} onPageSize={(next) => { setPageSize(next); setPage(0); void load(0, next); }} />
         </TableShell>
       </section>
 

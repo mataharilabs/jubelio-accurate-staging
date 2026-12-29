@@ -12,6 +12,8 @@ export async function GET(request: Request) {
       pageSize: query.pageSize,
       q: query.q,
       action: query.action,
+      from: query.from,
+      to: query.to,
     });
     return NextResponse.json(result);
   } catch (error) {

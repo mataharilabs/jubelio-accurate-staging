@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { findAppUser, listRoles, listUsers, recordAudit, saveRole, saveUser } from "@/lib/access/store";
+import { findAppUser, listRoles, listUsers, pageRoles, pageUsers, recordAudit, saveRole, saveUser } from "@/lib/access/store";
+import { parseListPage } from "@/lib/list-page";
 import { InviteMailError, authStatusByEmail, inviteOrRecover } from "@/lib/access/invite";
 import { planUserSave } from "@/lib/access/user-role-guard";
 import { requestOrigin } from "@/lib/auth/links";
@@ -48,15 +49,30 @@ async function deliverInvite(email: string, request: Request, actorEmail: string
   return invite;
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     await requirePermission("users.manage");
-    const [users, roles] = await Promise.all([listUsers(), listRoles()]);
-    if (!supabaseConfigured()) return NextResponse.json({ users, roles });
+    const url = new URL(request.url);
+    const paged = url.searchParams.has("page") || url.searchParams.has("pageSize") || url.searchParams.has("limit");
+    const paging = parseListPage(url.searchParams);
+    const [users, roles] = paged
+      ? await Promise.all([
+        pageUsers({ page: paging.page, pageSize: paging.pageSize, q: paging.q }),
+        pageRoles({ page: 0, pageSize: 100 }),
+      ])
+      : await Promise.all([
+        listUsers().then((rows) => ({ rows, total: rows.length, page: 0, pageSize: rows.length || 25 })),
+        listRoles().then((rows) => ({ rows, total: rows.length, page: 0, pageSize: rows.length || 25 })),
+      ]);
+    if (!supabaseConfigured()) return NextResponse.json({ users: users.rows, roles: roles.rows, total: users.total, page: users.page, pageSize: users.pageSize, roleTotal: roles.total });
     const lookup = await authStatusByEmail().catch(() => null);
     return NextResponse.json({
-      roles,
-      users: users.map((user) => {
+      roles: roles.rows,
+      roleTotal: roles.total,
+      total: users.total,
+      page: users.page,
+      pageSize: users.pageSize,
+      users: users.rows.map((user) => {
         if (!lookup) return user;
         const match = lookup.statuses.get(user.email.trim().toLowerCase());
         if (match) return { ...user, authStatus: match.status, lastSignInAt: match.lastSignInAt };

@@ -9,7 +9,22 @@ export async function GET(_request: Request, context: { params: Promise<{ kind: 
     await requirePermission("mappings.manage");
     const { kind } = await context.params;
     const store = await getStore();
-    if (kind === "channel") return NextResponse.json(await store.listChannelMaps());
+    if (kind === "channel") {
+      const url = new URL(_request.url);
+      const rows = await store.listChannelMaps();
+      if (!url.searchParams.has("page") && !url.searchParams.has("pageSize") && !url.searchParams.has("limit")) return NextResponse.json(rows);
+      const filter = url.searchParams.get("filter") ?? "semua";
+      const pending = (row: { mappedAt?: string | null; needsReview?: boolean; channel?: string; store?: string }) => {
+        if (typeof row.mappedAt === "string" && row.mappedAt) return false;
+        if (row.mappedAt === null) return true;
+        if (row.needsReview) return true;
+        return !String(row.channel ?? "").trim() || !String(row.store ?? "").trim();
+      };
+      const filtered = rows.filter((row) => filter === "semua" || (filter === "belum") === pending(row));
+      const page = Math.max(0, Number(url.searchParams.get("page") ?? 0) || 0);
+      const pageSize = Math.max(1, Number(url.searchParams.get("pageSize") ?? url.searchParams.get("limit") ?? 25) || 25);
+      return NextResponse.json({ rows: filtered.slice(page * pageSize, page * pageSize + pageSize), total: filtered.length, pending: rows.filter(pending).length, page, pageSize });
+    }
     if (kind === "province") return NextResponse.json(await store.listProvinceMaps());
     if (kind === "city") return NextResponse.json(await store.listCityMaps());
     throw new AppError("Mapping tidak dikenal.");

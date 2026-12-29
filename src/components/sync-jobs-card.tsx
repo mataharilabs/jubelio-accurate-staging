@@ -1,7 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { Pager, usePageSize } from "@/components/ui/pager";
+import { api } from "@/lib/api-client";
 import type { SyncJob, SyncJobItem } from "@/lib/sync-jobs/store";
 import { otherActiveJobsHint } from "@/lib/sync-jobs/query";
 import { ITEM_STATUS_LABEL, isOpenJob, jobProgressText, jobStatusLabel } from "@/lib/sync-jobs/view";
@@ -13,7 +15,16 @@ function stamp(value?: string | null) {
 
 export function SyncJobBlock({ job, items, nowMs }: { job: SyncJob; items: SyncJobItem[]; nowMs: number }) {
   const [open, setOpen] = useState(false);
-  const mine = items.filter((item) => item.jobId === job.id).sort((a, b) => a.position - b.position);
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize] = usePageSize(`job-items-${job.id}`, 25);
+  const [mine, setMine] = useState<SyncJobItem[]>(items.filter((item) => item.jobId === job.id));
+  const [total, setTotal] = useState(mine.length);
+  useEffect(() => {
+    if (!open) return;
+    api<{ items: SyncJobItem[]; total: number }>(`/api/sync/jobs?jobId=${encodeURIComponent(job.id)}&itemPage=${page}&itemPageSize=${pageSize}`)
+      .then((result) => { setMine(result.items); setTotal(result.total); })
+      .catch(() => undefined);
+  }, [open, job.id, page, pageSize]);
   const pct = job.total ? Math.round((job.doneCount / job.total) * 100) : 100;
   return (
     <div className="card" style={{ margin: 8, padding: 10 }}>
@@ -44,6 +55,7 @@ export function SyncJobBlock({ job, items, nowMs }: { job: SyncJob; items: SyncJ
               {!mine.length ? <tr><td colSpan={4} className="mut">Tidak ada detail pesanan untuk job ini.</td></tr> : null}
             </tbody>
           </table>
+          <Pager page={page} pageSize={pageSize} total={total} shown={mine.length} onPage={setPage} onPageSize={(next) => { setPageSize(next); setPage(0); }} />
         </div>
       ) : null}
     </div>

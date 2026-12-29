@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { ActionButton, reported, reportedOk, Spinner, TableShell } from "@/components/ui/feedback";
-import { Pager, useClientPage } from "@/components/ui/pager";
+import { Pager, usePageSize } from "@/components/ui/pager";
 import { api } from "@/lib/api-client";
 import { canMaintainMaster } from "@/lib/auth/permissions";
 import { missingFeeLabel } from "@/lib/calculator/category-fees";
@@ -73,11 +73,19 @@ export function CatalogEditor({ kind, title }: { kind: Kind; title: string }) {
   const [form, setForm] = useState<FormState | null>(null);
   const [removing, setRemoving] = useState<Item | null>(null);
   const [replaceId, setReplaceId] = useState("");
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize, pageReady] = usePageSize("catalog-" + kind, 25);
+  const [total, setTotal] = useState(0);
+  const [copyChoices, setCopyChoices] = useState<Item[]>([]);
 
-  async function load() {
+  async function load(nextPage = page, nextSize = pageSize, nextQ = q, nextStatus = status) {
     setLoading(true);
     try {
-      setData(await api<Overview>("/api/catalog/" + kind + "?overview=1"));
+      const params = new URLSearchParams({ overview: "1", page: String(nextPage), pageSize: String(nextSize), q: nextQ, status: nextStatus });
+      const result = await api<Overview & { total: number; page: number }>("/api/catalog/" + kind + "?" + params.toString());
+      setData(result);
+      setTotal(result.total ?? result.rows.length);
+      setPage(result.page ?? nextPage);
       setError(null);
     } finally {
       setLoading(false);
@@ -88,17 +96,11 @@ export function CatalogEditor({ kind, title }: { kind: Kind; title: string }) {
     api<{ role?: string; permissions?: string[] }>("/api/auth/me")
       .then((me) => setCanEdit(canMaintainMaster(me.role ?? "", me.permissions ?? [], "products.manage")))
       .catch(() => setCanEdit(false));
-    load().catch((err: Error) => setError(err.message));
+    if (!pageReady) return;
+    load(0, pageSize).catch((err: Error) => setError(err.message));
+    api<{ id: string; name: string; active: boolean }[]>("/api/catalog/" + kind).then((result) => setCopyChoices(result.filter((row) => row.active).map((row) => ({ ...row, productCount: 0, activeProductCount: 0 })))).catch(() => setCopyChoices([]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kind]);
-
-  const visible = useMemo(() => {
-    const needle = q.trim().toLowerCase();
-    return data.rows
-      .filter((row) => (status === "all" ? true : status === "deleted" ? !row.active : row.active))
-      .filter((row) => !needle || row.name.toLowerCase().includes(needle));
-  }, [data.rows, q, status]);
-  const page = useClientPage(visible, "catalog-" + kind, 25);
+  }, [kind, pageReady]);
 
   function openCreate() {
     setForm({ id: null, name: "", code: "", note: "", fees: blankFees(data.feeChannels), copyFrom: "" });
@@ -113,7 +115,7 @@ export function CatalogEditor({ kind, title }: { kind: Kind; title: string }) {
   }
 
   function copyFees(sourceId: string) {
-    const source = data.rows.find((row) => row.id === sourceId);
+    const source = copyChoices.find((row) => row.id === sourceId) ?? data.rows.find((row) => row.id === sourceId);
     setForm((current) => current ? { ...current, copyFrom: sourceId, fees: source ? feeFields(data.feeChannels, source.fees, source.feesMissingChannels).map((copied, at) => source.feesMissingChannels?.includes(copied.channel) ? current.fees[at] ?? copied : copied) : current.fees } : current);
   }
 
@@ -160,7 +162,7 @@ export function CatalogEditor({ kind, title }: { kind: Kind; title: string }) {
     }
   }
 
-  const targets = removing ? data.rows.filter((row) => row.active && row.id !== removing.id) : [];
+  const targets = removing ? copyChoices.filter((row) => row.active && row.id !== removing.id) : [];
 
   return (
     <div>
@@ -173,9 +175,10 @@ export function CatalogEditor({ kind, title }: { kind: Kind; title: string }) {
 
       <section className="card">
         <div className="filters">
-          <div className="f grow"><label htmlFor={"catalog-q-" + kind}>Nama {noun}</label><input id={"catalog-q-" + kind} value={q} placeholder={"Cari nama " + noun} onChange={(event) => { setQ(event.target.value); page.setPage(0); }} /></div>
+          <div className="f grow"><label htmlFor={"catalog-q-" + kind}>Nama {noun}</label><input id={"catalog-q-" + kind} value={q} placeholder={"Cari nama " + noun} onChange={(event) => { setQ(event.target.value); }} onKeyDown={(event) => { if (event.key === "Enter") { setPage(0); load(0, pageSize, q, status).catch((err: Error) => setError(err.message)); } }} /></div>
+          <div className="f"><label>&nbsp;</label><button type="button" className="btn" onClick={() => { setPage(0); load(0, pageSize, q, status).catch((err: Error) => setError(err.message)); }}>Cari</button></div>
           <div className="f"><label htmlFor={"catalog-status-" + kind}>Status</label>
-            <select id={"catalog-status-" + kind} value={status} onChange={(event) => { setStatus(event.target.value as "active" | "deleted" | "all"); page.setPage(0); }}>
+            <select id={"catalog-status-" + kind} value={status} onChange={(event) => { const next = event.target.value as "active" | "deleted" | "all"; setStatus(next); setPage(0); load(0, pageSize, q, next).catch((err: Error) => setError(err.message)); }}>
               <option value="active">Aktif</option>
               <option value="deleted">Dihapus</option>
               <option value="all">Semua</option>
@@ -190,7 +193,7 @@ export function CatalogEditor({ kind, title }: { kind: Kind; title: string }) {
             <table className="cards">
               <thead><tr><th>Nama</th>{isCategory ? null : <th>Kode</th>}<th>Keterangan</th><th>Tanggal update</th><th>Status</th><th>Aksi</th></tr></thead>
               <tbody>
-                {page.shown.map((row) => (
+                {data.rows.map((row) => (
                   <tr key={row.id} className={row.active ? "" : "deleted"}>
                     <td data-label="Nama"><b>{row.name}</b>{isCategory && row.active && row.feesMissingChannels?.length && !data.feesTableMissing ? <div className="small mut" title={"Biaya platform channel ini belum diisi, jadi margin channel ini tidak dihitung. Channel lain tetap dihitung."}>{missingFeeLabel(row.feesMissingChannels, data.feeChannels.length)}</div> : null}</td>
                     {isCategory ? null : <td data-label="Kode">{row.code || "—"}</td>}
@@ -207,11 +210,11 @@ export function CatalogEditor({ kind, title }: { kind: Kind; title: string }) {
                     </td>
                   </tr>
                 ))}
-                {!loading && !page.shown.length ? <tr><td colSpan={isCategory ? 5 : 6} className="mut">Tidak ada {noun} yang cocok.</td></tr> : null}
+                {!loading && !data.rows.length ? <tr><td colSpan={isCategory ? 5 : 6} className="mut">Tidak ada {noun} yang cocok.</td></tr> : null}
               </tbody>
             </table>
           </div>
-          <Pager page={page.page} pageSize={page.pageSize} total={page.total} shown={page.shown.length} onPage={page.setPage} onPageSize={page.setPageSize} />
+          <Pager page={page} pageSize={pageSize} total={total} shown={data.rows.length} onPage={(next) => { setPage(next); load(next).catch((err: Error) => setError(err.message)); }} onPageSize={(next) => { setPageSize(next); setPage(0); load(0, next).catch((err: Error) => setError(err.message)); }} />
         </TableShell>
       </section>
 
@@ -272,7 +275,7 @@ export function CatalogEditor({ kind, title }: { kind: Kind; title: string }) {
                 <span style={{ flex: 1 }} />
                 <select aria-label="Salin dari kategori" value={form.copyFrom} onChange={(event) => copyFees(event.target.value)}>
                   <option value="">Salin dari kategori…</option>
-                  {data.rows.filter((row) => row.active && row.id !== form.id).map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}
+                  {copyChoices.filter((row) => row.active && row.id !== form.id).map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}
                 </select>
               </div>
               <p className="small mut">Persen dihitung dari Gross Revenue Seller (nilai pembelian − porsi voucher ditanggung penjual). Tetap adalah rupiah sekali per pesanan. Kosongkan keempat kolom jika biaya channel itu belum ada datanya: channel tersebut ditandai Belum diisi dan margin-nya tidak dihitung (tidak disimpan sebagai 0). Ketik 0 jika memang tanpa biaya. Channel yang sudah terisi tidak bisa dikosongkan lagi.</p>

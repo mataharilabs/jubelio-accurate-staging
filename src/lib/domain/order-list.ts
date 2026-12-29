@@ -2,7 +2,8 @@ import type { OrderPage, OrderPageRow, OrderQuery } from "@/lib/db/types";
 import { lossAnalysisFacts, presentLossAnalysis, type LossPopulationOrder, type LossPopulationSku } from "@/lib/domain/loss-cause";
 import { isCancelledStatus } from "@/lib/fees/money";
 import { clampPageSize } from "@/lib/page-size";
-import { needsAccurateSync } from "@/lib/domain/phase3";
+import { lastNDays, needsAccurateSync } from "@/lib/domain/phase3";
+import { looksLikeOrderNo } from "@/lib/list-page";
 
 /** Manual payment vs order revenue. A gap of Rp 1 or less is still Paid. */
 export const SELISIH_TOLERANCE_RP = 1;
@@ -10,7 +11,7 @@ export const SELISIH_TOLERANCE_RP = 1;
 export type PaymentStatus = "unpaid" | "paid" | "paid_selisih";
 export type PaidAtSource = "payment" | "settlement";
 export type OrderSpecial = "profit" | "loss" | "zero" | "hppMissing";
-export type PeriodPreset = "" | "month" | "prev" | "oct2026" | "d7" | "d30" | "custom";
+export type PeriodPreset = "" | "month" | "prev" | "oct2026" | "d7" | "d30" | "custom" | "all";
 
 export const ORDER_COLUMNS = [
   { id: "noPesanan", label: "No. pesanan", numeric: false, defaultVisible: true },
@@ -213,7 +214,7 @@ function flag(params: URLSearchParams, key: string): boolean {
   return value === "1" || value === "true";
 }
 
-const PRESETS = new Set(["month", "prev", "oct2026", "d7", "d30", "custom"]);
+const PRESETS = new Set(["month", "prev", "oct2026", "d7", "d30", "custom", "all"]);
 
 export function parsePesananSearch(params: URLSearchParams, fallbackLimit = 25): PesananFilters {
   const filters = emptyPesananFilters(clampPageSize(params.get("limit") ?? params.get("pageSize"), fallbackLimit));
@@ -246,6 +247,15 @@ export function parsePesananSearch(params: URLSearchParams, fallbackLimit = 25):
   const page = Number(params.get("page") ?? "0");
   filters.page = Number.isFinite(page) && page > 0 ? Math.floor(page) : 0;
   return filters;
+}
+
+/** Default 30 hari WIB bila URL tidak membawa tanggal. Semua periode dan pencarian nomor pesanan tetap membuka riwayat lama. */
+export function applyDefaultOrderDates(filters: PesananFilters): PesananFilters {
+  if (filters.preset === "all") return { ...filters, from: "", to: "" };
+  if (filters.from || filters.to) return filters;
+  if (looksLikeOrderNo(filters.q)) return filters;
+  const range = lastNDays(30);
+  return { ...filters, from: range.from, to: range.to, preset: filters.preset || "d30" };
 }
 
 export function pesananSearchParams(filters: PesananFilters, compact = false): URLSearchParams {

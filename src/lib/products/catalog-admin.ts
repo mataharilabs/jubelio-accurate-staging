@@ -16,6 +16,7 @@ import {
   type CatalogRef,
 } from "@/lib/products/catalog-rules";
 import { listCatalog, type CatalogItem } from "@/lib/products/service";
+import { pageSlice } from "@/lib/list-page";
 
 const MIGRATION = "supabase/migrations/0037_aj33_catalog_fees.sql";
 
@@ -66,6 +67,50 @@ async function productUsage(kind: CatalogKind): Promise<Map<string, { all: numbe
     usage.set(id, entry);
   }
   return usage;
+}
+
+export async function catalogPage(kind: CatalogKind, query: { q?: string; status?: "active" | "deleted" | "all"; page: number; pageSize: number }): Promise<CatalogOverview & { total: number; page: number; pageSize: number }> {
+  const status = query.status ?? "active";
+  const q = (query.q ?? "").trim();
+  if (supabaseConfigured()) {
+    const { data, error } = await client().rpc("catalog_page", { p: { kind, q, status, page: query.page, pageSize: query.pageSize } });
+    if (!error && data && typeof data === "object" && (data as { contract?: string }).contract === "0049") {
+      const raw = data as { rows?: CatalogOverviewRow[]; total?: number; page?: number; pageSize?: number };
+      const fees = kind === "categories" ? await readCategoryFees() : null;
+      const feeChannels = kind === "categories" ? (await listFeeChannels()).channels : [];
+      const rows = (raw.rows ?? []).map((item) => {
+        const base: CatalogOverviewRow = {
+          id: String(item.id),
+          name: String(item.name ?? ""),
+          active: item.active !== false,
+          code: item.code,
+          note: item.note,
+          updatedAt: item.updatedAt ?? null,
+          updatedBy: item.updatedBy ?? null,
+          productCount: Number(item.productCount ?? 0),
+          activeProductCount: Number(item.activeProductCount ?? 0),
+        };
+        if (!fees) return base;
+        const set = categoryFeeSet(fees.rows.get(base.id), feeChannels);
+        return { ...base, fees: set.fees, feesMissingChannels: set.missing, archivedFees: orphanCategoryFees(fees.rows.get(base.id), feeChannels) };
+      });
+      return {
+        rows,
+        total: Number(raw.total ?? 0),
+        page: Number(raw.page ?? query.page),
+        pageSize: Number(raw.pageSize ?? query.pageSize),
+        feesTableMissing: fees?.missing ?? false,
+        feeChannels: feeChannels.map((channel) => channel.name),
+      };
+    }
+  }
+  const overview = await catalogOverview(kind);
+  const needle = q.toLowerCase();
+  const filtered = overview.rows
+    .filter((row) => (status === "all" ? true : status === "deleted" ? !row.active : row.active))
+    .filter((row) => !needle || row.name.toLowerCase().includes(needle));
+  const sliced = pageSlice(filtered, query.page, query.pageSize);
+  return { ...overview, rows: sliced.rows, total: sliced.total, page: sliced.page, pageSize: sliced.pageSize };
 }
 
 /** The master list with product counts (and, for categories, the platform fees). */

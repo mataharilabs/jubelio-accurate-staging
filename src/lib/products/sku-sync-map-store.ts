@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { AppError } from "@/lib/errors";
 import { eachPage } from "@/lib/db/supabase-paging";
+import { escapeIlike, pageSlice, rangeOf } from "@/lib/list-page";
 import { supabaseConfigured, supabaseServiceKey, supabaseUrl } from "@/lib/env";
 import {
   parseSkuSyncMapInput,
@@ -82,6 +83,31 @@ export async function listSkuSyncMaps(options: { includeDeleted?: boolean } = {}
   } catch (error) {
     const failure = error as { message?: string; code?: string };
     if (tableMissing(failure)) return SEEDED_SKU_SYNC_MAPS.map((row) => ({ ...row }));
+    throw new AppError(failure.message || "Gagal membaca mapping SKU.");
+  }
+}
+
+export async function pageSkuSyncMaps(query: { q?: string; page: number; pageSize: number }): Promise<{ rows: SkuSyncMap[]; total: number; page: number; pageSize: number }> {
+  const q = (query.q ?? "").trim();
+  if (!supabaseConfigured()) {
+    const maps = seedIfEmpty(readFile().maps).filter((row) => !row.deletedAt);
+    const needle = q.toLowerCase();
+    const filtered = needle ? maps.filter((row) => `${row.sku} ${row.accurateSku} ${row.costSourceSku ?? ""} ${row.notes}`.toLowerCase().includes(needle)) : maps;
+    return pageSlice(filtered, query.page, query.pageSize);
+  }
+  try {
+    const { from, to } = rangeOf(query.page, query.pageSize);
+    let request = client().from("sku_sync_map").select("*", { count: "exact" }).is("deleted_at", null).order("sku");
+    if (q) {
+      const safe = escapeIlike(q).replace(/,/g, "");
+      request = request.or(`sku.ilike.%${safe}%,accurate_sku.ilike.%${safe}%,cost_source_sku.ilike.%${safe}%,notes.ilike.%${safe}%`);
+    }
+    const { data, error, count } = await request.range(from, to);
+    if (error) throw error;
+    return { rows: ((data ?? []) as Record<string, unknown>[]).map((row) => upgradeLegacyBagusSeedUnit(mapRow(row))), total: count ?? 0, page: query.page, pageSize: query.pageSize };
+  } catch (error) {
+    const failure = error as { message?: string; code?: string };
+    if (tableMissing(failure)) return pageSlice(SEEDED_SKU_SYNC_MAPS.map((row) => ({ ...row })), query.page, query.pageSize);
     throw new AppError(failure.message || "Gagal membaca mapping SKU.");
   }
 }

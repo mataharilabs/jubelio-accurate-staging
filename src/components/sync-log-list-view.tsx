@@ -17,6 +17,8 @@ export function SyncLogListView() {
   const [q, setQ] = useState("");
   const [debouncedQ, setDebouncedQ] = useState("");
   const [action, setAction] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const [data, setData] = useState<SyncLogPage>({ log: [], total: 0, page: 0, pageSize: 25, lastSync: null });
   const [failed, setFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -33,6 +35,8 @@ export function SyncLogListView() {
     const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
     if (debouncedQ) params.set("q", debouncedQ);
     if (action) params.set("action", action);
+    if (from) params.set("from", from);
+    if (to) params.set("to", to);
     setLoading(true);
     api<SyncLogPage>(`/api/sync/log?${params}`)
       .then((next) => {
@@ -51,7 +55,7 @@ export function SyncLogListView() {
         if (!cancelled) setLoading(false);
       });
     return () => { cancelled = true; };
-  }, [action, debouncedQ, hydrated, page, pageSize]);
+  }, [action, debouncedQ, from, to, hydrated, page, pageSize]);
 
   useEffect(() => {
     const pages = Math.max(1, Math.ceil(data.total / Math.max(pageSize, 1)) || 1);
@@ -77,6 +81,8 @@ export function SyncLogListView() {
             <option value="blocked">Ditahan</option>
           </select>
         </div>
+        <div className="f"><label>Dari</label><input type="date" value={from} onChange={(event) => { setFrom(event.target.value); setPage(0); }} /></div>
+        <div className="f"><label>Sampai</label><input type="date" value={to} onChange={(event) => { setTo(event.target.value); setPage(0); }} /></div>
       </div>
       <div className="tablecard">
         <div className="th3"><b>Semua log sinkron</b> <span className="small mut">terbaru dulu</span></div>

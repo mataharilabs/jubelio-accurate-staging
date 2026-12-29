@@ -12,12 +12,24 @@ export const maxDuration = 300;
 export async function GET(request: Request) {
   try {
     await requirePermission("sync.view");
-    const query = parseSyncJobsQuery(new URL(request.url).searchParams);
+    const url = new URL(request.url);
     const jobs = getSyncJobStore();
+    const jobId = url.searchParams.get("jobId") ?? "";
+    if (jobId) {
+      const page = Math.max(0, Number(url.searchParams.get("itemPage") ?? 0) || 0);
+      const pageSize = Math.max(1, Number(url.searchParams.get("itemPageSize") ?? 25) || 25);
+      return NextResponse.json(await jobs.listItems(jobId, page, pageSize));
+    }
+    const query = parseSyncJobsQuery(url.searchParams);
     const listed = query.kind === "page"
       ? await jobs.listPage(query.page, query.pageSize)
       : { ...(await jobs.recent(query.limit)), total: undefined as number | undefined };
-    const [openNos, claimable, openCount] = await Promise.all([jobs.openNos(), jobs.hasClaimable(), jobs.openCount()]);
+    const nos = (url.searchParams.get("nos") ?? "").split(",").map((item) => item.trim()).filter(Boolean);
+    const [openNos, claimable, openCount] = await Promise.all([
+      nos.length ? jobs.openNosAmong(nos) : jobs.openNos(),
+      jobs.hasClaimable(),
+      jobs.openCount(),
+    ]);
     if (claimable) after(runSyncWorker().then(() => undefined).catch((error: unknown) => console.error("sync worker (poll)", error)));
     return NextResponse.json({
       jobs: listed.jobs,

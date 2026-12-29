@@ -57,6 +57,8 @@ import { AppError } from "@/lib/errors";
 
 type Row = Record<string, unknown>;
 
+let metaCountCache: { at: number; orderCount: number; lineCount: number; openReviews: number } | null = null;
+
 /** sync_log text for a successful order when the executor gave no note of its own. */
 const SYNC_ITEM_DONE = "Selesai";
 
@@ -369,23 +371,36 @@ export class SupabaseStore implements DataStore {
   }
 
   async meta(): Promise<AppMeta> {
-    const [imports, active, reviews, lines, tokens] = await Promise.all([
+    const cached = metaCountCache;
+    const now = Date.now();
+    const [imports, tokens] = await Promise.all([
       this.sb.from("imports").select("created_at").order("created_at", { ascending: false }).limit(1),
-      this.sb.from("order_versions").select("id", { count: "exact", head: true }).eq("is_current", true).neq("source", "cancel").neq("source", "manual_delete"),
-      this.sb.from("review_items").select("id", { count: "exact", head: true }).eq("status", "open"),
-      this.sb.from("v_sales_current").select("line_id", { count: "exact", head: true }),
       this.getTokens(),
     ]);
+    let orderCount = cached && now - cached.at < 60_000 ? cached.orderCount : null;
+    let lineCount = cached && now - cached.at < 60_000 ? cached.lineCount : null;
+    let openReviews = cached && now - cached.at < 60_000 ? cached.openReviews : null;
+    if (orderCount == null || lineCount == null || openReviews == null) {
+      const [active, reviews, lines] = await Promise.all([
+        this.sb.from("order_versions").select("id", { count: "exact", head: true }).eq("is_current", true).neq("source", "cancel").neq("source", "manual_delete"),
+        this.sb.from("review_items").select("id", { count: "exact", head: true }).eq("status", "open"),
+        this.sb.from("v_sales_current").select("line_id", { count: "exact", head: true }),
+      ]);
+      if (active.error) explain(active.error, "menghitung pesanan");
+      if (reviews.error) explain(reviews.error, "menghitung review");
+      orderCount = active.count ?? 0;
+      lineCount = lines.count ?? 0;
+      openReviews = reviews.count ?? 0;
+      metaCountCache = { at: now, orderCount, lineCount, openReviews };
+    }
     if (imports.error) explain(imports.error, "membaca impor");
-    if (active.error) explain(active.error, "menghitung pesanan");
-    if (reviews.error) explain(reviews.error, "menghitung review");
     return {
       mode: "supabase",
       ephemeral: false,
       lastImportAt: imports.data?.[0] ? str((imports.data[0] as Row).created_at) : null,
-      orderCount: active.count ?? 0,
-      lineCount: lines.count ?? 0,
-      openReviews: reviews.count ?? 0,
+      orderCount: orderCount ?? 0,
+      lineCount: lineCount ?? 0,
+      openReviews: openReviews ?? 0,
       accurateConnected: Boolean(tokens?.accessToken),
       accurateConfigured: accurateConfigured(),
       accurateUser: tokens?.userEmail ?? null,
@@ -559,7 +574,8 @@ export class SupabaseStore implements DataStore {
   }
 
   async filterOptions(): Promise<FilterOptions> {
-    const data = await must(this.sb.rpc("dashboard_options"), "membaca pilihan filter");
+    const lite = await this.sb.rpc("dashboard_options_lite");
+    const data = !lite.error && lite.data ? lite.data : await must(this.sb.rpc("dashboard_options"), "membaca pilihan filter");
     const raw = data as FilterOptions;
     return {
       channels: raw.channels ?? [],
@@ -1219,14 +1235,16 @@ export class SupabaseStore implements DataStore {
     return ((data ?? []) as Row[]).map(syncLogFrom);
   }
 
-  async listSyncLogPage(query: { page: number; pageSize: number; q?: string; action?: string }) {
+  async listSyncLogPage(query: { page: number; pageSize: number; q?: string; action?: string; from?: string; to?: string }) {
     const page = Math.max(0, query.page);
     const pageSize = Math.max(1, query.pageSize);
     const from = page * pageSize;
-    let request = this.sb.from("sync_log").select("*", { count: "exact" }).order("created_at", { ascending: false });
+    let request = this.sb.from("sync_log").select("*", { count: "exact" }).order("created_at", { ascending: false }).order("id", { ascending: false });
     const q = (query.q ?? "").trim();
     if (q) request = request.ilike("no_pesanan", `%${escapeIlike(q)}%`);
     if (query.action) request = request.eq("action", query.action);
+    if (query.from) request = request.gte("created_at", `${query.from}T00:00:00+07:00`);
+    if (query.to) request = request.lte("created_at", `${query.to}T23:59:59+07:00`);
     const { data, error, count } = await request.range(from, from + pageSize - 1);
     if (error) return { log: [], total: 0, page, pageSize, lastSync: null };
     const recentSync = await this.sb.from("sync_log").select("*").eq("action", "sync").order("created_at", { ascending: false }).limit(20);
@@ -1451,8 +1469,12 @@ export class SupabaseStore implements DataStore {
     }
     if (error) explain(error, "menutup review");
   }
-  async geoOrderCounts(): Promise<GeoOrderCount[] | null> {
-    const { data, error } = await this.sb.rpc("geo_order_counts");
+  async geoOrderCounts(range?: { from?: string | null; to?: string | null }): Promise<GeoOrderCount[] | null> {
+    const period = await this.sb.rpc("geo_order_counts_period", { p_from: range?.from || null, p_to: range?.to || null });
+    const fallback = period.error && missingRpc(period.error, "geo_order_counts_period")
+      ? await this.sb.rpc("geo_order_counts")
+      : period;
+    const { data, error } = fallback;
     if (error) {
       if (missingRpc(error, "geo_order_counts")) return null;
       explain(error, "menghitung pesanan per wilayah");
@@ -1463,8 +1485,12 @@ export class SupabaseStore implements DataStore {
       return { province: str(item.province), city: str(item.city), orders: num(item.orders) };
     });
   }
-  async listBundlePlaceholders(): Promise<BundlePlaceholder[]> {
-    const { data, error } = await this.sb.rpc("bundle_missing_summary");
+  async listBundlePlaceholders(range?: { from?: string | null; to?: string | null }): Promise<BundlePlaceholder[]> {
+    const period = await this.sb.rpc("bundle_missing_summary_period", { p_from: range?.from || null, p_to: range?.to || null });
+    const fallback = period.error && missingRpc(period.error, "bundle_missing_summary_period")
+      ? await this.sb.rpc("bundle_missing_summary")
+      : period;
+    const { data, error } = fallback;
     if (error) {
       if (missingRpc(error, "bundle_missing_summary")) return [];
       explainBundle(error, "membaca paket tanpa bobot");

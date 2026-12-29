@@ -1,14 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, track } from "@/lib/api-client";
 import { rp, rpCompact } from "@/lib/format";
 import { formatPeriod, monthLabel, sameCalendarMonth, wibMonth } from "@/lib/marketing/dates";
 import { formatCount, formatPct, formatRatio, metricsOf, sumMetrics } from "@/lib/marketing/metrics";
-import { filterMarketingRows } from "@/lib/marketing/query";
 import { PLATFORMS, type MarketingRecord, type SpendSource } from "@/lib/marketing/types";
 import { ActionButton, reported, reportedOk, Spinner, TableShell } from "@/components/ui/feedback";
-import { Pager, useClientPage } from "@/components/ui/pager";
+import { Pager, usePageSize } from "@/components/ui/pager";
 
 const UPLOAD_PLATFORMS = ["Shopee Ads", "TikTok Ads", "Meta Ads", "CPAS", "Lazada Ads", "Blibli Ads", "Lainnya", "Template Excel"];
 const COLUMNS = [
@@ -193,6 +192,11 @@ export function MarketingView() {
   const [sourceFilter, setSourceFilter] = useState("");
   const [q, setQ] = useState("");
   const [rows, setRows] = useState<MarketingRecord[]>([]);
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize, pageReady] = usePageSize("marketing-spend", 25);
+  const [total, setTotal] = useState(0);
+  const [cards, setCards] = useState<{ storeName: string; spend: number; count: number; platforms: string[] }[]>([]);
+  const [summary, setSummary] = useState<{ groups: { storeName: string; platform: string; count: number; totals: ReturnType<typeof sumMetrics>; metrics: ReturnType<typeof metricsOf> }[]; totals: ReturnType<typeof sumMetrics>; metrics: ReturnType<typeof metricsOf>; spend: number }>({ groups: [], totals: sumMetrics([]), metrics: metricsOf(sumMetrics([])), spend: 0 });
   const [stores, setStores] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -216,15 +220,20 @@ export function MarketingView() {
   const previewGen = useRef(0);
   const shownPreviewKey = useRef("");
 
-  async function load(nextMonth = monthRef.current, nextStatus = statusRef.current) {
+  async function load(nextMonth = monthRef.current, nextStatus = statusRef.current, nextPage = page, nextSize = pageSize) {
     monthRef.current = nextMonth;
     statusRef.current = nextStatus;
     const gen = ++loadGen.current;
     setLoading(true);
     try {
-      const result = await api<{ rows: MarketingRecord[]; stores: string[] }>(`/api/marketing?month=${nextMonth}&status=${nextStatus}`);
+      const params = new URLSearchParams({ month: nextMonth, status: nextStatus, page: String(nextPage), pageSize: String(nextSize), q, store: storeFilter, platform: platformFilter, source: sourceFilter });
+      const result = await api<{ rows: MarketingRecord[]; stores: string[]; total: number; page: number; cards: typeof cards; summary: typeof summary }>(`/api/marketing?${params}`);
       if (gen !== loadGen.current || monthRef.current !== nextMonth || statusRef.current !== nextStatus) return;
       setRows(result.rows);
+      setTotal(result.total);
+      setPage(result.page);
+      setCards(result.cards ?? []);
+      setSummary(result.summary ?? summary);
       setStores(result.stores);
       setError(null);
     } catch (err) {
@@ -245,31 +254,14 @@ export function MarketingView() {
     load(month).catch(() => undefined);
   }, []);
 
-  const filtered = useMemo(() => filterMarketingRows(rows, { store: storeFilter, platform: platformFilter, source: sourceFilter, q }), [rows, storeFilter, platformFilter, sourceFilter, q]);
-  const page = useClientPage(filtered, "marketing-spend", 25);
-  const cards = useMemo(() => {
-    const map = new Map<string, MarketingRecord[]>();
-    for (const row of rows) map.set(row.storeName, [...(map.get(row.storeName) ?? []), row]);
-    return [...map.entries()].map(([storeName, items]) => ({
-      storeName,
-      spend: items.reduce((sum, row) => sum + row.spend, 0),
-      count: items.length,
-      platforms: [...new Set(items.map((row) => row.platform))],
-    })).sort((a, b) => b.spend - a.spend);
-  }, [rows]);
-  const summary = useMemo(() => {
-    const map = new Map<string, MarketingRecord[]>();
-    for (const row of filtered) map.set(`${row.storeName}\u0000${row.platform}`, [...(map.get(`${row.storeName}\u0000${row.platform}`) ?? []), row]);
-    const groups = [...map.entries()].map(([key, items]) => {
-      const [storeName, platformName] = key.split("\u0000");
-      const totals = sumMetrics(items);
-      return { storeName, platform: platformName, count: items.length, totals, metrics: metricsOf(totals) };
-    }).sort((a, b) => b.totals.spend - a.totals.spend);
-    const totals = sumMetrics(filtered);
-    return { groups, totals, metrics: metricsOf(totals), spend: totals.spend };
-  }, [filtered]);
+  const filtered = rows;
   const selectedIds = filtered.filter((row) => picked.includes(row.id) && !row.deletedAt).map((row) => row.id);
-  const pageIds = page.shown.filter((row) => !row.deletedAt).map((row) => row.id);
+  const pageIds = rows.filter((row) => !row.deletedAt).map((row) => row.id);
+  useEffect(() => {
+    if (!pageReady) return;
+    load(month, status, 0, pageSize).catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pageReady, storeFilter, platformFilter, sourceFilter, q]);
 
   function resetUpload() {
     previewGen.current += 1;
@@ -447,24 +439,24 @@ export function MarketingView() {
       </div>
       <div className="filterbar">
         <div className="f"><label>Bulan</label>
-          <select aria-label="Bulan" value={month} onChange={(event) => { setMonth(event.target.value); setPicked([]); page.setPage(0); load(event.target.value, status).catch(() => undefined); }}>
+          <select aria-label="Bulan" value={month} onChange={(event) => { setMonth(event.target.value); setPicked([]); setPage(0); load(event.target.value, status, 0).catch(() => undefined); }}>
             {monthChoices(month).map((item) => <option key={item} value={item}>{monthLabel(item)}</option>)}
           </select>
         </div>
         <div className="f"><label>Toko</label>
-          <select aria-label="Toko" value={storeFilter} onChange={(event) => { setStoreFilter(event.target.value); page.setPage(0); }}>
+          <select aria-label="Toko" value={storeFilter} onChange={(event) => { setStoreFilter(event.target.value); setPage(0); }}>
             <option value="">Semua toko</option>
             {stores.map((item) => <option key={item}>{item}</option>)}
           </select>
         </div>
         <div className="f"><label>Platform</label>
-          <select aria-label="Platform" value={platformFilter} onChange={(event) => { setPlatformFilter(event.target.value); page.setPage(0); }}>
+          <select aria-label="Platform" value={platformFilter} onChange={(event) => { setPlatformFilter(event.target.value); setPage(0); }}>
             <option value="">Semua platform</option>
             {PLATFORMS.map((item) => <option key={item}>{item}</option>)}
           </select>
         </div>
         <div className="f"><label>Sumber</label>
-          <select aria-label="Sumber" value={sourceFilter} onChange={(event) => { setSourceFilter(event.target.value); page.setPage(0); }}>
+          <select aria-label="Sumber" value={sourceFilter} onChange={(event) => { setSourceFilter(event.target.value); setPage(0); }}>
             <option value="">Semua sumber</option>
             <option value="file">File</option>
             <option value="manual">Manual</option>
@@ -472,16 +464,16 @@ export function MarketingView() {
           </select>
         </div>
         <div className="f"><label>Cari</label>
-          <input aria-label="Cari" value={q} placeholder="Nama kampanye / iklan..." onChange={(event) => { setQ(event.target.value); page.setPage(0); }} />
+          <input aria-label="Cari" value={q} placeholder="Nama kampanye / iklan..." onChange={(event) => { setQ(event.target.value); setPage(0); }} />
         </div>
         <div className="f"><label>Status data</label>
-          <select aria-label="Status data" value={status} onChange={(event) => { const value = event.target.value as "active" | "deleted" | "all"; setStatus(value); setPicked([]); page.setPage(0); load(month, value).catch(() => undefined); }}>
+          <select aria-label="Status data" value={status} onChange={(event) => { const value = event.target.value as "active" | "deleted" | "all"; setStatus(value); setPicked([]); setPage(0); load(month, value, 0).catch(() => undefined); }}>
             <option value="active">Aktif</option>
             <option value="deleted">Dihapus</option>
             <option value="all">Semua</option>
           </select>
         </div>
-        <div className="f"><label>&nbsp;</label><button className="btn ghost" onClick={() => { setStoreFilter(""); setPlatformFilter(""); setSourceFilter(""); setQ(""); setStatus("active"); const current = wibMonth(); setMonth(current); page.setPage(0); load(current, "active").catch(() => undefined); }}>Reset filter</button></div>
+        <div className="f"><label>&nbsp;</label><button className="btn ghost" onClick={() => { setStoreFilter(""); setPlatformFilter(""); setSourceFilter(""); setQ(""); setStatus("active"); const current = wibMonth(); setMonth(current); setPage(0); load(current, "active", 0).catch(() => undefined); }}>Reset filter</button></div>
       </div>
       <div className="g5">
         <button className={`card kpi ${storeFilter ? "" : "pick"}`} onClick={() => setStoreFilter("")}>
@@ -524,7 +516,7 @@ export function MarketingView() {
             {summary.groups.length ? (
               <tr>
                 <td colSpan={2}><b>Total</b></td>
-                <td className="n"><b>{filtered.length}</b></td>
+                <td className="n"><b>{total}</b></td>
                 <td className="n"><b>{rp(summary.totals.spend)}</b></td>
                 <td className="n">100%</td>
                 <td className="n">{formatPct(summary.metrics.ctr)}</td>
@@ -585,7 +577,7 @@ export function MarketingView() {
             {columns.show("status") ? <th>Status data</th> : null}
           </tr></thead>
           <tbody>
-            {page.shown.map((row) => (
+            {rows.map((row) => (
               <tr key={row.id} className={row.deletedAt ? "deleted" : picked.includes(row.id) ? "sel" : ""}>
                 <td><input type="checkbox" aria-label={`Pilih ${row.campaign || row.platform}`} disabled={Boolean(row.deletedAt)} checked={picked.includes(row.id)} onChange={(event) => setPicked((current) => event.target.checked ? [...current, row.id] : current.filter((id) => id !== row.id))} /></td>
                 {columns.show("periode") ? <td className="nowrap">{formatPeriod(row.periodStart, row.periodEnd)}</td> : null}
@@ -598,10 +590,10 @@ export function MarketingView() {
                 {columns.show("status") ? <td>{row.deletedAt ? <span className="pill p-bad">Dihapus</span> : <span className="pill p-ok">Aktif</span>}</td> : null}
               </tr>
             ))}
-            {!page.shown.length && !loading ? <tr><td colSpan={visibleCount + 1} className="mut">Tidak ada baris untuk filter ini.</td></tr> : null}
+            {!rows.length && !loading ? <tr><td colSpan={visibleCount + 1} className="mut">Tidak ada baris untuk filter ini.</td></tr> : null}
           </tbody>
         </table></div>
-        <Pager page={page.page} pageSize={page.pageSize} total={page.total} shown={page.shown.length} onPage={page.setPage} onPageSize={page.setPageSize} />
+        <Pager page={page} pageSize={pageSize} total={total} shown={rows.length} onPage={(next) => { setPage(next); load(month, status, next, pageSize).catch(() => undefined); }} onPageSize={(next) => { setPageSize(next); setPage(0); load(month, status, 0, next).catch(() => undefined); }} />
       </TableShell>
 
       {uploadOpen ? <div className="modal-bg on"><div className="modal" style={{ width: step === 2 ? 920 : 680 }}>
